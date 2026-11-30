@@ -15,6 +15,8 @@ import { getSiteUrl } from "@/lib/site-url";
 import { loadHealthMarkers, loadHealthStatus } from "@/lib/health-access";
 import { loadLatestPracticalChecks } from "@/lib/admin/practical-checks";
 import { loadChapters } from "@/lib/chapters";
+import { EventPhotoPanel } from "@/components/admin/event-photo-panel";
+import { eventPhotoUrl } from "@/lib/event-photos";
 
 // Room for an email sent from the roster to go out in the background of
 // the request that queued it (lib/actions/bulk-email.ts).
@@ -73,7 +75,7 @@ async function AdminEventLoader({ params }: { params: Promise<{ id: string }> })
       .eq("event_id", eventId)
       .order("assigned_at", { ascending: false })
       .limit(1),
-    supabase.from("events").select("kind").eq("id", eventId).maybeSingle(),
+    supabase.from("events").select("kind, photo_path").eq("id", eventId).maybeSingle(),
   ]);
   const autoAssignment = (autoAssigned ?? []).find((a) => a.user_id === event.lead_user_id);
   const offeredCount = waitlist.filter((w) => w.status === "offered").length;
@@ -150,6 +152,11 @@ async function AdminEventLoader({ params }: { params: Promise<{ id: string }> })
           slug: event.slug,
           published: Boolean(event.is_published),
         }}
+      />
+      <EventPhotoPanel
+        eventId={event.id}
+        photoUrl={eventPhotoUrl(kindRow?.photo_path as string | null | undefined)}
+        inSeries={Boolean(event.series_id)}
       />
       {/* Set apart below everything else, so it can't be hit by accident. */}
       <DeleteEventSection

@@ -3,7 +3,10 @@
 @tailwind utilities;
 
 @layer base {
-  :root {
+  :root,
+  /* The embedded events list is always light, whatever the visitor's
+     system setting: it sits inside another site's page. */
+  [data-embed] {
     --background: 0 0% 100%;
     --foreground: 0 0% 3.9%;
     --card: 0 0% 100%;
@@ -64,5 +67,18 @@
   }
   body {
     @apply bg-background text-foreground;
+  }
+}
+
+/* The embeddable events list (app/embed/events): no site header, and a
+   transparent page so the host site's background shows around the tiles. */
+@layer base {
+  body:has([data-embed]) .site-header {
+    display: none;
+  }
+  html:has([data-embed]),
+  body:has([data-embed]) {
+    background: transparent;
+    color-scheme: light;
   }
 }

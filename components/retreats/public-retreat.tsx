@@ -5,6 +5,7 @@ import { createAnonClient } from "@/lib/supabase/anon";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { RegionTag } from "@/components/region-tag";
+import { EventPhotoBanner } from "@/components/event-photo-banner";
 import { formatEventDateRange } from "@/lib/format-date";
 import { loadPublicRegionsAndChapters, type PublicEvent } from "@/lib/public-events";
 import { formatPrice, loadPriceOptions, loadViewerAudiences, regionName } from "@/lib/retreats";
@@ -62,7 +63,8 @@ export async function PublicRetreat({ event, past }: { event: PublicEvent; past:
   const full = spotsLeft === 0;
 
   return (
-    <Card>
+    <Card className="overflow-hidden">
+      <EventPhotoBanner path={event.photo_path} />
       <CardHeader>
         <CardTitle className="text-2xl">{event.name}</CardTitle>
         <CardDescription className="flex flex-wrap items-center gap-x-2 gap-y-1">

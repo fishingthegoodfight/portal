@@ -19362,3 +19362,92 @@ commit;
 --   select table_name, grantee, string_agg(privilege_type, ', ') from information_schema.role_table_grants
 --    where table_schema = 'public' and table_name like 'retreat\_%' and grantee in ('anon', 'authenticated')
 --    group by 1, 2 order by 1, 2;
+
+
+-- =============================================================================
+-- 2026-11-30 — Event photos: a cover photo per event, shown as a tile on the
+--              public events list (and its WordPress embed)
+-- =============================================================================
+-- 1. events.photo_path: where the event's photo sits in the event-photos
+--    bucket ("<event id>/<random>.jpg"), or null for no photo. Several
+--    events of a series can share one file. anon gets SELECT on this one
+--    column, added to its existing column-level grant (the 2026-09-23
+--    "Public event pages" entry), so the public list and the embed can show
+--    it. Signed-in users already have table-wide access; managers set it
+--    through the existing events_update_managed / admin policies.
+--
+-- 2. Bucket event-photos: PUBLIC, because the photos are meant for the
+--    public pages and an embed on another site (a plain URL, no signing).
+--    Images only, up to 10 MB (the upload panel shrinks photos to ~1600px
+--    JPEG first, so real uploads are a few hundred KB).
+--
+-- 3. Storage policies: someone who manages an event (can_manage_event:
+--    admins, the chapter's leads, the event's lead) can add files under
+--    that event's folder, and read/delete them there. Replacing or removing
+--    a photo deletes the old file on the server with the service role, so
+--    nobody else needs a delete. Anyone can view a file by its public URL;
+--    no one but managers can list the bucket.
+--
+-- No new tables, so no new table grants. Safe to re-run.
+
+begin;
+
+-- ---- 1. Column -------------------------------------------------------------
+alter table public.events add column if not exists photo_path text;
+
+grant select (photo_path) on public.events to anon;
+
+-- ---- 2. Bucket -------------------------------------------------------------
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'event-photos',
+  'event-photos',
+  true,
+  10485760,
+  array['image/jpeg', 'image/png', 'image/webp', 'image/gif']
+)
+on conflict (id) do update
+  set public = excluded.public,
+      file_size_limit = excluded.file_size_limit,
+      allowed_mime_types = excluded.allowed_mime_types;
+
+-- ---- 3. Storage policies ---------------------------------------------------
+-- The folder must be an event id; a non-numeric folder is refused before
+-- the cast is tried.
+create or replace function public.can_manage_event_photo_path(p_name text)
+returns boolean
+language sql
+stable
+set search_path to 'public'
+as $function$
+  select case
+    when (storage.foldername(p_name))[1] ~ '^[0-9]{1,18}$'
+      then public.can_manage_event(((storage.foldername(p_name))[1])::bigint)
+    else false
+  end;
+$function$;
+
+revoke all on function public.can_manage_event_photo_path(text) from public, anon;
+grant execute on function public.can_manage_event_photo_path(text) to authenticated, service_role;
+
+drop policy if exists event_photos_manager_insert on storage.objects;
+create policy event_photos_manager_insert on storage.objects
+  for insert to authenticated
+  with check (bucket_id = 'event-photos' and public.can_manage_event_photo_path(name));
+
+drop policy if exists event_photos_manager_select on storage.objects;
+create policy event_photos_manager_select on storage.objects
+  for select to authenticated
+  using (bucket_id = 'event-photos' and public.can_manage_event_photo_path(name));
+
+drop policy if exists event_photos_manager_delete on storage.objects;
+create policy event_photos_manager_delete on storage.objects
+  for delete to authenticated
+  using (bucket_id = 'event-photos' and public.can_manage_event_photo_path(name));
+
+commit;
+
+-- ---- Check it (read-only) --------------------------------------------------
+-- Expect true, then a row for the bucket:
+--   select has_column_privilege('anon', 'public.events', 'photo_path', 'select');
+--   select id, public, file_size_limit, allowed_mime_types from storage.buckets where id = 'event-photos';

@@ -89,6 +89,8 @@ export async function updateSession(request: NextRequest) {
     !request.nextUrl.pathname.startsWith("/events/") &&
     // …and the public list of upcoming ones (app/events/page.tsx).
     request.nextUrl.pathname !== "/events" &&
+    // …and its embeddable copy for the WordPress site (app/embed/events).
+    request.nextUrl.pathname !== "/embed/events" &&
     // …and the public list of retreats (app/retreats/page.tsx), same anon
     // reads.
     request.nextUrl.pathname !== "/retreats" &&

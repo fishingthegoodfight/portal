@@ -7,6 +7,7 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { Button } from "@/components/ui/button";
 import { ChapterTag } from "@/components/chapter-tag";
+import { EventPhotoBanner } from "@/components/event-photo-banner";
 import { PublicRetreat } from "@/components/retreats/public-retreat";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatEventDateRange } from "@/lib/format-date";
@@ -84,7 +85,8 @@ async function PublicEventLoader({ params }: { params: Params }) {
   const virtual = isVirtualChapter(event.chapter);
 
   return (
-    <Card>
+    <Card className="overflow-hidden">
+      <EventPhotoBanner path={event.photo_path} />
       <CardHeader>
         <CardTitle className="text-2xl">{event.name}</CardTitle>
         <CardDescription className="flex flex-wrap items-center gap-x-2 gap-y-1">

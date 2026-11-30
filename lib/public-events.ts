@@ -13,7 +13,7 @@ import { spotsLeft as computeSpotsLeft } from "@/lib/event-capacity";
  * leaking, so this list can only ever be a subset of that grant.
  */
 const PUBLIC_EVENT_COLUMNS =
-  "id, slug, name, chapter, kind, region_id, event_type, starts_at, ends_at, timezone, location, venue_name, street_address, city, state, postal_code, description, occurrence_note, capacity, spots_taken, status, cancellation_reason";
+  "id, slug, name, chapter, kind, region_id, event_type, starts_at, ends_at, timezone, location, venue_name, street_address, city, state, postal_code, description, occurrence_note, capacity, spots_taken, status, cancellation_reason, photo_path";
 
 export type PublicEvent = {
   id: number;
@@ -39,6 +39,8 @@ export type PublicEvent = {
   spots_taken: number | null;
   status: string;
   cancellation_reason: string | null;
+  /** The cover photo in the event-photos bucket (lib/event-photos.ts). */
+  photo_path: string | null;
 };
 
 export type PublicEventLookup =

@@ -6,6 +6,7 @@ import { createClient } from "@/lib/supabase/server";
 import { Badge } from "@/components/ui/badge";
 import { ChapterTag } from "@/components/chapter-tag";
 import { ChapterFilterPills, FilterPill, filterHref } from "@/components/filter-pills";
+import { EventsEmbedCode } from "@/components/admin/events-embed-code";
 import { CopyEventButton, PostedToggle } from "@/components/admin/marketing-row-controls";
 import {
   chapterFilterOptions,
@@ -345,6 +346,14 @@ function MarketingRow({
   );
 }
 
+/** The WordPress embed code for the public events list. Chapter choices
+ * are the public list's own pill labels (virtual chapters are "Virtual"). */
+async function EmbedCodeLoader() {
+  const chapters = await loadChapters(await createClient());
+  const labels = [...new Set(chapters.map((c) => (isVirtualChapter(c.name) ? "Virtual" : c.name)))];
+  return <EventsEmbedCode siteUrl={getSiteUrl()} chapters={labels} />;
+}
+
 /**
  * Every event in every chapter, for publicising them — upcoming first
  * (soonest first), past below. Admin-only (layout.tsx). "Not yet posted to
@@ -366,6 +375,9 @@ export default function AdminMarketingPage({
           &ldquo;Posted to website&rdquo; once it&apos;s up.
         </p>
       </div>
+      <Suspense fallback={null}>
+        <EmbedCodeLoader />
+      </Suspense>
       <Suspense fallback={<p className="text-sm text-muted-foreground">Loading...</p>}>
         <MarketingLoader searchParams={searchParams} />
       </Suspense>

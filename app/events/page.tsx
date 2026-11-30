@@ -3,15 +3,13 @@ import Link from "next/link";
 import { connection } from "next/server";
 import { Suspense } from "react";
 
-import { ChapterTag } from "@/components/chapter-tag";
-import { RegionTag } from "@/components/region-tag";
 import { calendarMonth, calendarRange, EventCalendar, EventsViewToggle } from "@/components/event-calendar";
-import { Card, CardContent } from "@/components/ui/card";
+import { PublicEventTiles } from "@/components/public-event-tiles";
 import { EVENTS_PAGE_SIZE, groupByMonth, MonthHeading, ShowMoreEvents, showLimit } from "@/components/event-months";
 import { isVirtualChapter } from "@/lib/chapters";
 import { publicEventPath } from "@/lib/event-slug";
-import { formatEventDateRange, todayInZone } from "@/lib/format-date";
-import { loadPublicRegionsAndChapters, loadUpcomingPublicEvents, publicLocationSummary } from "@/lib/public-events";
+import { todayInZone } from "@/lib/format-date";
+import { loadPublicRegionsAndChapters, loadUpcomingPublicEvents } from "@/lib/public-events";
 import { eventFilterChapters, regionName } from "@/lib/retreats";
 import { cn } from "@/lib/utils";
 
@@ -89,33 +87,7 @@ async function EventList({ searchParams }: { searchParams: Promise<EventsSearchP
           {groupByMonth(shown).map((month) => (
             <section key={month.label} className="flex flex-col gap-3">
               <MonthHeading label={month.label} />
-              <ul className="flex flex-col gap-3">
-                {month.events.map((event) => {
-                  const where = publicLocationSummary(event);
-                  return (
-                    <li key={event.id}>
-                      <Link href={publicEventPath(event.slug)} className="block">
-                        <Card className="transition-colors hover:bg-accent/50">
-                          <CardContent className="flex flex-col gap-1 py-4">
-                            <span className="font-semibold">{event.name}</span>
-                            <span className="text-sm text-muted-foreground">
-                              {formatEventDateRange(event.starts_at, event.ends_at, event.timezone)}
-                            </span>
-                            <span className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-                              {event.kind === "retreat" ? (
-                                <RegionTag region={regionName(event.region_id, places.regions)} />
-                              ) : (
-                                event.chapter && <ChapterTag chapter={event.chapter} />
-                              )}
-                              {event.kind !== "retreat" && where}
-                            </span>
-                          </CardContent>
-                        </Card>
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
+              <PublicEventTiles events={month.events} regions={places.regions} />
             </section>
           ))}
           <ShowMoreEvents href={eventsHref(selected, { show: limit + EVENTS_PAGE_SIZE })} shown={shown.length} total={matching.length} />
@@ -167,7 +139,7 @@ async function PublicCalendar({
  */
 export default function UpcomingEventsPage({ searchParams }: { searchParams: Promise<EventsSearchParams> }) {
   return (
-    <main className="mx-auto flex w-full max-w-2xl flex-col gap-6 p-6 md:p-10">
+    <main className="mx-auto flex w-full max-w-5xl flex-col gap-6 p-6 md:p-10">
       <div>
         <h1 className="text-2xl font-bold">Upcoming events</h1>
         <p className="text-sm text-muted-foreground">
