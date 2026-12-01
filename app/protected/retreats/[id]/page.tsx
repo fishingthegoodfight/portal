@@ -14,6 +14,16 @@ import {
   type RegistrationRow,
 } from "@/lib/retreat-registration";
 import { MyRetreatRegistration } from "@/components/retreats/my-registration";
+import { syncCheckoutSession, type SessionOutcome } from "@/lib/retreat-checkout";
+import { isStripeConfigured } from "@/lib/stripe";
+import {
+  CHARGE_COLUMNS,
+  METHOD_LABELS,
+  PAYMENT_COLUMNS,
+  paymentSummary,
+  type ChargeRow,
+  type PaymentRow,
+} from "@/lib/retreat-payments";
 import { PrecheckCard } from "@/components/retreats/precheck-card";
 import { publicEventPath } from "@/lib/event-slug";
 import {
@@ -58,10 +68,10 @@ async function RetreatLoader({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ registered?: string }>;
+  searchParams: Promise<{ registered?: string; checkout?: string }>;
 }) {
   const { id } = await params;
-  const { registered } = await searchParams;
+  const { registered, checkout } = await searchParams;
   const eventId = Number(id);
   if (!Number.isInteger(eventId)) notFound();
 
@@ -70,9 +80,21 @@ async function RetreatLoader({
   if (!auth?.claims) redirect("/auth/login");
   const userId = auth.claims.sub as string;
 
+  // Back from Stripe Checkout: record the payment now rather than waiting
+  // for the webhook (both are safe; whichever is first records it).
+  let paid: SessionOutcome["state"] | null = null;
+  if (checkout && /^cs_[A-Za-z0-9_]+$/.test(checkout)) {
+    try {
+      paid = (await syncCheckoutSession(checkout, userId)).state;
+    } catch (err) {
+      console.error("[retreat-checkout] sync on return failed:", err);
+      paid = "unknown";
+    }
+  }
+
   const { data: retreat } = await supabase
     .from("events")
-    .select("id, slug, name, region_id, starts_at, ends_at, timezone, description, status, is_published")
+    .select("id, slug, name, region_id, starts_at, ends_at, timezone, description, status, is_published, refund_policy")
     .eq("id", eventId)
     .eq("kind", "retreat")
     .maybeSingle();
@@ -84,7 +106,7 @@ async function RetreatLoader({
     audiences,
     { data: manages },
     { regions },
-    { data: registration },
+    { data: registration, error: registrationError },
     prices,
     { data: spotsLeft },
   ] = await Promise.all([
@@ -97,15 +119,36 @@ async function RetreatLoader({
     loadPriceOptions(supabase, eventId),
     supabase.rpc("retreat_spots_left", { p_event_id: eventId }),
   ]);
+  // A failed lookup must not look like "not registered" (it would offer the form again).
+  if (registrationError) throw new Error(`Couldn't load your registration: ${registrationError.message}`);
   const reg = (registration as RegistrationRow | null) ?? null;
-  const [{ data: position }, { data: precheck }] = await Promise.all([
+  const [{ data: position }, { data: precheck }, { data: paymentRows }, { data: chargeRows }] = await Promise.all([
     reg?.status === "waitlisted"
       ? supabase.rpc("retreat_waitlist_position", { p_event_id: eventId })
       : Promise.resolve({ data: null }),
     reg?.status === "confirmed"
       ? supabase.rpc("my_retreat_precheck", { p_event_id: eventId })
       : Promise.resolve({ data: null }),
+    reg
+      ? supabase
+          .from("retreat_payments")
+          .select(PAYMENT_COLUMNS)
+          .eq("registration_id", reg.id)
+          .eq("payment_round", reg.payment_round)
+          .order("created_at")
+      : Promise.resolve({ data: [] }),
+    reg
+      ? supabase
+          .from("retreat_scheduled_charges")
+          .select(CHARGE_COLUMNS)
+          .eq("registration_id", reg.id)
+          .eq("payment_round", reg.payment_round)
+          .order("due_on")
+      : Promise.resolve({ data: [] }),
   ]);
+  const payments = (paymentRows ?? []) as PaymentRow[];
+  const charges = (chargeRows ?? []) as ChargeRow[];
+  const summary = reg ? paymentSummary(reg.price_cents + reg.donation_cents, payments, charges) : null;
   const d = details as RetreatDetails | null;
   const sessionRows = (sessions ?? []) as RetreatSession[];
   const timezone = retreat.timezone as string;
@@ -163,6 +206,20 @@ async function RetreatLoader({
         </p>
       )}
 
+      {paid && (
+        <p role="status" className="rounded-md bg-accent p-3 text-sm">
+          {paid === "succeeded"
+            ? "Payment received. Thank you! Stripe emails you a receipt."
+            : paid === "processing"
+              ? "Your bank payment is on its way. It takes a few business days to clear, and your spot is held until it does."
+              : paid === "failed"
+                ? "That payment didn't go through. You can try again below."
+                : paid === "open"
+                  ? "Your payment isn't complete yet. If you closed the checkout, you can start again below."
+                  : "We couldn't confirm that payment just now. If you paid, it'll show here shortly."}
+        </p>
+      )}
+
       {reg ? (
         <MyRetreatRegistration
           eventId={eventId}
@@ -171,6 +228,36 @@ async function RetreatLoader({
           offerExpiresLabel={reg.offer_expires_at ? formatEventInstant(reg.offer_expires_at, timezone) : null}
           priceOptions={prices}
           canRegisterAgain={registrationOpen}
+          refundPolicy={(retreat.refund_policy as string | null) ?? null}
+          payment={{
+            enabled: isStripeConfigured(),
+            paidCents: summary!.paidCents,
+            processingCents: summary!.processingCents,
+            refundedCents: summary!.refundedCents,
+            balanceCents: summary!.balanceCents,
+            charges: charges
+              .filter((c) => c.status !== "cancelled")
+              .map((c) => ({
+                id: c.id,
+                label: `Payment ${c.seq} of ${c.of_count}`,
+                dueLabel: formatDueDate(c.due_on),
+                amountCents: c.amount_cents,
+                status: c.status,
+                failure: c.failure_message,
+              })),
+            payments: payments
+              .filter((p) => p.status !== "failed")
+              .map((p) => ({
+                id: p.id,
+                dateLabel: formatEventInstant(p.paid_at ?? p.created_at, timezone),
+                amountCents: p.amount_cents,
+                donationCents: p.donation_cents,
+                refundedCents: p.refunded_cents,
+                status: p.status,
+                method: p.method ? (METHOD_LABELS[p.method] ?? p.method) : null,
+                receiptUrl: p.receipt_url,
+              })),
+          }}
         />
       ) : (
         registrationOpen &&
@@ -315,7 +402,7 @@ export default function RetreatPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ registered?: string }>;
+  searchParams: Promise<{ registered?: string; checkout?: string }>;
 }) {
   return (
     <div className="flex w-full max-w-2xl flex-1 flex-col gap-6">

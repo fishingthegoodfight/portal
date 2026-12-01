@@ -8,6 +8,7 @@ import {
   updateRetreatRegistrationAction,
   withdrawFromRetreatAction,
 } from "@/lib/actions/retreat-registration";
+import { requestRetreatCancellationAction } from "@/lib/actions/retreat-payments";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -21,7 +22,36 @@ import {
   STATUS_LABELS,
   type RegistrationRow,
 } from "@/lib/retreat-registration";
+import { CHARGE_STATUS_LABELS, type ChargeStatus, type PaymentStatus } from "@/lib/retreat-payments";
 import { cn } from "@/lib/utils";
+
+/** What the person has paid and has still to pay, ready to show. */
+export type MyPayments = {
+  /** Online payment is switched on (STRIPE_SECRET_KEY set). */
+  enabled: boolean;
+  paidCents: number;
+  processingCents: number;
+  refundedCents: number;
+  balanceCents: number;
+  charges: {
+    id: number;
+    label: string;
+    dueLabel: string;
+    amountCents: number;
+    status: ChargeStatus;
+    failure: string | null;
+  }[];
+  payments: {
+    id: number;
+    dateLabel: string;
+    amountCents: number;
+    donationCents: number;
+    refundedCents: number;
+    status: PaymentStatus;
+    method: string | null;
+    receiptUrl: string | null;
+  }[];
+};
 
 const TONES: Record<string, string> = {
   confirmed: "border-l-green-600",
@@ -43,6 +73,8 @@ export function MyRetreatRegistration({
   offerExpiresLabel,
   priceOptions,
   canRegisterAgain,
+  payment,
+  refundPolicy,
 }: {
   eventId: number;
   registration: RegistrationRow;
@@ -52,6 +84,8 @@ export function MyRetreatRegistration({
   priceOptions: PriceOption[];
   /** Registration is open, for someone whose earlier one ended. */
   canRegisterAgain: boolean;
+  payment: MyPayments;
+  refundPolicy: string | null;
 }) {
   const router = useRouter();
   const r = registration;
@@ -59,7 +93,9 @@ export function MyRetreatRegistration({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const total = r.price_cents + r.donation_cents;
-  const unpaid = r.status === "pending_payment" || r.status === "waitlisted" || r.status === "offered";
+  const processing = Boolean(r.payment_processing_at);
+  const unpaid = !processing && (r.status === "pending_payment" || r.status === "waitlisted" || r.status === "offered");
+  const payHref = `/protected/retreats/${eventId}/pay`;
 
   const withdraw = async () => {
     const what = r.status === "offered" ? "decline this offer" : r.status === "waitlisted" ? "leave the waitlist" : "withdraw your registration";
@@ -93,7 +129,9 @@ export function MyRetreatRegistration({
       case "confirmed":
         return "You're confirmed. We're glad you're coming.";
       case "pending_payment":
-        return "Your registration is in. Your spot is confirmed once your first payment goes through, and spots go to whoever pays first. Payment opens soon: we'll email you.";
+        return processing
+          ? "Your bank payment is on its way. It takes a few business days to clear, and your spot is held until it does."
+          : "Your registration is in. Your spot is confirmed once your first payment goes through, and spots go to whoever pays first.";
       case "waitlisted":
         return `You're ${waitlistPosition ? `#${waitlistPosition} ` : ""}on the waitlist. You haven't been charged anything. If a spot opens up, we'll email you an offer with a deadline.`;
       case "offered":
@@ -117,10 +155,16 @@ export function MyRetreatRegistration({
             {busy ? "Claiming..." : "Claim your spot"}
           </Button>
         )}
-        {r.status === "offered" && total > 0 && (
-          <p className="rounded-md border bg-muted/50 p-3">
-            Online payment opens soon. Reply to the offer email and we&apos;ll make sure your spot is held while it does.
-          </p>
+        {unpaid && (r.status === "offered" || r.status === "pending_payment") && total > 0 && (
+          payment.enabled ? (
+            <Button asChild className="w-fit">
+              <Link href={payHref}>{r.status === "offered" ? "Pay to claim your spot" : "Pay now"}</Link>
+            </Button>
+          ) : (
+            <p className="rounded-md border bg-muted/50 p-3">
+              Online payment isn&apos;t switched on yet. Reply to your registration email and we&apos;ll help.
+            </p>
+          )
         )}
 
         {r.status !== "cancelled" && r.status !== "expired" && !editing && (
@@ -150,6 +194,10 @@ export function MyRetreatRegistration({
           </dl>
         )}
 
+        {(r.status === "confirmed" || processing) && total > 0 && (
+          <PaymentsPanel eventId={eventId} payment={payment} />
+        )}
+
         {editing && (
           <ChangeForm
             eventId={eventId}
@@ -165,7 +213,7 @@ export function MyRetreatRegistration({
 
         {!editing && (
           <div className="flex flex-wrap gap-2">
-            {r.status !== "cancelled" && r.status !== "expired" && (
+            {r.status !== "cancelled" && r.status !== "expired" && !processing && (
               <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
                 {unpaid ? "Change my answers" : "Change my room request"}
               </Button>
@@ -182,10 +230,8 @@ export function MyRetreatRegistration({
             )}
           </div>
         )}
-        {r.status === "confirmed" && (
-          <p className="text-xs text-muted-foreground">
-            Need to cancel? Reply to your confirmation email and we&apos;ll take care of it.
-          </p>
+        {(r.status === "confirmed" || processing) && !editing && (
+          <CancelRequest eventId={eventId} requestedAt={r.cancel_requested_at} refundPolicy={refundPolicy} />
         )}
         {error && <p className="text-sm text-red-500">{error}</p>}
       </CardContent>
@@ -276,5 +322,162 @@ function ChangeForm({
         {error && <span className="text-sm text-red-500">{error}</span>}
       </div>
     </form>
+  );
+}
+
+/** Paid so far, what's left and when, and receipts. */
+function PaymentsPanel({ eventId, payment }: { eventId: number; payment: MyPayments }) {
+  const failed = payment.charges.find((c) => c.status === "failed");
+  return (
+    <div className="flex flex-col gap-3 rounded-md border p-3">
+      <p className="font-medium">Payments</p>
+      {failed && (
+        <div className="flex flex-col gap-2 rounded-md border border-red-500/50 bg-red-500/10 p-3 text-red-700 dark:text-red-400">
+          <p>
+            {failed.label} ({money(failed.amountCents)}, due {failed.dueLabel}) didn&apos;t go through
+            {failed.failure ? `: ${failed.failure}` : "."} Your spot is still yours: please pay it soon.
+          </p>
+          {payment.enabled && (
+            <Button asChild size="sm" className="w-fit">
+              <Link href={`/protected/retreats/${eventId}/pay?charge=${failed.id}`}>Pay {money(failed.amountCents)} now</Link>
+            </Button>
+          )}
+        </div>
+      )}
+      <dl className="grid grid-cols-[9rem_1fr] gap-1.5">
+        <dt className="text-muted-foreground">Paid</dt>
+        <dd>{money(payment.paidCents)}</dd>
+        {payment.processingCents > 0 && (
+          <>
+            <dt className="text-muted-foreground">Clearing</dt>
+            <dd>{money(payment.processingCents)} (bank payment)</dd>
+          </>
+        )}
+        {payment.refundedCents > 0 && (
+          <>
+            <dt className="text-muted-foreground">Refunded</dt>
+            <dd>{money(payment.refundedCents)}</dd>
+          </>
+        )}
+        <dt className="text-muted-foreground">Still to pay</dt>
+        <dd className="font-medium">{money(payment.balanceCents)}</dd>
+      </dl>
+      {payment.charges.length > 0 && (
+        <ul className="flex flex-col divide-y">
+          {payment.charges.map((c) => (
+            <li key={c.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+              <span>
+                {c.label} · {money(c.amountCents)} · {c.status === "paid" ? "paid" : `due ${c.dueLabel}`}
+                {c.status !== "paid" && c.status !== "scheduled" && ` · ${CHARGE_STATUS_LABELS[c.status]}`}
+              </span>
+              {c.status === "scheduled" && payment.enabled && (
+                <Button asChild size="sm" variant="outline">
+                  <Link href={`/protected/retreats/${eventId}/pay?charge=${c.id}`}>Pay early</Link>
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {payment.charges.some((c) => c.status === "scheduled") && (
+        <p className="text-xs text-muted-foreground">
+          Scheduled payments are charged automatically to the card or bank account you paid with. We email you 5 days
+          before each one.
+        </p>
+      )}
+      {payment.payments.length > 0 && (
+        <div className="flex flex-col gap-1">
+          <p className="text-xs font-medium text-muted-foreground">Receipts</p>
+          <ul className="flex flex-col gap-1 text-xs">
+            {payment.payments.map((p) => (
+              <li key={p.id}>
+                {p.dateLabel} · {money(p.amountCents)}
+                {p.method && ` · ${p.method}`}
+                {p.donationCents > 0 && ` (includes ${money(p.donationCents)} donation)`}
+                {p.status === "processing" && " · clearing"}
+                {p.refundedCents > 0 && ` · ${money(p.refundedCents)} refunded`}
+                {p.receiptUrl && (
+                  <>
+                    {" · "}
+                    <a href={p.receiptUrl} target="_blank" rel="noreferrer" className="underline underline-offset-4">
+                      Receipt
+                    </a>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A paid participant asks to cancel: the team decides about any refund. */
+function CancelRequest({
+  eventId,
+  requestedAt,
+  refundPolicy,
+}: {
+  eventId: number;
+  requestedAt: string | null;
+  refundPolicy: string | null;
+}) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (requestedAt) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        You&apos;ve asked to cancel. The team will be in touch about what happens next.
+      </p>
+    );
+  }
+  if (!open) {
+    return (
+      <button type="button" className="w-fit text-xs text-muted-foreground underline underline-offset-4" onClick={() => setOpen(true)}>
+        Need to cancel?
+      </button>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-2 rounded-md border p-3">
+      <p>
+        Asking to cancel tells the retreat team. Nothing is cancelled or refunded straight away: they&apos;ll be in touch
+        about your spot and any refund under the retreat&apos;s refund policy.
+      </p>
+      {refundPolicy && (
+        <p className="whitespace-pre-wrap rounded-md bg-muted/50 p-2 text-xs">
+          <span className="font-medium">Refund policy: </span>
+          {refundPolicy}
+        </p>
+      )}
+      <Label htmlFor="cancel_note">Anything you&apos;d like them to know (optional)</Label>
+      <Textarea id="cancel_note" rows={3} maxLength={2000} value={note} onChange={(e) => setNote(e.target.value)} />
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          size="sm"
+          variant="destructive"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            setError(null);
+            const result = await requestRetreatCancellationAction(eventId, note);
+            setBusy(false);
+            if (!result.ok) setError(result.error);
+            else router.refresh();
+          }}
+        >
+          {busy ? "Sending..." : "Ask to cancel"}
+        </Button>
+        <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
+          Never mind
+        </Button>
+        {error && <span className="text-sm text-red-500">{error}</span>}
+      </div>
+    </div>
   );
 }

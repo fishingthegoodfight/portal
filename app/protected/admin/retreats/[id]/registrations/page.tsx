@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 
@@ -20,6 +21,7 @@ import {
 import { CustomPriceLinks, RegistrationActions, type CustomPriceLink } from "@/components/admin/retreat-registrations";
 import { RetreatAdminNav } from "@/components/admin/retreat-admin-nav";
 import { Badge } from "@/components/ui/badge";
+import { CHARGE_COLUMNS, PAYMENT_COLUMNS, paymentSummary, type ChargeRow, type PaymentRow } from "@/lib/retreat-payments";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 
@@ -66,8 +68,16 @@ async function RegistrationsLoader({ params }: { params: Promise<{ id: string }>
   const { data: allowed } = await supabase.rpc("can_manage_event", { p_event_id: eventId });
   if (!allowed) notFound();
 
-  const [{ data: retreat }, { data: regs }, { data: health }, { data: dates }, { data: prices }, { data: spotsLeft }] =
-    await Promise.all([
+  const [
+    { data: retreat },
+    { data: regs },
+    { data: health },
+    { data: dates },
+    { data: prices },
+    { data: spotsLeft },
+    { data: paymentRows },
+    { data: chargeRows },
+  ] = await Promise.all([
       supabase
         .from("events")
         .select("id, name, starts_at, ends_at, timezone, capacity, status")
@@ -83,6 +93,8 @@ async function RegistrationsLoader({ params }: { params: Promise<{ id: string }>
         .eq("event_id", eventId)
         .order("created_at", { ascending: false }),
       supabase.rpc("retreat_spots_left", { p_event_id: eventId }),
+      supabase.from("retreat_payments").select(PAYMENT_COLUMNS).eq("event_id", eventId),
+      supabase.from("retreat_scheduled_charges").select(CHARGE_COLUMNS).eq("event_id", eventId),
     ]);
   if (!retreat) notFound();
   const timezone = retreat.timezone as string;
@@ -121,6 +133,26 @@ async function RegistrationsLoader({ params }: { params: Promise<{ id: string }>
   const overdue = phase === "overdue" ? confirmed.filter((r) => healthBy.get(r.user_id ?? "")?.precheck !== "done").length : 0;
 
   const regById = new Map(rows.map((r) => [r.id, r]));
+  const paymentsByReg = new Map<number, PaymentRow[]>();
+  for (const p of (paymentRows ?? []) as PaymentRow[]) {
+    paymentsByReg.set(p.registration_id, [...(paymentsByReg.get(p.registration_id) ?? []), p]);
+  }
+  const chargesByReg = new Map<number, ChargeRow[]>();
+  for (const c of (chargeRows ?? []) as ChargeRow[]) {
+    chargesByReg.set(c.registration_id, [...(chargesByReg.get(c.registration_id) ?? []), c]);
+  }
+  // Only this round counts toward what they owe; "Collected" below counts
+  // every round (an earlier, cancelled registration's money is still held).
+  const summaryFor = (r: RegistrationRow) =>
+    paymentSummary(
+      totalCents(r),
+      (paymentsByReg.get(r.id) ?? []).filter((p) => p.payment_round === r.payment_round),
+      (chargesByReg.get(r.id) ?? []).filter((c) => c.payment_round === r.payment_round),
+    );
+  const collected = ((paymentRows ?? []) as PaymentRow[])
+    .filter((p) => p.status === "succeeded")
+    .reduce((sum, p) => sum + p.amount_cents - p.refunded_cents, 0);
+  const flagged = rows.filter((r) => r.payment_problem || (r.cancel_requested_at && r.status !== "cancelled")).length;
   const links: CustomPriceLink[] = ((prices ?? []) as CustomPriceRow[]).map((p) => {
     const used = p.used_by_registration_id ? regById.get(p.used_by_registration_id) : null;
     return {
@@ -190,6 +222,7 @@ async function RegistrationsLoader({ params }: { params: Promise<{ id: string }>
           <Stat label="Offered / waitlist" value={`${count("offered")} / ${count("waitlisted")}`} />
           <Stat label="Spots open" value={typeof spotsLeft === "number" ? String(spotsLeft) : "No limit"} />
           <Stat label="Extra donations pledged" value={money(donations)} />
+          <Stat label="Collected (after refunds)" value={money(collected)} />
           <Stat
             label="Pre-retreat check"
             value={check ? `Opens ${formatDueDate(check.opens_on)} · due ${formatDueDate(check.due_on)}` : "—"}
@@ -201,9 +234,12 @@ async function RegistrationsLoader({ params }: { params: Promise<{ id: string }>
               past due. They&apos;re emailed, but nothing cancels automatically: follow up with them.
             </p>
           )}
-          <p className="col-span-2 text-xs text-muted-foreground sm:col-span-4">
-            Paid and balance fill in once online payment is switched on.
-          </p>
+          {flagged > 0 && (
+            <p className="col-span-2 font-medium text-red-700 sm:col-span-4 dark:text-red-400">
+              {flagged} {flagged === 1 ? "registration needs" : "registrations need"} attention: a payment problem or a
+              cancellation request. They&apos;re marked below.
+            </p>
+          )}
         </CardContent>
       </Card>
 
@@ -230,7 +266,7 @@ async function RegistrationsLoader({ params }: { params: Promise<{ id: string }>
                 <p className="text-sm text-muted-foreground">Nobody yet.</p>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[52rem] text-left text-sm">
+                  <table className="w-full min-w-[60rem] text-left text-sm">
                     <thead className="text-xs text-muted-foreground">
                       <tr className="border-b">
                         {section.status[0] === "waitlisted" && <th className="py-2 pr-3 font-medium">#</th>}
@@ -239,6 +275,7 @@ async function RegistrationsLoader({ params }: { params: Promise<{ id: string }>
                         <th className="py-2 pr-3 font-medium">Donation</th>
                         <th className="py-2 pr-3 font-medium">Paid</th>
                         <th className="py-2 pr-3 font-medium">Balance</th>
+                        <th className="py-2 pr-3 font-medium">Next charge</th>
                         <th className="py-2 pr-3 font-medium">Own room</th>
                         <th className="py-2 pr-3 font-medium">Health form</th>
                         <th className="py-2 font-medium" />
@@ -247,18 +284,28 @@ async function RegistrationsLoader({ params }: { params: Promise<{ id: string }>
                     <tbody>
                       {list.map((r, i) => {
                         const person = r.user_id ? people.get(r.user_id) : undefined;
-                        const total = totalCents(r);
-                        const settled = r.status === "confirmed" && total === 0;
+                        const pay = summaryFor(r);
                         return (
                           <tr key={r.id} className="border-b align-top last:border-0">
                             {section.status[0] === "waitlisted" && <td className="py-2 pr-3">{i + 1}</td>}
                             <td className="py-2 pr-3">
-                              <div className="font-medium">{person?.name ?? "Account removed"}</div>
+                              <Link
+                                href={`/protected/admin/retreats/${eventId}/registrations/${r.id}`}
+                                className="font-medium underline-offset-4 hover:underline"
+                              >
+                                {person?.name ?? "Account removed"}
+                              </Link>
                               {person?.email && <div className="text-xs text-muted-foreground">{person.email}</div>}
                               <div className="text-xs text-muted-foreground">
                                 {section.status.length > 1 && `${STATUS_LABELS[r.status]} · `}
                                 {whenLine(r)}
                               </div>
+                              {r.payment_problem && (
+                                <div className="text-xs font-medium text-red-700 dark:text-red-400">{r.payment_problem}</div>
+                              )}
+                              {r.cancel_requested_at && r.status !== "cancelled" && (
+                                <div className="text-xs font-medium text-red-700 dark:text-red-400">Asked to cancel</div>
+                              )}
                             </td>
                             <td className="py-2 pr-3">
                               {r.price_label}
@@ -270,8 +317,30 @@ async function RegistrationsLoader({ params }: { params: Promise<{ id: string }>
                               <div className="text-xs text-muted-foreground">{money(r.price_cents)}</div>
                             </td>
                             <td className="py-2 pr-3">{r.donation_cents > 0 ? money(r.donation_cents) : "—"}</td>
-                            <td className="py-2 pr-3">{settled ? "$0" : "—"}</td>
-                            <td className="py-2 pr-3">{settled ? "$0" : money(total)}</td>
+                            <td className="py-2 pr-3">
+                              {money(pay.paidCents)}
+                              {pay.processingCents > 0 && (
+                                <div className="text-xs text-muted-foreground">+{money(pay.processingCents)} clearing</div>
+                              )}
+                              {pay.refundedCents > 0 && (
+                                <div className="text-xs text-muted-foreground">{money(pay.refundedCents)} refunded</div>
+                              )}
+                            </td>
+                            <td className="py-2 pr-3">{money(pay.balanceCents)}</td>
+                            <td className="py-2 pr-3">
+                              {pay.failedCharge ? (
+                                <span className="text-red-700 dark:text-red-400">
+                                  Failed {formatDueDate(pay.failedCharge.due_on)}
+                                </span>
+                              ) : pay.nextCharge ? (
+                                <>
+                                  {formatDueDate(pay.nextCharge.due_on)}
+                                  <div className="text-xs text-muted-foreground">{money(pay.nextCharge.amount_cents)}</div>
+                                </>
+                              ) : (
+                                "—"
+                              )}
+                            </td>
                             <td className="py-2 pr-3">
                               {r.room_request ? ROOM_STATUS_LABELS[r.room_request_status ?? "pending"] : "—"}
                             </td>

@@ -155,7 +155,12 @@ export function RetreatRegistrationForm({
         roomReason,
       });
       if (!result.ok) throw new Error(result.error);
-      router.push(`/protected/retreats/${eventId}?registered=${result.status}`);
+      // Something to pay: straight on to choosing how.
+      router.push(
+        result.status === "pending_payment"
+          ? `/protected/retreats/${eventId}/pay?registered=1`
+          : `/protected/retreats/${eventId}?registered=${result.status}`,
+      );
     } catch (err) {
       setError(errorMessage(err));
       setBusy(false);

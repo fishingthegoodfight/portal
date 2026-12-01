@@ -114,7 +114,10 @@ export async function updateSession(request: NextRequest) {
     !request.nextUrl.pathname.startsWith("/api/cron") &&
     // Twilio's webhooks: every request must carry Twilio's signature
     // (lib/twilio.ts readTwilioWebhook).
-    !request.nextUrl.pathname.startsWith("/api/twilio/")
+    !request.nextUrl.pathname.startsWith("/api/twilio/") &&
+    // Stripe's webhook: every request must carry Stripe's signature
+    // (app/api/stripe/webhook/route.ts).
+    !request.nextUrl.pathname.startsWith("/api/stripe/")
   ) {
     // no user, potentially respond by redirecting the user to the login page
     // — remembering where they were headed, so signing in (or up) brings

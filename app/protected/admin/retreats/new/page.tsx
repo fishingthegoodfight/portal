@@ -43,7 +43,7 @@ export default function NewRetreatPage() {
         <div>
           <h1 className="text-2xl font-bold">New retreat</h1>
           <p className="text-sm text-muted-foreground">
-            It starts unpublished. Add the lodging, sessions and prices on the next page, then publish it.
+            It starts unpublished. Add the lodging, sessions and prices on the next page, then publish it. The retreat lead is added there too, once the team is known.
           </p>
         </div>
         <Card>

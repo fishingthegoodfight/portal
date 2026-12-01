@@ -12,6 +12,8 @@ import {
   saveRetreatSettingsAction,
   setRoomRequestStatusAction,
 } from "@/lib/actions/retreat-admin";
+import { clearPaymentProblemAction, refundRetreatPaymentAction } from "@/lib/actions/retreat-payments";
+import { Textarea } from "@/components/ui/textarea";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -298,6 +300,98 @@ export function RetreatSettingsForm({ offerHours }: { offerHours: number }) {
       </Button>
       {notice && <span className="text-muted-foreground">{notice}</span>}
       {error && <span className="text-red-500">{error}</span>}
+    </form>
+  );
+}
+
+/** Clears the payment problem flag once it's dealt with. */
+export function ClearPaymentProblem({ registrationId }: { registrationId: number }) {
+  const { busy, error, run } = useRun();
+  return (
+    <div className="flex flex-col gap-1">
+      <Button
+        size="sm"
+        variant="outline"
+        className="w-fit"
+        disabled={busy}
+        onClick={() => run(async () => plain(await clearPaymentProblemAction(registrationId)))}
+      >
+        Clear the flag
+      </Button>
+      {error && <p className="text-xs text-red-500">{error}</p>}
+    </div>
+  );
+}
+
+const newKey = () =>
+  typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+
+/** Refund part or all of one payment, through Stripe. Admins only. */
+export function RefundForm({ paymentId, leftLabel, leftInput }: { paymentId: number; leftLabel: string; leftInput: string }) {
+  const { busy, error, notice, run } = useRun();
+  const [open, setOpen] = useState(false);
+  const [amount, setAmount] = useState(leftInput);
+  const [reason, setReason] = useState("");
+  // One key per refund: a double click or a retry can't refund twice.
+  const [key, setKey] = useState(newKey);
+
+  if (!open) {
+    return (
+      <div className="flex flex-col gap-1">
+        <Button size="sm" variant="outline" className="w-fit" onClick={() => setOpen(true)}>
+          Refund
+        </Button>
+        {notice && <p className="text-xs text-muted-foreground">{notice}</p>}
+      </div>
+    );
+  }
+  return (
+    <form
+      className="flex flex-col gap-2 rounded-md border p-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        run(async () => {
+          if (!confirm(`Refund $${amount} through Stripe? This can't be undone.`)) return { ok: true };
+          const r = await refundRetreatPaymentAction(paymentId, amount, reason, key);
+          if (!r.ok) return r;
+          setOpen(false);
+          setReason("");
+          setKey(newKey());
+          return { ok: true, notice: "Refund sent to Stripe." };
+        });
+      }}
+    >
+      <div className="grid gap-1">
+        <Label htmlFor={`refund_amount_${paymentId}`}>Amount ($), up to {leftLabel}</Label>
+        <Input
+          id={`refund_amount_${paymentId}`}
+          inputMode="decimal"
+          className="h-8 w-32"
+          value={amount}
+          onChange={(e) => setAmount(e.target.value)}
+        />
+      </div>
+      <div className="grid gap-1">
+        <Label htmlFor={`refund_reason_${paymentId}`}>Why (kept with the refund)</Label>
+        <Textarea
+          id={`refund_reason_${paymentId}`}
+          rows={2}
+          maxLength={1000}
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        <Button size="sm" variant="destructive" type="submit" disabled={busy || !reason.trim()}>
+          {busy ? "Refunding..." : "Refund"}
+        </Button>
+        <Button size="sm" variant="ghost" type="button" onClick={() => setOpen(false)}>
+          Cancel
+        </Button>
+      </div>
+      {error && <p className="text-xs text-red-500">{error}</p>}
     </form>
   );
 }

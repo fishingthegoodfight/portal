@@ -206,26 +206,37 @@ export function RetreatCoreForm({
           and volunteers, below.
         </p>
       </div>
-      <fieldset className="flex flex-col gap-2 rounded-md border p-3">
-        <legend className="px-1 text-sm font-medium">Retreat lead</legend>
-        {canChangeAdminFields ? (
-          <LeadContactFields
-            idPrefix="retreat_lead"
-            name={form.leadName}
-            phone={form.leadPhone}
-            email={form.leadEmail}
-            leadUserId={form.leadUserId}
-            onChangeName={(v) => set("leadName", v)}
-            onChangePhone={(v) => set("leadPhone", v)}
-            onChangeEmail={(v) => set("leadEmail", v)}
-            onChangeLeadUserId={(v) => set("leadUserId", v)}
-          />
-        ) : (
-          <p className="text-sm text-muted-foreground">
-            {form.leadName || "No lead named"}. Only an admin can change the retreat lead.
-          </p>
-        )}
-      </fieldset>
+      {/* Not when creating: a retreat is often published before its team is
+          known, so the lead is assigned later, from here on its setup page. */}
+      {eventId != null && (
+        <fieldset className="flex flex-col gap-2 rounded-md border p-3">
+          <legend className="px-1 text-sm font-medium">Retreat lead</legend>
+          {canChangeAdminFields ? (
+            <>
+              {!initial.leadUserId && !initial.leadName && (
+                <p className="text-sm text-muted-foreground">
+                  Not assigned yet. Add the lead once the retreat team is known: they can then manage this retreat.
+                </p>
+              )}
+              <LeadContactFields
+                idPrefix="retreat_lead"
+                name={form.leadName}
+                phone={form.leadPhone}
+                email={form.leadEmail}
+                leadUserId={form.leadUserId}
+                onChangeName={(v) => set("leadName", v)}
+                onChangePhone={(v) => set("leadPhone", v)}
+                onChangeEmail={(v) => set("leadEmail", v)}
+                onChangeLeadUserId={(v) => set("leadUserId", v)}
+              />
+            </>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              {form.leadName || "No lead named"}. Only an admin can change the retreat lead.
+            </p>
+          )}
+        </fieldset>
+      )}
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" disabled={busy}>
           {busy ? "Saving..." : eventId == null ? "Create retreat" : "Save"}

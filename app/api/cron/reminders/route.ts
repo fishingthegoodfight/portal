@@ -13,6 +13,7 @@ import { runOpportunitiesEmail, type OpportunitiesRunSummary } from "@/lib/volun
 import { runWalkupWelcomeEmails, type WalkupWelcomeRunSummary } from "@/lib/walkup-welcome";
 import { runMembersOutreachEmail, type MembersEmailRunSummary } from "@/lib/members-outreach-email";
 import { runRetreatPrecheckEmails, type PrecheckRunSummary } from "@/lib/retreat-precheck-emails";
+import { runRetreatCharges, type ChargeRunSummary } from "@/lib/retreat-charges";
 
 // The volunteer opportunities email runs here too and, on a send day, sends
 // one email per volunteer, spaced out — give it room. 300s is Vercel
@@ -36,7 +37,9 @@ const OPPORTUNITIES_MARGIN_MS = 30_000;
  * twice: each send first claims its row with a conditional update.
  * Retreats get no participant reminder from here (their volunteers still
  * do): a retreat's participants get the pre-retreat check emails instead
- * (lib/retreat-precheck-emails.ts), right after these.
+ * (lib/retreat-precheck-emails.ts), right after these. Then the retreat
+ * payment plans' scheduled charges: reminders 5 days ahead, and charging
+ * the ones due (lib/retreat-charges.ts).
  *
  * First, the welcome email for accounts created at a walk-up
  * (lib/walkup-welcome.ts): the morning after the event — 15:00 UTC is 9am
@@ -342,6 +345,16 @@ export async function GET(request: NextRequest) {
     retreatPrecheck = { error: err instanceof Error ? err.message : String(err) };
   }
 
+  let retreatCharges: ChargeRunSummary | { error: string };
+  try {
+    retreatCharges = await runRetreatCharges(supabase, { now, dry });
+    for (const failure of retreatCharges.errors) console.error("[retreat-charges]", failure);
+    console.log("[retreat-charges] done", retreatCharges);
+  } catch (err) {
+    console.error("[retreat-charges] failed:", err);
+    retreatCharges = { error: err instanceof Error ? err.message : String(err) };
+  }
+
   // A handful of emails, so before the opportunities email, which can run
   // up to the time limit.
   let membersOutreach: MembersEmailRunSummary | { error: string };
@@ -387,6 +400,7 @@ export async function GET(request: NextRequest) {
     totals,
     volunteerTotals,
     retreatPrecheck,
+    retreatCharges,
     membersOutreach,
     opportunities,
   });

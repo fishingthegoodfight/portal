@@ -57,7 +57,7 @@ export const PRECHECK_OPENS_DAYS = 21;
 export const PRECHECK_DUE_DAYS = 14;
 
 export const REGISTRATION_COLUMNS =
-  "id, event_id, user_id, status, price_option_id, custom_price_id, price_label, price_cents, true_cost_cents, donation_cents, room_request, room_request_reason, room_request_status, room_decided_at, registered_at, joined_waitlist_at, offered_at, offer_expires_at, hold_expires_at, confirmed_at, cancelled_at, cancel_note";
+  "id, event_id, user_id, status, price_option_id, custom_price_id, price_label, price_cents, true_cost_cents, donation_cents, room_request, room_request_reason, room_request_status, room_decided_at, registered_at, joined_waitlist_at, offered_at, offer_expires_at, hold_expires_at, confirmed_at, cancelled_at, cancel_note, payment_plan, payment_processing_at, payment_problem, payment_problem_at, cancel_requested_at, cancel_request_note, payment_round";
 
 export type RegistrationRow = {
   id: number;
@@ -82,6 +82,23 @@ export type RegistrationRow = {
   confirmed_at: string | null;
   cancelled_at: string | null;
   cancel_note: string | null;
+  payment_plan: "full" | "deposit" | "installments" | null;
+  /** A first payment by bank account is clearing (the spot is held). */
+  payment_processing_at: string | null;
+  /** The roster flag: a failed charge, a failed bank payment, money after cancelling. */
+  payment_problem: string | null;
+  payment_problem_at: string | null;
+  cancel_requested_at: string | null;
+  cancel_request_note: string | null;
+  /** Goes up by one each time they register again after cancelling; only
+   * this round's payments and charges count toward this registration. */
+  payment_round: number;
+};
+
+export const PLAN_LABELS: Record<"full" | "deposit" | "installments", string> = {
+  full: "Paid in full",
+  deposit: "Deposit and balance",
+  installments: "Monthly payments",
 };
 
 /** What the registration costs in all: the price plus any extra donation. */

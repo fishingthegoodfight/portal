@@ -19365,6 +19365,549 @@ commit;
 
 
 -- =============================================================================
+-- 2026-11-04 — Retreats, part 3: payments (Stripe), scheduled charges,
+--              refunds, cancellation requests
+-- =============================================================================
+-- Payments run through Stripe Checkout (cards and US bank accounts/ACH).
+-- The app talks to Stripe; this records what happened and keeps the
+-- registration in step. Every write here is the service role's (server
+-- code after its own checks, and the Stripe webhook). Participants read
+-- their own payments and schedule; the retreat's managers read everyone's.
+--
+-- 1. retreat_registrations gains:
+--      payment_plan            'full' | 'deposit' | 'installments', set by
+--                              the first successful payment
+--      stripe_customer_id,     saved for later scheduled charges
+--      stripe_payment_method_id
+--      payment_processing_at   a bank (ACH) first payment is in flight. The
+--                              spot is held (hold_expires_at, up to 14 days)
+--                              until it clears or fails, and price, donation
+--                              and status can't change meanwhile (trigger)
+--      payment_problem(_at)    the roster flag: a failed charge, a failed
+--                              bank payment, or money received after
+--                              cancelling. Cleared once nothing is failing
+--      cancel_requested_at,    the participant asked to cancel. It tells
+--      cancel_request_note     the admins; nothing is refunded by itself
+--
+-- 2. retreat_scheduled_charges: the later payments of a deposit or
+--    installment plan, made when the first payment succeeds. The daily job
+--    emails a reminder 5 days before, charges the saved payment method on
+--    the day, and on failure emails a link to pay and flags the
+--    registration. Cancelling a registration cancels what's left.
+--
+-- 3. retreat_payments: every payment, one row per Stripe PaymentIntent
+--    (unique), with its split: cost_cents (toward the retreat's true
+--    cost) and donation_cents (anything above it, plus any extra
+--    donation). Payments count toward the true cost first. refunded_cents
+--    is kept in step with retreat_refunds.
+--
+-- 4. retreat_refunds: admin refunds (full or partial) with who and why, and
+--    refunds made in the Stripe dashboard (picked up from the webhook).
+--    Managers read them; participants see refunded_cents on the payment.
+--
+-- 5. retreat_checkout_sessions and stripe_webhook_events: bookkeeping for
+--    the server only (no access for anyone signed in). A checkout session
+--    remembers what it was for and the plan's schedule; webhook events are
+--    recorded once each so a repeated delivery does nothing.
+--
+-- 6. Functions (service role): retreat_payment_record (idempotent per
+--    PaymentIntent and status: confirms the registration on its first
+--    successful payment, even if the retreat filled meanwhile, since they've
+--    paid), retreat_refund_record. For participants:
+--    retreat_request_cancellation. For managers:
+--    retreat_admin_clear_payment_problem.
+--
+-- A payment's registration and payments can't be deleted (on delete
+-- restrict): money records stay.
+-- =============================================================================
+
+begin;
+
+-- ---- 1. Registration columns --------------------------------------------------------------------
+alter table public.retreat_registrations
+  add column if not exists payment_plan text check (payment_plan in ('full', 'deposit', 'installments')),
+  add column if not exists stripe_customer_id text,
+  add column if not exists stripe_payment_method_id text,
+  add column if not exists payment_processing_at timestamptz,
+  add column if not exists payment_problem text check (char_length(payment_problem) <= 500),
+  add column if not exists payment_problem_at timestamptz,
+  add column if not exists cancel_requested_at timestamptz,
+  add column if not exists cancel_request_note text check (char_length(cancel_request_note) <= 2000);
+
+-- ---- 2. Scheduled charges -----------------------------------------------------------------------
+create table if not exists public.retreat_scheduled_charges (
+  id bigserial primary key,
+  registration_id bigint not null references public.retreat_registrations(id) on delete restrict,
+  event_id bigint not null references public.events(id) on delete restrict,
+  user_id uuid references public.profiles(id) on delete set null,
+  -- "Payment 2 of 3".
+  seq integer not null check (seq >= 2),
+  of_count integer not null check (of_count >= seq),
+  due_on date not null,
+  amount_cents integer not null check (amount_cents > 0),
+  status text not null default 'scheduled'
+    check (status in ('scheduled', 'processing', 'paid', 'failed', 'cancelled')),
+  reminder_sent_at timestamptz,
+  attempted_at timestamptz,
+  stripe_payment_intent_id text,
+  failure_message text check (char_length(failure_message) <= 500),
+  failed_email_at timestamptz,
+  paid_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists retreat_scheduled_charges_due_idx
+  on public.retreat_scheduled_charges (due_on) where status = 'scheduled';
+create index if not exists retreat_scheduled_charges_registration_idx
+  on public.retreat_scheduled_charges (registration_id);
+
+alter table public.retreat_scheduled_charges enable row level security;
+drop policy if exists retreat_scheduled_charges_select on public.retreat_scheduled_charges;
+create policy retreat_scheduled_charges_select on public.retreat_scheduled_charges
+  for select to authenticated
+  using (user_id = auth.uid() or public.can_manage_event(event_id));
+
+revoke all on public.retreat_scheduled_charges from anon;
+revoke all on public.retreat_scheduled_charges from authenticated;
+grant select on public.retreat_scheduled_charges to authenticated;
+grant all on public.retreat_scheduled_charges to service_role;
+grant usage, select on sequence public.retreat_scheduled_charges_id_seq to service_role;
+
+-- ---- 3. Payments --------------------------------------------------------------------------------
+create table if not exists public.retreat_payments (
+  id bigserial primary key,
+  registration_id bigint not null references public.retreat_registrations(id) on delete restrict,
+  event_id bigint not null references public.events(id) on delete restrict,
+  user_id uuid references public.profiles(id) on delete set null,
+  scheduled_charge_id bigint references public.retreat_scheduled_charges(id) on delete set null,
+  stripe_payment_intent_id text not null unique,
+  stripe_checkout_session_id text,
+  amount_cents integer not null check (amount_cents > 0),
+  cost_cents integer not null check (cost_cents >= 0),
+  donation_cents integer not null check (donation_cents >= 0),
+  -- 'card', 'us_bank_account', ...
+  method text,
+  status text not null check (status in ('processing', 'succeeded', 'failed')),
+  failure_message text check (char_length(failure_message) <= 500),
+  receipt_url text,
+  refunded_cents integer not null default 0,
+  paid_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint retreat_payments_split check (cost_cents + donation_cents = amount_cents),
+  constraint retreat_payments_refunded check (refunded_cents between 0 and amount_cents)
+);
+create index if not exists retreat_payments_registration_idx on public.retreat_payments (registration_id);
+create index if not exists retreat_payments_event_idx on public.retreat_payments (event_id);
+
+alter table public.retreat_payments enable row level security;
+drop policy if exists retreat_payments_select on public.retreat_payments;
+create policy retreat_payments_select on public.retreat_payments
+  for select to authenticated
+  using (user_id = auth.uid() or public.can_manage_event(event_id));
+
+revoke all on public.retreat_payments from anon;
+revoke all on public.retreat_payments from authenticated;
+grant select on public.retreat_payments to authenticated;
+grant all on public.retreat_payments to service_role;
+grant usage, select on sequence public.retreat_payments_id_seq to service_role;
+
+-- ---- 4. Refunds ---------------------------------------------------------------------------------
+create table if not exists public.retreat_refunds (
+  id bigserial primary key,
+  payment_id bigint not null references public.retreat_payments(id) on delete restrict,
+  registration_id bigint not null references public.retreat_registrations(id) on delete restrict,
+  event_id bigint not null references public.events(id) on delete restrict,
+  amount_cents integer not null check (amount_cents > 0),
+  reason text not null check (btrim(reason) <> '' and char_length(reason) <= 1000),
+  -- Null for a refund made in the Stripe dashboard.
+  refunded_by uuid references public.profiles(id) on delete set null,
+  stripe_refund_id text not null unique,
+  status text not null check (status in ('pending', 'requires_action', 'succeeded', 'failed', 'canceled')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists retreat_refunds_payment_idx on public.retreat_refunds (payment_id);
+create index if not exists retreat_refunds_event_idx on public.retreat_refunds (event_id);
+
+alter table public.retreat_refunds enable row level security;
+drop policy if exists retreat_refunds_select on public.retreat_refunds;
+create policy retreat_refunds_select on public.retreat_refunds
+  for select to authenticated
+  using (public.can_manage_event(event_id));
+
+revoke all on public.retreat_refunds from anon;
+revoke all on public.retreat_refunds from authenticated;
+grant select on public.retreat_refunds to authenticated;
+grant all on public.retreat_refunds to service_role;
+grant usage, select on sequence public.retreat_refunds_id_seq to service_role;
+
+-- ---- 5. Server-only bookkeeping -----------------------------------------------------------------
+create table if not exists public.retreat_checkout_sessions (
+  -- Stripe's Checkout Session id.
+  id text primary key,
+  registration_id bigint not null references public.retreat_registrations(id) on delete cascade,
+  -- 'initial' (the first payment, with the plan) or 'charge' (paying one
+  -- scheduled charge now: early, or after it failed).
+  purpose text not null check (purpose in ('initial', 'charge')),
+  scheduled_charge_id bigint references public.retreat_scheduled_charges(id) on delete set null,
+  plan text check (plan in ('full', 'deposit', 'installments')),
+  amount_cents integer not null check (amount_cents > 0),
+  cost_cents integer not null check (cost_cents >= 0),
+  donation_cents integer not null check (donation_cents >= 0),
+  -- The plan's later charges: [{"due_on": "2027-03-01", "amount_cents": 50000}, ...]
+  schedule jsonb not null default '[]'::jsonb,
+  expires_at timestamptz,
+  created_at timestamptz not null default now(),
+  completed_at timestamptz
+);
+create index if not exists retreat_checkout_sessions_registration_idx on public.retreat_checkout_sessions (registration_id);
+
+alter table public.retreat_checkout_sessions enable row level security;
+revoke all on public.retreat_checkout_sessions from anon;
+revoke all on public.retreat_checkout_sessions from authenticated;
+grant all on public.retreat_checkout_sessions to service_role;
+
+create table if not exists public.stripe_webhook_events (
+  -- Stripe's event id.
+  id text primary key,
+  type text not null,
+  received_at timestamptz not null default now(),
+  processed_at timestamptz,
+  last_error text
+);
+
+alter table public.stripe_webhook_events enable row level security;
+revoke all on public.stripe_webhook_events from anon;
+revoke all on public.stripe_webhook_events from authenticated;
+grant all on public.stripe_webhook_events to service_role;
+
+-- ---- 6. Triggers on registrations ---------------------------------------------------------------
+-- While a bank payment is in flight, the amount and status stay put
+-- (retreat_payment_record sets ftgf.retreat_payment to settle it).
+create or replace function public.retreat_registrations_payment_guard()
+returns trigger
+language plpgsql
+set search_path to 'public'
+as $function$
+begin
+  if old.payment_processing_at is not null
+     and coalesce(current_setting('ftgf.retreat_payment', true), '') <> 'on'
+     and (new.price_cents, new.donation_cents, new.price_option_id, new.status)
+         is distinct from (old.price_cents, old.donation_cents, old.price_option_id, old.status) then
+    raise exception 'A bank payment is still processing. Changes can wait until it clears (usually a few business days).'
+      using errcode = 'P0001';
+  end if;
+  return new;
+end $function$;
+
+drop trigger if exists retreat_registrations_payment_guard on public.retreat_registrations;
+create trigger retreat_registrations_payment_guard
+  before update on public.retreat_registrations
+  for each row execute function public.retreat_registrations_payment_guard();
+
+-- Cancelling a registration (any path) cancels its remaining charges.
+create or replace function public.retreat_registrations_cancel_charges()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+begin
+  if new.status = 'cancelled' and old.status <> 'cancelled' then
+    update public.retreat_scheduled_charges
+       set status = 'cancelled', updated_at = now()
+     where registration_id = new.id and status in ('scheduled', 'failed');
+  end if;
+  return null;
+end $function$;
+
+drop trigger if exists retreat_registrations_cancel_charges on public.retreat_registrations;
+create trigger retreat_registrations_cancel_charges
+  after update of status on public.retreat_registrations
+  for each row execute function public.retreat_registrations_cancel_charges();
+
+-- ---- 7. Recording payments ----------------------------------------------------------------------
+-- Called for each thing Stripe says about a PaymentIntent: 'processing',
+-- 'succeeded' or 'failed'. A repeat (same PaymentIntent, same or earlier
+-- status) changes nothing and returns changed = false.
+create or replace function public.retreat_payment_record(
+  p_registration_id bigint,
+  p_payment_intent_id text,
+  p_status text,
+  p_amount_cents integer,
+  p_cost_cents integer,
+  p_donation_cents integer,
+  p_session_id text default null,
+  p_scheduled_charge_id bigint default null,
+  p_method text default null,
+  p_receipt_url text default null,
+  p_failure text default null,
+  p_customer_id text default null,
+  p_payment_method_id text default null,
+  p_plan text default null,
+  p_schedule jsonb default '[]'::jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  r public.retreat_registrations%rowtype;
+  v_pay public.retreat_payments%rowtype;
+  v_confirmed boolean := false;
+  v_count integer;
+  v_failure text := left(nullif(btrim(coalesce(p_failure, '')), ''), 500);
+begin
+  if p_status not in ('processing', 'succeeded', 'failed') then
+    raise exception 'Unknown payment status %', p_status;
+  end if;
+  select * into r from public.retreat_registrations where id = p_registration_id;
+  if not found then
+    raise exception 'Registration % not found', p_registration_id;
+  end if;
+  -- Same lock order as registering: the retreat, then the registration.
+  perform 1 from public.events where id = r.event_id for update;
+  select * into r from public.retreat_registrations where id = p_registration_id for update;
+
+  select * into v_pay from public.retreat_payments where stripe_payment_intent_id = p_payment_intent_id for update;
+  if found and (v_pay.status = p_status
+                or v_pay.status = 'succeeded'
+                or (v_pay.status = 'failed' and p_status = 'processing')) then
+    return jsonb_build_object('changed', false, 'newly_confirmed', false, 'status', v_pay.status,
+                              'registration_status', r.status, 'payment_id', v_pay.id);
+  end if;
+
+  insert into public.retreat_payments as p (
+    registration_id, event_id, user_id, scheduled_charge_id, stripe_payment_intent_id,
+    stripe_checkout_session_id, amount_cents, cost_cents, donation_cents, method, status,
+    failure_message, receipt_url, paid_at
+  ) values (
+    r.id, r.event_id, r.user_id, p_scheduled_charge_id, p_payment_intent_id,
+    p_session_id, p_amount_cents, p_cost_cents, p_donation_cents, p_method, p_status,
+    case when p_status = 'failed' then v_failure end, p_receipt_url,
+    case when p_status = 'succeeded' then now() end
+  )
+  on conflict (stripe_payment_intent_id) do update
+    set status = excluded.status,
+        failure_message = excluded.failure_message,
+        receipt_url = coalesce(excluded.receipt_url, p.receipt_url),
+        method = coalesce(excluded.method, p.method),
+        paid_at = excluded.paid_at,
+        updated_at = now()
+  returning * into v_pay;
+
+  perform set_config('ftgf.retreat_payment', 'on', true);
+
+  if p_status = 'processing' then
+    if p_scheduled_charge_id is not null then
+      update public.retreat_scheduled_charges
+         set status = 'processing', stripe_payment_intent_id = p_payment_intent_id, updated_at = now()
+       where id = p_scheduled_charge_id and status in ('scheduled', 'processing', 'failed');
+    elsif r.status in ('pending_payment', 'offered', 'expired', 'waitlisted') then
+      -- Hold the spot while the bank payment clears.
+      update public.retreat_registrations
+         set status = 'pending_payment', offer_expires_at = null,
+             hold_expires_at = now() + interval '14 days', payment_processing_at = now(),
+             stripe_customer_id = coalesce(p_customer_id, stripe_customer_id),
+             updated_at = now()
+       where id = r.id;
+    end if;
+
+  elsif p_status = 'succeeded' then
+    if p_scheduled_charge_id is not null then
+      update public.retreat_scheduled_charges
+         set status = 'paid', paid_at = now(), stripe_payment_intent_id = p_payment_intent_id,
+             failure_message = null, updated_at = now()
+       where id = p_scheduled_charge_id and status <> 'cancelled';
+    end if;
+    update public.retreat_registrations
+       set payment_processing_at = null,
+           stripe_customer_id = coalesce(p_customer_id, stripe_customer_id),
+           stripe_payment_method_id = coalesce(p_payment_method_id, stripe_payment_method_id),
+           payment_plan = coalesce(payment_plan, p_plan),
+           updated_at = now()
+     where id = r.id;
+
+    if r.status = 'cancelled' then
+      update public.retreat_registrations
+         set payment_problem = 'Payment received after the registration was cancelled: refund it, or ask them what they''d like',
+             payment_problem_at = now()
+       where id = r.id;
+    else
+      if r.status <> 'confirmed' then
+        -- They've paid: the spot is theirs even if the retreat filled meanwhile.
+        v_confirmed := public.retreat_take_spot(r.id, true);
+      end if;
+      select count(*) into v_count from public.retreat_scheduled_charges
+       where registration_id = r.id and status <> 'cancelled';
+      if v_count = 0 and jsonb_array_length(coalesce(p_schedule, '[]'::jsonb)) > 0 then
+        insert into public.retreat_scheduled_charges (registration_id, event_id, user_id, seq, of_count, due_on, amount_cents)
+        select r.id, r.event_id, r.user_id,
+               (e.ord + 1)::int,
+               (jsonb_array_length(p_schedule) + 1)::int,
+               (e.item->>'due_on')::date,
+               (e.item->>'amount_cents')::int
+          from jsonb_array_elements(p_schedule) with ordinality as e(item, ord);
+      end if;
+      -- Nothing failing any more: clear the flag.
+      if not exists (select 1 from public.retreat_scheduled_charges
+                      where registration_id = r.id and status = 'failed') then
+        update public.retreat_registrations
+           set payment_problem = null, payment_problem_at = null
+         where id = r.id and payment_problem is not null;
+      end if;
+    end if;
+
+  else -- failed
+    if p_scheduled_charge_id is not null then
+      update public.retreat_scheduled_charges
+         set status = 'failed', failure_message = v_failure,
+             stripe_payment_intent_id = p_payment_intent_id, updated_at = now()
+       where id = p_scheduled_charge_id and status in ('scheduled', 'processing');
+      if r.status <> 'cancelled' then
+        update public.retreat_registrations
+           set payment_problem = 'A scheduled payment failed', payment_problem_at = now(), updated_at = now()
+         where id = r.id;
+      end if;
+    else
+      -- A first payment by bank that didn't clear: the spot isn't held any more.
+      update public.retreat_registrations
+         set payment_processing_at = null,
+             hold_expires_at = case when status = 'pending_payment' then null else hold_expires_at end,
+             payment_problem = case when status <> 'cancelled' then 'Their bank payment didn''t go through' else payment_problem end,
+             payment_problem_at = case when status <> 'cancelled' then now() else payment_problem_at end,
+             updated_at = now()
+       where id = r.id;
+    end if;
+  end if;
+
+  perform set_config('ftgf.retreat_payment', '', true);
+
+  if p_session_id is not null and p_status in ('processing', 'succeeded') then
+    update public.retreat_checkout_sessions set completed_at = coalesce(completed_at, now()) where id = p_session_id;
+  end if;
+
+  select status into r.status from public.retreat_registrations where id = r.id;
+  return jsonb_build_object('changed', true, 'newly_confirmed', v_confirmed, 'status', v_pay.status,
+                            'registration_status', r.status, 'payment_id', v_pay.id);
+end $function$;
+
+-- A refund, by Stripe's refund id: inserted the first time, its status
+-- updated after. Keeps the payment's refunded_cents in step.
+create or replace function public.retreat_refund_record(
+  p_stripe_refund_id text,
+  p_payment_intent_id text,
+  p_amount_cents integer,
+  p_status text,
+  p_reason text default null,
+  p_refunded_by uuid default null
+)
+returns bigint
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_pay public.retreat_payments%rowtype;
+  v_id bigint;
+begin
+  select * into v_pay from public.retreat_payments where stripe_payment_intent_id = p_payment_intent_id for update;
+  if not found then
+    return null; -- not a retreat payment
+  end if;
+  insert into public.retreat_refunds as f (payment_id, registration_id, event_id, amount_cents, reason, refunded_by, stripe_refund_id, status)
+  values (v_pay.id, v_pay.registration_id, v_pay.event_id, p_amount_cents,
+          coalesce(nullif(btrim(coalesce(p_reason, '')), ''), 'Refunded in the Stripe dashboard'),
+          p_refunded_by, p_stripe_refund_id, p_status)
+  on conflict (stripe_refund_id) do update set status = excluded.status, updated_at = now()
+  returning id into v_id;
+
+  update public.retreat_payments
+     set refunded_cents = least(amount_cents, (
+           select coalesce(sum(amount_cents), 0) from public.retreat_refunds
+            where payment_id = v_pay.id and status in ('pending', 'requires_action', 'succeeded'))),
+         updated_at = now()
+   where id = v_pay.id;
+  return v_id;
+end $function$;
+
+-- ---- 8. Cancellation requests and the problem flag ----------------------------------------------
+create or replace function public.retreat_request_cancellation(p_event_id bigint, p_note text)
+returns void
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_uid uuid := auth.uid();
+  r public.retreat_registrations%rowtype;
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated' using errcode = '42501';
+  end if;
+  select * into r from public.retreat_registrations
+   where event_id = p_event_id and user_id = v_uid for update;
+  if not found or not (r.status = 'confirmed' or r.payment_processing_at is not null) then
+    raise exception 'There''s no paid registration to cancel' using errcode = 'P0001';
+  end if;
+  if r.cancel_requested_at is not null then
+    raise exception 'You''ve already asked to cancel. We''ll be in touch.' using errcode = 'P0001';
+  end if;
+  update public.retreat_registrations
+     set cancel_requested_at = now(),
+         cancel_request_note = left(nullif(btrim(coalesce(p_note, '')), ''), 2000),
+         updated_at = now()
+   where id = r.id;
+end $function$;
+
+create or replace function public.retreat_admin_clear_payment_problem(p_registration_id bigint)
+returns void
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_event bigint;
+begin
+  select event_id into v_event from public.retreat_registrations where id = p_registration_id;
+  if v_event is null or not public.can_manage_event(v_event) then
+    raise exception 'You don''t manage this retreat' using errcode = '42501';
+  end if;
+  update public.retreat_registrations
+     set payment_problem = null, payment_problem_at = null, updated_at = now()
+   where id = p_registration_id;
+end $function$;
+
+-- ---- 9. Function grants -------------------------------------------------------------------------
+revoke all on function public.retreat_registrations_payment_guard() from public, anon, authenticated;
+revoke all on function public.retreat_registrations_cancel_charges() from public, anon, authenticated;
+revoke all on function public.retreat_payment_record(bigint, text, text, integer, integer, integer, text, bigint, text, text, text, text, text, text, jsonb) from public, anon, authenticated;
+grant execute on function public.retreat_payment_record(bigint, text, text, integer, integer, integer, text, bigint, text, text, text, text, text, text, jsonb) to service_role;
+revoke all on function public.retreat_refund_record(text, text, integer, text, text, uuid) from public, anon, authenticated;
+grant execute on function public.retreat_refund_record(text, text, integer, text, text, uuid) to service_role;
+
+revoke all on function public.retreat_request_cancellation(bigint, text) from public, anon;
+grant execute on function public.retreat_request_cancellation(bigint, text) to authenticated, service_role;
+revoke all on function public.retreat_admin_clear_payment_problem(bigint) from public, anon;
+grant execute on function public.retreat_admin_clear_payment_problem(bigint) to authenticated, service_role;
+
+commit;
+
+-- ---- Check it (read-only) ---------------------------------------------------------------------
+-- Expect SELECT for authenticated on retreat_payments, retreat_refunds and
+-- retreat_scheduled_charges, and nothing on retreat_checkout_sessions or
+-- stripe_webhook_events; nothing at all for anon:
+--   select table_name, grantee, string_agg(privilege_type, ', ') from information_schema.role_table_grants
+--    where table_schema = 'public'
+--      and table_name in ('retreat_payments', 'retreat_refunds', 'retreat_scheduled_charges',
+--                         'retreat_checkout_sessions', 'stripe_webhook_events')
+--      and grantee in ('anon', 'authenticated')
+--    group by 1, 2 order by 1, 2;
+
+
+-- =============================================================================
 -- 2026-11-30 — Event photos: a cover photo per event, shown as a tile on the
 --              public events list (and its WordPress embed)
 -- =============================================================================
@@ -19451,3 +19994,383 @@ commit;
 -- Expect true, then a row for the bucket:
 --   select has_column_privilege('anon', 'public.events', 'photo_path', 'select');
 --   select id, public, file_size_limit, allowed_mime_types from storage.buckets where id = 'event-photos';
+
+-- =============================================================================
+-- 2026-12-01 — Retreats, part 3: registering again after a cancelled paid
+--              registration starts a new payment round
+-- =============================================================================
+-- A cancelled (or withdrawn, or expired-offer) registration that registers
+-- again reuses its row (one per person per retreat). Before this, the
+-- earlier registration's payments and scheduled charges still counted: the
+-- first payment of the new registration was refused as "already paid", and
+-- a paid earlier charge stopped the new plan's charges being created.
+--
+-- 1. payment_round on retreat_registrations, retreat_payments,
+--    retreat_scheduled_charges and retreat_checkout_sessions (all 1 for
+--    what's there now). Registering again adds one, and clears the payment
+--    plan, saved payment method, problem flag and cancellation request.
+-- 2. A checkout session takes its registration's round when it's created
+--    (trigger). Scheduled charges are created with the current round.
+-- 3. retreat_payment_record records each payment in its own round (its
+--    checkout's or its charge's). A payment for an earlier round (a checkout
+--    or bank payment that lands after they cancelled and registered again)
+--    is recorded and flagged for the admin, and doesn't confirm, hold or
+--    change the current registration.
+-- Earlier rounds' payments stay on record, on the admin page, refundable.
+--
+-- Safe to re-run. One transaction.
+
+begin;
+
+alter table public.retreat_registrations add column if not exists payment_round integer not null default 1;
+alter table public.retreat_payments add column if not exists payment_round integer not null default 1;
+alter table public.retreat_scheduled_charges add column if not exists payment_round integer not null default 1;
+alter table public.retreat_checkout_sessions add column if not exists payment_round integer not null default 1;
+
+create index if not exists retreat_payments_round_idx on public.retreat_payments (registration_id, payment_round);
+create index if not exists retreat_scheduled_charges_round_idx on public.retreat_scheduled_charges (registration_id, payment_round);
+
+create or replace function public.retreat_checkout_sessions_round()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+begin
+  select payment_round into new.payment_round from public.retreat_registrations where id = new.registration_id;
+  return new;
+end $function$;
+
+drop trigger if exists retreat_checkout_sessions_round on public.retreat_checkout_sessions;
+create trigger retreat_checkout_sessions_round
+  before insert on public.retreat_checkout_sessions
+  for each row execute function public.retreat_checkout_sessions_round();
+
+revoke all on function public.retreat_checkout_sessions_round() from public, anon, authenticated;
+
+create or replace function public.retreat_register(
+  p_event_id bigint,
+  p_price_option_id bigint,
+  p_custom_token text,
+  p_donation_cents integer,
+  p_room_request boolean,
+  p_room_reason text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_uid uuid := auth.uid();
+  v_blocker text;
+  v_existing public.retreat_registrations%rowtype;
+  v_custom public.retreat_custom_prices%rowtype;
+  v_option public.retreat_price_options%rowtype;
+  v_label text;
+  v_price integer;
+  v_true_cost integer;
+  v_free integer;
+  v_status text;
+  v_id bigint;
+  v_reason text := nullif(btrim(coalesce(p_room_reason, '')), '');
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated' using errcode = '42501';
+  end if;
+  perform 1 from public.events where id = p_event_id for update;
+
+  select * into v_existing from public.retreat_registrations
+   where event_id = p_event_id and user_id = v_uid for update;
+  if found and v_existing.status in ('pending_payment', 'confirmed', 'waitlisted', 'offered') then
+    raise exception 'You''re already registered for this retreat' using errcode = 'P0001';
+  end if;
+
+  v_blocker := public.retreat_registration_blocker(v_uid, p_event_id);
+  if v_blocker is not null then
+    raise exception '%', case v_blocker
+      when 'unavailable' then 'Registration isn''t open for this retreat'
+      when 'waiver_unsigned' then 'Please sign the waiver first'
+      when 'registration_incomplete' then 'Please finish the registration questions first'
+      when 'health_form_missing' then 'Please complete your health form first'
+      when 'is_volunteer' then 'You''re volunteering at this retreat, so you can''t also register as a participant'
+    end using errcode = 'P0001', hint = v_blocker;
+  end if;
+
+  if nullif(btrim(coalesce(p_custom_token, '')), '') is not null then
+    select * into v_custom from public.retreat_custom_prices
+     where token = btrim(p_custom_token) and event_id = p_event_id for update;
+    if not found or v_custom.revoked_at is not null then
+      raise exception 'That price link isn''t valid any more' using errcode = 'P0001';
+    end if;
+    if v_custom.used_by_registration_id is not null
+       and v_custom.used_by_registration_id is distinct from v_existing.id then
+      raise exception 'That price link has already been used' using errcode = 'P0001';
+    end if;
+    v_label := 'Custom price';
+    v_price := v_custom.amount_cents;
+  else
+    select * into v_option from public.retreat_price_options
+     where id = p_price_option_id and event_id = p_event_id;
+    if not found then
+      raise exception 'Choose a price option' using errcode = 'P0001';
+    end if;
+    v_label := v_option.label;
+    v_price := v_option.amount_cents;
+  end if;
+  select amount_cents into v_true_cost from public.retreat_price_options
+   where event_id = p_event_id and is_true_cost;
+
+  if coalesce(p_donation_cents, 0) < 0 or coalesce(p_donation_cents, 0) > 10000000 then
+    raise exception 'The donation isn''t a valid amount' using errcode = 'P0001';
+  end if;
+  if coalesce(p_room_request, false) and v_reason is null then
+    raise exception 'Tell us why you need your own room' using errcode = 'P0001';
+  end if;
+
+  v_free := public.retreat_free_spots(p_event_id);
+  v_status := case
+    when v_free is not null and v_free <= 0 then 'waitlisted'
+    else 'pending_payment' end;
+
+  insert into public.retreat_registrations as rr (
+    event_id, user_id, status, price_option_id, custom_price_id, price_label, price_cents,
+    true_cost_cents, donation_cents, room_request, room_request_reason, room_request_status,
+    registered_at, joined_waitlist_at
+  ) values (
+    p_event_id, v_uid, v_status, v_option.id, v_custom.id, v_label, v_price,
+    v_true_cost, coalesce(p_donation_cents, 0), coalesce(p_room_request, false),
+    case when coalesce(p_room_request, false) then v_reason end,
+    case when coalesce(p_room_request, false) then 'pending' end,
+    now(), case when v_status = 'waitlisted' then now() end
+  )
+  on conflict (event_id, user_id) do update set
+    status = excluded.status, price_option_id = excluded.price_option_id,
+    custom_price_id = excluded.custom_price_id, price_label = excluded.price_label,
+    price_cents = excluded.price_cents, true_cost_cents = excluded.true_cost_cents,
+    donation_cents = excluded.donation_cents, room_request = excluded.room_request,
+    room_request_reason = excluded.room_request_reason,
+    room_request_status = excluded.room_request_status,
+    room_decided_by = null, room_decided_at = null,
+    registered_at = excluded.registered_at, joined_waitlist_at = excluded.joined_waitlist_at,
+    offered_at = null, offer_expires_at = null, offered_by = null, hold_expires_at = null,
+    confirmed_at = null, cancelled_at = null, cancelled_by = null, cancel_note = null,
+    precheck_opened_email_at = null, precheck_reminded_on = null,
+    precheck_due_tomorrow_email_at = null, precheck_overdue_email_at = null,
+    -- Registering again (after cancelling, withdrawing or an expired offer)
+    -- starts a new round: the earlier round's payments stay on record but
+    -- don't count toward this one.
+    payment_round = rr.payment_round + 1,
+    payment_plan = null, stripe_payment_method_id = null, payment_processing_at = null,
+    payment_problem = null, payment_problem_at = null,
+    cancel_requested_at = null, cancel_request_note = null,
+    updated_at = now()
+  returning rr.id into v_id;
+
+  if v_custom.id is not null then
+    update public.retreat_custom_prices
+       set used_by_registration_id = v_id, used_at = coalesce(used_at, now())
+     where id = v_custom.id;
+  end if;
+
+  -- Nothing owed: the spot is theirs now.
+  if v_status = 'pending_payment' and v_price + coalesce(p_donation_cents, 0) = 0 then
+    if public.retreat_take_spot(v_id) then
+      v_status := 'confirmed';
+    else
+      update public.retreat_registrations
+         set status = 'waitlisted', joined_waitlist_at = now(), updated_at = now()
+       where id = v_id;
+      v_status := 'waitlisted';
+    end if;
+  end if;
+
+  return jsonb_build_object('status', v_status, 'registration_id', v_id);
+end $function$;
+
+create or replace function public.retreat_payment_record(
+  p_registration_id bigint,
+  p_payment_intent_id text,
+  p_status text,
+  p_amount_cents integer,
+  p_cost_cents integer,
+  p_donation_cents integer,
+  p_session_id text default null,
+  p_scheduled_charge_id bigint default null,
+  p_method text default null,
+  p_receipt_url text default null,
+  p_failure text default null,
+  p_customer_id text default null,
+  p_payment_method_id text default null,
+  p_plan text default null,
+  p_schedule jsonb default '[]'::jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  r public.retreat_registrations%rowtype;
+  v_pay public.retreat_payments%rowtype;
+  v_confirmed boolean := false;
+  v_count integer;
+  v_round integer;
+  v_stale boolean;
+  v_failure text := left(nullif(btrim(coalesce(p_failure, '')), ''), 500);
+begin
+  if p_status not in ('processing', 'succeeded', 'failed') then
+    raise exception 'Unknown payment status %', p_status;
+  end if;
+  select * into r from public.retreat_registrations where id = p_registration_id;
+  if not found then
+    raise exception 'Registration % not found', p_registration_id;
+  end if;
+  -- Same lock order as registering: the retreat, then the registration.
+  perform 1 from public.events where id = r.event_id for update;
+  select * into r from public.retreat_registrations where id = p_registration_id for update;
+
+  -- The round this payment belongs to: its checkout's or its charge's, else
+  -- the current one. A payment from an earlier round (they cancelled and
+  -- registered again meanwhile) is recorded, but doesn't count toward or
+  -- change the current registration.
+  v_round := coalesce(
+    (select s.payment_round from public.retreat_checkout_sessions s where s.id = p_session_id),
+    (select c.payment_round from public.retreat_scheduled_charges c where c.id = p_scheduled_charge_id),
+    r.payment_round);
+  v_stale := v_round <> r.payment_round;
+
+  select * into v_pay from public.retreat_payments where stripe_payment_intent_id = p_payment_intent_id for update;
+  if found and (v_pay.status = p_status
+                or v_pay.status = 'succeeded'
+                or (v_pay.status = 'failed' and p_status = 'processing')) then
+    return jsonb_build_object('changed', false, 'newly_confirmed', false, 'status', v_pay.status,
+                              'registration_status', r.status, 'payment_id', v_pay.id);
+  end if;
+
+  insert into public.retreat_payments as p (
+    registration_id, event_id, user_id, scheduled_charge_id, stripe_payment_intent_id,
+    stripe_checkout_session_id, amount_cents, cost_cents, donation_cents, method, status,
+    failure_message, receipt_url, paid_at, payment_round
+  ) values (
+    r.id, r.event_id, r.user_id, p_scheduled_charge_id, p_payment_intent_id,
+    p_session_id, p_amount_cents, p_cost_cents, p_donation_cents, p_method, p_status,
+    case when p_status = 'failed' then v_failure end, p_receipt_url,
+    case when p_status = 'succeeded' then now() end, v_round
+  )
+  on conflict (stripe_payment_intent_id) do update
+    set status = excluded.status,
+        failure_message = excluded.failure_message,
+        receipt_url = coalesce(excluded.receipt_url, p.receipt_url),
+        method = coalesce(excluded.method, p.method),
+        paid_at = excluded.paid_at,
+        updated_at = now()
+  returning * into v_pay;
+
+  perform set_config('ftgf.retreat_payment', 'on', true);
+
+  if p_status = 'processing' then
+    if p_scheduled_charge_id is not null then
+      update public.retreat_scheduled_charges
+         set status = 'processing', stripe_payment_intent_id = p_payment_intent_id, updated_at = now()
+       where id = p_scheduled_charge_id and status in ('scheduled', 'processing', 'failed');
+    elsif not v_stale and r.status in ('pending_payment', 'offered', 'expired', 'waitlisted') then
+      -- Hold the spot while the bank payment clears.
+      update public.retreat_registrations
+         set status = 'pending_payment', offer_expires_at = null,
+             hold_expires_at = now() + interval '14 days', payment_processing_at = now(),
+             stripe_customer_id = coalesce(p_customer_id, stripe_customer_id),
+             updated_at = now()
+       where id = r.id;
+    end if;
+
+  elsif p_status = 'succeeded' then
+    if p_scheduled_charge_id is not null then
+      update public.retreat_scheduled_charges
+         set status = 'paid', paid_at = now(), stripe_payment_intent_id = p_payment_intent_id,
+             failure_message = null, updated_at = now()
+       where id = p_scheduled_charge_id and status <> 'cancelled';
+    end if;
+    if not v_stale then
+      update public.retreat_registrations
+         set payment_processing_at = null,
+             stripe_customer_id = coalesce(p_customer_id, stripe_customer_id),
+             stripe_payment_method_id = coalesce(p_payment_method_id, stripe_payment_method_id),
+             payment_plan = coalesce(payment_plan, p_plan),
+             updated_at = now()
+       where id = r.id;
+    end if;
+
+    if r.status = 'cancelled' or v_stale then
+      update public.retreat_registrations
+         set payment_problem = case when v_stale
+               then 'Payment received for an earlier registration that was cancelled: refund it, or ask them what they''d like'
+               else 'Payment received after the registration was cancelled: refund it, or ask them what they''d like' end,
+             payment_problem_at = now()
+       where id = r.id;
+    else
+      if r.status <> 'confirmed' then
+        -- They've paid: the spot is theirs even if the retreat filled meanwhile.
+        v_confirmed := public.retreat_take_spot(r.id, true);
+      end if;
+      select count(*) into v_count from public.retreat_scheduled_charges
+       where registration_id = r.id and payment_round = r.payment_round and status <> 'cancelled';
+      if v_count = 0 and jsonb_array_length(coalesce(p_schedule, '[]'::jsonb)) > 0 then
+        insert into public.retreat_scheduled_charges (registration_id, event_id, user_id, seq, of_count, due_on, amount_cents, payment_round)
+        select r.id, r.event_id, r.user_id,
+               (e.ord + 1)::int,
+               (jsonb_array_length(p_schedule) + 1)::int,
+               (e.item->>'due_on')::date,
+               (e.item->>'amount_cents')::int,
+               r.payment_round
+          from jsonb_array_elements(p_schedule) with ordinality as e(item, ord);
+      end if;
+      -- Nothing failing any more: clear the flag.
+      if not exists (select 1 from public.retreat_scheduled_charges
+                      where registration_id = r.id and payment_round = r.payment_round and status = 'failed') then
+        update public.retreat_registrations
+           set payment_problem = null, payment_problem_at = null
+         where id = r.id and payment_problem is not null;
+      end if;
+    end if;
+
+  else -- failed
+    if p_scheduled_charge_id is not null then
+      update public.retreat_scheduled_charges
+         set status = 'failed', failure_message = v_failure,
+             stripe_payment_intent_id = p_payment_intent_id, updated_at = now()
+       where id = p_scheduled_charge_id and status in ('scheduled', 'processing');
+      if r.status <> 'cancelled' and not v_stale then
+        update public.retreat_registrations
+           set payment_problem = 'A scheduled payment failed', payment_problem_at = now(), updated_at = now()
+         where id = r.id;
+      end if;
+    elsif not v_stale then
+      -- A first payment by bank that didn't clear: the spot isn't held any more.
+      update public.retreat_registrations
+         set payment_processing_at = null,
+             hold_expires_at = case when status = 'pending_payment' then null else hold_expires_at end,
+             payment_problem = case when status <> 'cancelled' then 'Their bank payment didn''t go through' else payment_problem end,
+             payment_problem_at = case when status <> 'cancelled' then now() else payment_problem_at end,
+             updated_at = now()
+       where id = r.id;
+    end if;
+  end if;
+
+  perform set_config('ftgf.retreat_payment', '', true);
+
+  if p_session_id is not null and p_status in ('processing', 'succeeded') then
+    update public.retreat_checkout_sessions set completed_at = coalesce(completed_at, now()) where id = p_session_id;
+  end if;
+
+  select status into r.status from public.retreat_registrations where id = r.id;
+  return jsonb_build_object('changed', true, 'newly_confirmed', v_confirmed, 'status', v_pay.status,
+                            'registration_status', r.status, 'payment_id', v_pay.id);
+end $function$;
+
+commit;
+
+-- ---- Check it (read-only) ---------------------------------------------------------------------
+-- Expect 4 rows, all payment_round integer not null default 1:
+--   select table_name, data_type, is_nullable, column_default from information_schema.columns
+--    where table_schema = 'public' and column_name = 'payment_round' order by 1;

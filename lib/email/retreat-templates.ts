@@ -95,7 +95,7 @@ export function retreatOfferEmail(info: RetreatEmailInfo, expiresLabel: string):
     info,
     `A spot opened up: ${info.retreatName}`,
     [{ text: `A spot has opened up for you at ${info.retreatName}.`, strong: true },
-      { text: `It's held for you until ${expiresLabel}. To take it, complete your registration on your retreat page before then. After that it's offered to the next person on the waitlist.` }],
+      { text: `It's held for you until ${expiresLabel}. To take it, make your first payment on your retreat page before then. After that it's offered to the next person on the waitlist.` }],
     { label: "Claim your spot", url: info.retreatUrl },
   );
 }
@@ -180,4 +180,66 @@ export function retreatPrecheckEmail(
         button,
       );
   }
+}
+
+// ---- Payments ---------------------------------------------------------------------------------
+
+/** 5 days before a scheduled charge. */
+export function retreatChargeReminderEmail(
+  info: RetreatEmailInfo,
+  params: { amountLabel: string; dueLabel: string; partLabel: string; methodLabel: string },
+): RenderedEmail {
+  return render(
+    info,
+    `Upcoming payment on ${params.dueLabel}: ${info.retreatName}`,
+    [{ text: `Your next payment for ${info.retreatName} (${params.partLabel}) of ${params.amountLabel} will be charged on ${params.dueLabel}.`, strong: true },
+      { text: `It goes to the ${params.methodLabel} you paid with before. There's nothing you need to do. To pay now instead, or with something else, use the button below.` }],
+    { label: "See your payments", url: info.retreatUrl },
+  );
+}
+
+/** A scheduled charge didn't go through. */
+export function retreatChargeFailedEmail(
+  info: RetreatEmailInfo,
+  params: { amountLabel: string; reason: string | null; payUrl: string },
+): RenderedEmail {
+  return render(
+    info,
+    `Action needed: your payment didn't go through for ${info.retreatName}`,
+    [{ text: `We tried to charge your payment of ${params.amountLabel} for ${info.retreatName}, and it didn't go through.`, strong: true },
+      ...(params.reason ? [{ text: `The reason given: ${params.reason}` }] : []),
+      { text: "Your spot is still yours. Please pay with the link below in the next few days, with the same card or account or a different one." }],
+    { label: "Pay now", url: params.payUrl },
+  );
+}
+
+/** A first payment by bank account that didn't clear. */
+export function retreatBankPaymentFailedEmail(info: RetreatEmailInfo, payUrl: string): RenderedEmail {
+  return render(
+    info,
+    `Your bank payment didn't go through: ${info.retreatName}`,
+    [{ text: `Your bank payment for ${info.retreatName} didn't go through, so your spot isn't confirmed yet.`, strong: true },
+      { text: "You can pay again by card or a different bank account. Spots go to whoever pays first." }],
+    { label: "Pay now", url: payUrl },
+  );
+}
+
+/** To the admins and the retreat lead: a participant asked to cancel. */
+export function retreatAdminCancelRequestEmail(params: {
+  personName: string;
+  retreatName: string;
+  dateRange: string;
+  note: string | null;
+  paidLabel: string;
+  registrationUrl: string;
+}): RenderedEmail {
+  return render(
+    { recipientName: null, retreatName: params.retreatName, dateRange: params.dateRange, retreatUrl: params.registrationUrl },
+    `Cancellation request: ${params.personName}, ${params.retreatName}`,
+    [{ text: `${params.personName} has asked to cancel their registration for ${params.retreatName}.`, strong: true },
+      ...(params.note ? [{ text: `What they said: "${params.note}"` }] : []),
+      { text: `They've paid ${params.paidLabel}. Nothing has been cancelled or refunded: decide what to do (cancel, refund in full or in part, or neither) from their registration.` }],
+    { label: "Open their registration", url: params.registrationUrl },
+    "Sent to admins and the retreat lead.",
+  );
 }
