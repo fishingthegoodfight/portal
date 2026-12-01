@@ -20374,3 +20374,364 @@ commit;
 -- Expect 4 rows, all payment_round integer not null default 1:
 --   select table_name, data_type, is_nullable, column_default from information_schema.columns
 --    where table_schema = 'public' and column_name = 'payment_round' order by 1;
+
+-- =============================================================================
+-- 2026-12-02 — Retreats: one combined waiver from 2027, saved retreat
+--              locations, public place and post-retreat group, health form
+--              questions split, registering only counts once paid
+-- =============================================================================
+-- 1. Waivers: from 2027 there is one waiver per state per year for
+--    participants and volunteers alike (the 'participant' audience row is
+--    that waiver). has_signed_active_waiver ignores the audience for 2027 on,
+--    so one signature covers every role at that state's events that year.
+--    2026 and earlier keep their separate participant and volunteer waivers.
+-- 2. retreat_locations: saved lodging and fishing (water) locations, to fill
+--    in a new retreat from. Admins only (only admins build retreats).
+-- 3. retreat_details: the lodging and fishing locations as a full address
+--    (street, city, state, ZIP). The old one-line addresses stay, shown
+--    until the new fields are filled in.
+-- 4. retreat_sessions.show_publicly: the session's title, date and time (never
+--    its link) are on the retreat's public page. Meant for the post-retreat
+--    group.
+-- 5. retreat_public_info(event_id): what anyone can see of a published
+--    retreat beyond the events row: the lodging and fishing location's name
+--    and town (no street address, no map pin), and the public sessions.
+-- 6. health_histories: the EpiPen and the rescue inhaler are separate
+--    questions, and allergies start with a yes/no. The old combined columns
+--    are still filled in (derived), so older code and older forms read the
+--    same.
+-- 7. retreat_register: an unfinished registration (never paid, nothing
+--    clearing) doesn't block registering again. The app no longer treats it
+--    as a registration at all.
+--
+-- New table retreat_locations follows the grant rules in CLAUDE.md.
+-- Safe to re-run. One transaction.
+
+begin;
+
+-- ---- 1. Combined waiver from 2027 ------------------------------------------------------------
+create or replace function public.has_signed_active_waiver(
+  p_user_id uuid,
+  p_state text,
+  p_year int,
+  p_audience text
+)
+returns boolean
+language sql
+stable
+security definer
+set search_path to 'public'
+as $function$
+  select exists (
+    select 1
+      from public.waiver_signatures s
+     where s.user_id = p_user_id
+       and s.waiver_id = (
+         select w.id from public.waivers w
+          where w.state = p_state and w.year = p_year and w.is_active
+            -- From 2027 one waiver covers participants and volunteers.
+            and w.audience = case when p_year >= 2027 then 'participant' else p_audience end
+          order by w.version desc
+          limit 1
+       )
+  );
+$function$;
+
+-- ---- 2. Saved retreat locations ---------------------------------------------------------------
+create table if not exists public.retreat_locations (
+  id bigserial primary key,
+  kind text not null check (kind in ('lodging', 'fishing')),
+  name text not null check (btrim(name) <> '' and char_length(name) <= 200),
+  street_address text check (char_length(street_address) <= 300),
+  city text check (char_length(city) <= 100),
+  state text check (state is null or state ~ '^[A-Z]{2}$'),
+  postal_code text check (char_length(postal_code) <= 20),
+  latitude numeric(9, 6) check (latitude between -90 and 90),
+  longitude numeric(9, 6) check (longitude between -180 and 180),
+  active boolean not null default true,
+  created_by uuid default auth.uid() references auth.users(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint retreat_locations_coordinates check ((latitude is null) = (longitude is null))
+);
+
+create unique index if not exists retreat_locations_kind_name_key
+  on public.retreat_locations (kind, lower(btrim(name)));
+
+alter table public.retreat_locations enable row level security;
+
+drop policy if exists retreat_locations_select on public.retreat_locations;
+create policy retreat_locations_select on public.retreat_locations
+  for select to authenticated using (public.is_admin());
+drop policy if exists retreat_locations_insert on public.retreat_locations;
+create policy retreat_locations_insert on public.retreat_locations
+  for insert to authenticated with check (public.is_admin());
+drop policy if exists retreat_locations_update on public.retreat_locations;
+create policy retreat_locations_update on public.retreat_locations
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
+drop policy if exists retreat_locations_delete on public.retreat_locations;
+create policy retreat_locations_delete on public.retreat_locations
+  for delete to authenticated using (public.is_admin());
+
+revoke all on public.retreat_locations from anon;
+grant select, insert, update, delete on public.retreat_locations to authenticated;
+grant usage, select on sequence public.retreat_locations_id_seq to authenticated;
+grant all on public.retreat_locations to service_role;
+grant usage, select on sequence public.retreat_locations_id_seq to service_role;
+
+-- ---- 3. Full addresses on the retreat ---------------------------------------------------------
+alter table public.retreat_details
+  add column if not exists lodging_street text check (char_length(lodging_street) <= 300),
+  add column if not exists lodging_city text check (char_length(lodging_city) <= 100),
+  add column if not exists lodging_state text check (lodging_state is null or lodging_state ~ '^[A-Z]{2}$'),
+  add column if not exists lodging_postal_code text check (char_length(lodging_postal_code) <= 20),
+  add column if not exists fishing_street text check (char_length(fishing_street) <= 300),
+  add column if not exists fishing_city text check (char_length(fishing_city) <= 100),
+  add column if not exists fishing_state text check (fishing_state is null or fishing_state ~ '^[A-Z]{2}$'),
+  add column if not exists fishing_postal_code text check (char_length(fishing_postal_code) <= 20);
+
+-- A street address and a map pin can now go together (the pin for the exact
+-- spot on the water, the town for the public page).
+alter table public.retreat_details drop constraint if exists retreat_details_fishing_place;
+
+-- ---- 4. Sessions shown on the public page ------------------------------------------------------
+alter table public.retreat_sessions
+  add column if not exists show_publicly boolean not null default false;
+
+-- ---- 5. What anyone can see of a published retreat ----------------------------------------------
+create or replace function public.retreat_public_info(p_event_id bigint)
+returns jsonb
+language sql
+stable
+security definer
+set search_path to 'public'
+as $function$
+  select jsonb_build_object(
+    'lodging_name', d.lodging_name,
+    'lodging_city', d.lodging_city,
+    'lodging_state', d.lodging_state,
+    'fishing_name', d.fishing_name,
+    'fishing_city', d.fishing_city,
+    'fishing_state', d.fishing_state,
+    'sessions', coalesce((
+      select jsonb_agg(jsonb_build_object('title', s.title, 'starts_at', s.starts_at, 'ends_at', s.ends_at)
+                       order by s.starts_at)
+        from public.retreat_sessions s
+       where s.event_id = e.id and s.show_publicly
+    ), '[]'::jsonb)
+  )
+    from public.events e
+    left join public.retreat_details d on d.event_id = e.id
+   where e.id = p_event_id and e.kind = 'retreat'
+     and (coalesce(e.is_published, false) or public.can_manage_event(e.id));
+$function$;
+
+revoke all on function public.retreat_public_info(bigint) from public;
+grant execute on function public.retreat_public_info(bigint) to anon, authenticated, service_role;
+
+-- ---- 6. Health form: EpiPen and inhaler apart, allergies yes/no ----------------------------------
+alter table public.health_histories
+  add column if not exists carries_epipen boolean,
+  add column if not exists will_bring_epipen boolean,
+  add column if not exists carries_inhaler boolean,
+  add column if not exists will_bring_inhaler boolean,
+  add column if not exists has_medical_allergies boolean;
+
+alter table public.health_histories drop constraint if exists health_histories_epipen_split_answered;
+alter table public.health_histories add constraint health_histories_epipen_split_answered check (
+  (not coalesce(carries_epipen, false) or will_bring_epipen is not null)
+  and (not coalesce(carries_inhaler, false) or will_bring_inhaler is not null)
+) not valid;
+alter table public.health_histories validate constraint health_histories_epipen_split_answered;
+
+-- ---- 7. Registering again over an unfinished registration --------------------------------------
+create or replace function public.retreat_register(
+  p_event_id bigint,
+  p_price_option_id bigint,
+  p_custom_token text,
+  p_donation_cents integer,
+  p_room_request boolean,
+  p_room_reason text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_uid uuid := auth.uid();
+  v_blocker text;
+  v_existing public.retreat_registrations%rowtype;
+  v_custom public.retreat_custom_prices%rowtype;
+  v_option public.retreat_price_options%rowtype;
+  v_label text;
+  v_price integer;
+  v_true_cost integer;
+  v_free integer;
+  v_status text;
+  v_id bigint;
+  v_reason text := nullif(btrim(coalesce(p_room_reason, '')), '');
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated' using errcode = '42501';
+  end if;
+  perform 1 from public.events where id = p_event_id for update;
+
+  select * into v_existing from public.retreat_registrations
+   where event_id = p_event_id and user_id = v_uid for update;
+  -- An unfinished registration (never paid, nothing clearing) isn't one:
+  -- registering again just starts over.
+  if found and (v_existing.status in ('confirmed', 'waitlisted', 'offered')
+                or (v_existing.status = 'pending_payment'
+                    and (v_existing.payment_processing_at is not null
+                         or exists (select 1 from public.retreat_payments p
+                                     where p.registration_id = v_existing.id
+                                       and p.payment_round = v_existing.payment_round
+                                       and p.status in ('succeeded', 'processing'))))) then
+    raise exception 'You''re already registered for this retreat' using errcode = 'P0001';
+  end if;
+
+  v_blocker := public.retreat_registration_blocker(v_uid, p_event_id);
+  if v_blocker is not null then
+    raise exception '%', case v_blocker
+      when 'unavailable' then 'Registration isn''t open for this retreat'
+      when 'waiver_unsigned' then 'Please sign the waiver first'
+      when 'registration_incomplete' then 'Please finish the registration questions first'
+      when 'health_form_missing' then 'Please complete your health form first'
+      when 'is_volunteer' then 'You''re volunteering at this retreat, so you can''t also register as a participant'
+    end using errcode = 'P0001', hint = v_blocker;
+  end if;
+
+  if nullif(btrim(coalesce(p_custom_token, '')), '') is not null then
+    select * into v_custom from public.retreat_custom_prices
+     where token = btrim(p_custom_token) and event_id = p_event_id for update;
+    if not found or v_custom.revoked_at is not null then
+      raise exception 'That price link isn''t valid any more' using errcode = 'P0001';
+    end if;
+    if v_custom.used_by_registration_id is not null
+       and v_custom.used_by_registration_id is distinct from v_existing.id then
+      raise exception 'That price link has already been used' using errcode = 'P0001';
+    end if;
+    v_label := 'Custom price';
+    v_price := v_custom.amount_cents;
+  else
+    select * into v_option from public.retreat_price_options
+     where id = p_price_option_id and event_id = p_event_id;
+    if not found then
+      raise exception 'Choose a price option' using errcode = 'P0001';
+    end if;
+    v_label := v_option.label;
+    v_price := v_option.amount_cents;
+  end if;
+  select amount_cents into v_true_cost from public.retreat_price_options
+   where event_id = p_event_id and is_true_cost;
+
+  if coalesce(p_donation_cents, 0) < 0 or coalesce(p_donation_cents, 0) > 10000000 then
+    raise exception 'The donation isn''t a valid amount' using errcode = 'P0001';
+  end if;
+  if coalesce(p_room_request, false) and v_reason is null then
+    raise exception 'Tell us why you need your own room' using errcode = 'P0001';
+  end if;
+
+  v_free := public.retreat_free_spots(p_event_id);
+  v_status := case
+    when v_free is not null and v_free <= 0 then 'waitlisted'
+    else 'pending_payment' end;
+
+  insert into public.retreat_registrations as rr (
+    event_id, user_id, status, price_option_id, custom_price_id, price_label, price_cents,
+    true_cost_cents, donation_cents, room_request, room_request_reason, room_request_status,
+    registered_at, joined_waitlist_at
+  ) values (
+    p_event_id, v_uid, v_status, v_option.id, v_custom.id, v_label, v_price,
+    v_true_cost, coalesce(p_donation_cents, 0), coalesce(p_room_request, false),
+    case when coalesce(p_room_request, false) then v_reason end,
+    case when coalesce(p_room_request, false) then 'pending' end,
+    now(), case when v_status = 'waitlisted' then now() end
+  )
+  on conflict (event_id, user_id) do update set
+    status = excluded.status, price_option_id = excluded.price_option_id,
+    custom_price_id = excluded.custom_price_id, price_label = excluded.price_label,
+    price_cents = excluded.price_cents, true_cost_cents = excluded.true_cost_cents,
+    donation_cents = excluded.donation_cents, room_request = excluded.room_request,
+    room_request_reason = excluded.room_request_reason,
+    room_request_status = excluded.room_request_status,
+    room_decided_by = null, room_decided_at = null,
+    registered_at = excluded.registered_at, joined_waitlist_at = excluded.joined_waitlist_at,
+    offered_at = null, offer_expires_at = null, offered_by = null, hold_expires_at = null,
+    confirmed_at = null, cancelled_at = null, cancelled_by = null, cancel_note = null,
+    precheck_opened_email_at = null, precheck_reminded_on = null,
+    precheck_due_tomorrow_email_at = null, precheck_overdue_email_at = null,
+    -- Registering again (after cancelling, withdrawing or an expired offer)
+    -- starts a new round: the earlier round's payments stay on record but
+    -- don't count toward this one.
+    payment_round = rr.payment_round + 1,
+    payment_plan = null, stripe_payment_method_id = null, payment_processing_at = null,
+    payment_problem = null, payment_problem_at = null,
+    cancel_requested_at = null, cancel_request_note = null,
+    updated_at = now()
+  returning rr.id into v_id;
+
+  if v_custom.id is not null then
+    update public.retreat_custom_prices
+       set used_by_registration_id = v_id, used_at = coalesce(used_at, now())
+     where id = v_custom.id;
+  end if;
+
+  -- Nothing owed: the spot is theirs now.
+  if v_status = 'pending_payment' and v_price + coalesce(p_donation_cents, 0) = 0 then
+    if public.retreat_take_spot(v_id) then
+      v_status := 'confirmed';
+    else
+      update public.retreat_registrations
+         set status = 'waitlisted', joined_waitlist_at = now(), updated_at = now()
+       where id = v_id;
+      v_status := 'waitlisted';
+    end if;
+  end if;
+
+  return jsonb_build_object('status', v_status, 'registration_id', v_id);
+end $function$;
+
+commit;
+
+-- ---- Check it (read-only) ---------------------------------------------------------------------
+-- Expect SELECT, INSERT, UPDATE, DELETE for authenticated and nothing for anon:
+--   select grantee, string_agg(privilege_type, ', ' order by privilege_type) from information_schema.role_table_grants
+--    where table_schema = 'public' and table_name = 'retreat_locations' and grantee in ('anon', 'authenticated')
+--    group by 1;
+
+-- =============================================================================
+-- 2026-12-02 — A retreat with registrations or payments can't be deleted
+-- =============================================================================
+-- event_has_registrations counted only RSVPs and volunteer signups, so
+-- "Delete event" let a retreat go with its registrations cascading away (or
+-- failed on the payment records' foreign keys). Now it counts a retreat's
+-- registrations too, the same rule as everything else: cancel it instead.
+-- An unfinished registration (started, never paid, nothing clearing) isn't
+-- one, and doesn't stop a delete, but any payment record at all does.
+
+create or replace function public.event_has_registrations(p_event_id bigint)
+returns boolean
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select exists (select 1 from public.rsvps r where r.event_id = p_event_id)
+      or exists (
+           select 1 from public.volunteer_signups s
+             join public.volunteer_opportunities vo on vo.id = s.opportunity_id
+            where vo.event_id = p_event_id
+         )
+      or exists (
+           select 1 from public.retreat_registrations rr
+            where rr.event_id = p_event_id
+              and (rr.status <> 'pending_payment' or rr.payment_processing_at is not null)
+         )
+      or exists (select 1 from public.retreat_payments rp where rp.event_id = p_event_id)
+      or exists (select 1 from public.retreat_scheduled_charges sc where sc.event_id = p_event_id);
+$function$;
+
+revoke all on function public.event_has_registrations(bigint) from public, anon, authenticated;
+grant execute on function public.event_has_registrations(bigint) to service_role;

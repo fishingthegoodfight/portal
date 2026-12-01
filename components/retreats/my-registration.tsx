@@ -131,7 +131,7 @@ export function MyRetreatRegistration({
       case "pending_payment":
         return processing
           ? "Your bank payment is on its way. It takes a few business days to clear, and your spot is held until it does."
-          : "Your registration is in. Your spot is confirmed once your first payment goes through, and spots go to whoever pays first.";
+          : "You haven't finished registering: it's complete once your first payment goes through.";
       case "waitlisted":
         return `You're ${waitlistPosition ? `#${waitlistPosition} ` : ""}on the waitlist. You haven't been charged anything. If a spot opens up, we'll email you an offer with a deadline.`;
       case "offered":

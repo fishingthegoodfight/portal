@@ -9,6 +9,7 @@ import { formatEventDateRange, formatEventInstant, todayInZone } from "@/lib/for
 import { formatHealthDate } from "@/lib/health-requirements";
 import {
   formatDueDate,
+  isUnfinishedRegistration,
   REGISTRATION_COLUMNS,
   type MyPrecheck,
   type RegistrationRow,
@@ -30,6 +31,9 @@ import {
   AUDIENCE_LABELS,
   fishingMapUrl,
   lodgingMapUrl,
+  lodgingAddress,
+  fishingAddress,
+  loadRetreatPublicInfo,
   loadPriceOptions,
   loadViewerAudiences,
   regionName,
@@ -38,6 +42,7 @@ import {
   type RetreatDetails,
   type RetreatSession,
 } from "@/lib/retreats";
+import { RetreatPublicFacts } from "@/components/retreats/public-retreat";
 import { RegionTag } from "@/components/region-tag";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -109,6 +114,7 @@ async function RetreatLoader({
     { data: registration, error: registrationError },
     prices,
     { data: spotsLeft },
+    publicInfo,
   ] = await Promise.all([
     supabase.from("retreat_details").select(RETREAT_DETAILS_COLUMNS).eq("event_id", eventId).maybeSingle(),
     supabase.from("retreat_sessions").select(RETREAT_SESSION_COLUMNS).eq("event_id", eventId).order("starts_at"),
@@ -118,10 +124,13 @@ async function RetreatLoader({
     supabase.from("retreat_registrations").select(REGISTRATION_COLUMNS).eq("event_id", eventId).eq("user_id", userId).maybeSingle(),
     loadPriceOptions(supabase, eventId),
     supabase.rpc("retreat_spots_left", { p_event_id: eventId }),
+    loadRetreatPublicInfo(supabase, eventId),
   ]);
   // A failed lookup must not look like "not registered" (it would offer the form again).
   if (registrationError) throw new Error(`Couldn't load your registration: ${registrationError.message}`);
   const reg = (registration as RegistrationRow | null) ?? null;
+  // Never paid: not a registration yet (see isUnfinishedRegistration).
+  const unfinished = reg != null && isUnfinishedRegistration(reg);
   const [{ data: position }, { data: precheck }, { data: paymentRows }, { data: chargeRows }] = await Promise.all([
     reg?.status === "waitlisted"
       ? supabase.rpc("retreat_waitlist_position", { p_event_id: eventId })
@@ -163,6 +172,8 @@ async function RetreatLoader({
   const here = `/protected/retreats/${eventId}`;
   const fishingMap = d ? fishingMapUrl(d) : null;
   const lodgingMap = d ? lodgingMapUrl(d) : null;
+  const lodgingLine = d ? lodgingAddress(d) : null;
+  const fishingLine = d ? fishingAddress(d) : null;
 
   return (
     <div className="flex flex-col gap-6">
@@ -196,13 +207,11 @@ async function RetreatLoader({
         </div>
       </div>
 
-      {registered && reg && (
+      {(registered === "confirmed" || registered === "waitlisted") && reg && !unfinished && (
         <p role="status" className="rounded-md bg-accent p-3 text-sm">
           {registered === "confirmed"
             ? "You're registered and confirmed. We've emailed you the details."
-            : registered === "waitlisted"
-              ? "You're on the waitlist. We've emailed you to say so."
-              : "Your registration is in. We've emailed you a copy."}
+            : "You're on the waitlist. We've emailed you to say so."}
         </p>
       )}
 
@@ -220,7 +229,33 @@ async function RetreatLoader({
         </p>
       )}
 
-      {reg ? (
+      {unfinished ? (
+        registrationOpen && (
+          <Card className="border-l-4 border-l-amber-500">
+            <CardHeader>
+              <CardTitle>You haven&apos;t finished registering</CardTitle>
+              <CardDescription>
+                {reg.payment_problem
+                  ? `${reg.payment_problem}, so you're not registered yet.`
+                  : "You started registering but didn't pay, so you're not registered yet and no spot is held for you."}{" "}
+                {typeof spotsLeft === "number" && spotsLeft <= 0
+                  ? "It's full right now: starting over puts you on the waitlist."
+                  : "Spots go to whoever pays first."}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-wrap gap-2">
+              {!(typeof spotsLeft === "number" && spotsLeft <= 0) && (
+                <Button asChild>
+                  <Link href={`${here}/pay`}>Continue to payment</Link>
+                </Button>
+              )}
+              <Button asChild variant="outline">
+                <Link href={`${here}/register`}>Start over</Link>
+              </Button>
+            </CardContent>
+          </Card>
+        )
+      ) : reg ? (
         <MyRetreatRegistration
           eventId={eventId}
           registration={reg}
@@ -298,9 +333,12 @@ async function RetreatLoader({
 
       {!onRetreat ? (
         <Card>
-          <CardContent className="pt-6 text-sm text-muted-foreground">
-            Where we&apos;re staying and fishing, the shared photos and the meeting links are shared with confirmed
-            participants and the volunteers at this retreat.
+          <CardContent className="flex flex-col gap-3 pt-6 text-sm">
+            <RetreatPublicFacts info={publicInfo} timezone={timezone} />
+            <p className="text-muted-foreground">
+              The full addresses, maps and meeting links are shared with confirmed participants and the volunteers at
+              this retreat.
+            </p>
           </CardContent>
         </Card>
       ) : (
@@ -311,16 +349,16 @@ async function RetreatLoader({
               <CardDescription>For the people on this retreat only. Please don&apos;t share it.</CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-4 text-sm">
-              {!d || (!d.lodging_name && !d.lodging_address && !d.fishing_name && !fishingMap) ? (
+              {!d || (!d.lodging_name && !lodgingLine && !d.fishing_name && !fishingMap) ? (
                 <p className="text-muted-foreground">Details coming soon.</p>
               ) : (
                 <dl className="grid gap-3 sm:grid-cols-[8rem_1fr]">
-                  {(d.lodging_name || d.lodging_address) && (
+                  {(d.lodging_name || lodgingLine) && (
                     <>
                       <dt className="font-medium text-muted-foreground">Lodging</dt>
                       <dd className="flex flex-col gap-0.5">
                         {d.lodging_name && <span>{d.lodging_name}</span>}
-                        {d.lodging_address && <span className="text-muted-foreground">{d.lodging_address}</span>}
+                        {lodgingLine && <span className="text-muted-foreground">{lodgingLine}</span>}
                         {lodgingMap && (
                           <span>
                             <ExternalLinkText href={lodgingMap}>Map</ExternalLinkText>
@@ -334,7 +372,7 @@ async function RetreatLoader({
                       <dt className="font-medium text-muted-foreground">Fishing</dt>
                       <dd className="flex flex-col gap-0.5">
                         {d.fishing_name && <span>{d.fishing_name}</span>}
-                        {d.fishing_address && <span className="text-muted-foreground">{d.fishing_address}</span>}
+                        {fishingLine && <span className="text-muted-foreground">{fishingLine}</span>}
                         {fishingMap && (
                           <span className="inline-flex items-center gap-1">
                             <MapPin className="size-3.5 text-muted-foreground" aria-hidden />

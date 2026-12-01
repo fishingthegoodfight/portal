@@ -45,7 +45,9 @@ export async function submitHealthHistoryAction(input: HealthHistoryInput): Prom
   const followUps = followUpsFor(conditions);
   const explain =
     !input.noConditions && (conditionsNeedingExplanation(conditions).length > 0 || input.conditionsOther.trim());
-  const carries = input.carriesEpipenOrInhaler === "true";
+  const epipen = input.carriesEpipen === "true";
+  const inhaler = input.carriesInhaler === "true";
+  const allergies = input.hasMedicalAllergies === "true";
   const storage = input.medicationStorageNeeded === "true";
   const aid = input.mobilityAidOrFall === "true";
 
@@ -85,11 +87,21 @@ export async function submitHealthHistoryAction(input: HealthHistoryInput): Prom
     conditions_explanation: explain ? text(input.conditionsExplanation) : null,
     medications: input.medications.trim(),
     on_blood_thinners: input.onBloodThinners === "true",
-    carries_epipen_or_inhaler: carries,
-    will_bring_epipen_or_inhaler: carries ? bool(input.willBringEpipenOrInhaler) : null,
+    carries_epipen: epipen,
+    will_bring_epipen: epipen ? bool(input.willBringEpipen) : null,
+    carries_inhaler: inhaler,
+    will_bring_inhaler: inhaler ? bool(input.willBringInhaler) : null,
+    // The combined answer older forms have, kept filled in: "will bring"
+    // only if everything they carry is coming.
+    carries_epipen_or_inhaler: epipen || inhaler,
+    will_bring_epipen_or_inhaler:
+      epipen || inhaler
+        ? (!epipen || input.willBringEpipen === "true") && (!inhaler || input.willBringInhaler === "true")
+        : null,
     medication_storage_needed: storage,
     medication_storage_details: storage ? text(input.medicationStorageDetails) : null,
-    medical_allergies: input.medicalAllergies.trim(),
+    has_medical_allergies: allergies,
+    medical_allergies: allergies ? input.medicalAllergies.trim() : "None",
     walk_uneven_ground: input.walkUnevenGround,
     stand_in_moving_water: input.standInMovingWater,
     recover_footing: input.recoverFooting,

@@ -162,10 +162,13 @@ export type HealthHistoryInput = {
   conditionsExplanation: string;
   medications: string;
   onBloodThinners: YesNo;
-  carriesEpipenOrInhaler: YesNo;
-  willBringEpipenOrInhaler: YesNo;
+  carriesEpipen: YesNo;
+  willBringEpipen: YesNo;
+  carriesInhaler: YesNo;
+  willBringInhaler: YesNo;
   medicationStorageNeeded: YesNo;
   medicationStorageDetails: string;
+  hasMedicalAllergies: YesNo;
   medicalAllergies: string;
   walkUnevenGround: Ability | "";
   standInMovingWater: Ability | "";
@@ -203,10 +206,13 @@ export const EMPTY_HEALTH_HISTORY: HealthHistoryInput = {
   conditionsExplanation: "",
   medications: "",
   onBloodThinners: "",
-  carriesEpipenOrInhaler: "",
-  willBringEpipenOrInhaler: "",
+  carriesEpipen: "",
+  willBringEpipen: "",
+  carriesInhaler: "",
+  willBringInhaler: "",
   medicationStorageNeeded: "",
   medicationStorageDetails: "",
+  hasMedicalAllergies: "",
   medicalAllergies: "",
   walkUnevenGround: "",
   standInMovingWater: "",
@@ -272,9 +278,13 @@ export function healthHistoryErrors(input: HealthHistoryInput, todayIso: string)
 
   if (blank(input.medications)) errors.push("List your medications and dosages, or write N/A");
   if (unanswered(input.onBloodThinners)) errors.push("Answer whether you're on blood thinners");
-  if (unanswered(input.carriesEpipenOrInhaler)) errors.push("Answer whether you carry an EpiPen or rescue inhaler");
-  if (input.carriesEpipenOrInhaler === "true" && unanswered(input.willBringEpipenOrInhaler)) {
-    errors.push("Answer whether you'll have your EpiPen or inhaler with you at the event");
+  if (unanswered(input.carriesEpipen)) errors.push("Answer whether you carry an EpiPen");
+  if (input.carriesEpipen === "true" && unanswered(input.willBringEpipen)) {
+    errors.push("Answer whether you'll have your EpiPen with you at the event");
+  }
+  if (unanswered(input.carriesInhaler)) errors.push("Answer whether you carry a rescue inhaler");
+  if (input.carriesInhaler === "true" && unanswered(input.willBringInhaler)) {
+    errors.push("Answer whether you'll have your inhaler with you at the event");
   }
   if (unanswered(input.medicationStorageNeeded)) {
     errors.push("Answer whether any medication needs refrigeration or secure storage");
@@ -282,7 +292,8 @@ export function healthHistoryErrors(input: HealthHistoryInput, todayIso: string)
   if (input.medicationStorageNeeded === "true" && blank(input.medicationStorageDetails)) {
     errors.push("Tell us which medication needs refrigeration or secure storage");
   }
-  if (blank(input.medicalAllergies)) errors.push("List medical allergies, or write None");
+  if (unanswered(input.hasMedicalAllergies)) errors.push("Answer whether you have any medical allergies");
+  if (input.hasMedicalAllergies === "true" && blank(input.medicalAllergies)) errors.push("List your medical allergies");
 
   for (const q of MOBILITY_QUESTIONS) {
     if (unanswered(input[q.key])) {
@@ -335,6 +346,13 @@ export type HealthHistoryRecord = {
   on_blood_thinners: boolean;
   carries_epipen_or_inhaler: boolean;
   will_bring_epipen_or_inhaler: boolean | null;
+  /** Separate from 2026-12-02; null on forms signed before then (only the
+   * combined answer above exists on those). */
+  carries_epipen: boolean | null;
+  will_bring_epipen: boolean | null;
+  carries_inhaler: boolean | null;
+  will_bring_inhaler: boolean | null;
+  has_medical_allergies: boolean | null;
   medication_storage_needed: boolean;
   medication_storage_details: string | null;
   medical_allergies: string;

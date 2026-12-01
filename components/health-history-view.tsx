@@ -68,16 +68,34 @@ export function HealthHistoryView({
 
       <Section title="Critical" print={print} emphasis>
         <Row label="Blood thinners" value={yesNo(record.on_blood_thinners)} print={print} strong={record.on_blood_thinners} />
-        <Row
-          label="EpiPen / rescue inhaler"
-          value={
-            record.carries_epipen_or_inhaler
-              ? `Carries one — ${record.will_bring_epipen_or_inhaler ? "will have it at the event" : "will NOT have it at the event"}`
-              : "No"
-          }
-          print={print}
-          strong={record.carries_epipen_or_inhaler}
-        />
+        {record.carries_epipen == null ? (
+          // Signed before the two were asked separately.
+          <Row
+            label="EpiPen / rescue inhaler"
+            value={
+              record.carries_epipen_or_inhaler
+                ? `Carries one — ${record.will_bring_epipen_or_inhaler ? "will have it at the event" : "will NOT have it at the event"}`
+                : "No"
+            }
+            print={print}
+            strong={record.carries_epipen_or_inhaler}
+          />
+        ) : (
+          <>
+            <Row
+              label="EpiPen"
+              value={record.carries_epipen ? `Carries one — ${record.will_bring_epipen ? "will have it at the event" : "will NOT have it at the event"}` : "No"}
+              print={print}
+              strong={record.carries_epipen}
+            />
+            <Row
+              label="Rescue inhaler"
+              value={record.carries_inhaler ? `Carries one — ${record.will_bring_inhaler ? "will have it at the event" : "will NOT have it at the event"}` : "No"}
+              print={print}
+              strong={Boolean(record.carries_inhaler)}
+            />
+          </>
+        )}
         <Row label="Medical allergies" value={record.medical_allergies} print={print} />
         <Row label="Medications" value={record.medications} print={print} />
         {record.medication_storage_needed && (

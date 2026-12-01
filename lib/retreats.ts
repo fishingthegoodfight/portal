@@ -33,8 +33,18 @@ export const BALANCE_DUE_DAYS_BEFORE = 60;
 
 export type RetreatDetails = {
   lodging_name: string | null;
+  lodging_street: string | null;
+  lodging_city: string | null;
+  lodging_state: string | null;
+  lodging_postal_code: string | null;
+  /** The one-line address from before the full address fields (2026-12-02);
+   * shown only while those are empty. */
   lodging_address: string | null;
   fishing_name: string | null;
+  fishing_street: string | null;
+  fishing_city: string | null;
+  fishing_state: string | null;
+  fishing_postal_code: string | null;
   fishing_address: string | null;
   fishing_latitude: number | null;
   fishing_longitude: number | null;
@@ -42,7 +52,66 @@ export type RetreatDetails = {
 };
 
 export const RETREAT_DETAILS_COLUMNS =
-  "lodging_name, lodging_address, fishing_name, fishing_address, fishing_latitude, fishing_longitude, photos_url";
+  "lodging_name, lodging_street, lodging_city, lodging_state, lodging_postal_code, lodging_address, fishing_name, fishing_street, fishing_city, fishing_state, fishing_postal_code, fishing_address, fishing_latitude, fishing_longitude, photos_url";
+
+/** "123 Main St, Salida, CO 81201" from the parts given; null if none. */
+export function joinAddress(parts: {
+  street?: string | null;
+  city?: string | null;
+  state?: string | null;
+  postal?: string | null;
+}): string | null {
+  const stateZip = [parts.state, parts.postal].map((v) => v?.trim()).filter(Boolean).join(" ");
+  const line = [parts.street, parts.city, stateZip].map((v) => v?.trim()).filter(Boolean).join(", ");
+  return line || null;
+}
+
+/** The lodging's address: the full one, else the older one-line one. */
+export function lodgingAddress(d: RetreatDetails): string | null {
+  return (
+    joinAddress({ street: d.lodging_street, city: d.lodging_city, state: d.lodging_state, postal: d.lodging_postal_code }) ??
+    d.lodging_address
+  );
+}
+
+/** The fishing location's address: the full one, else the older one-line one. */
+export function fishingAddress(d: RetreatDetails): string | null {
+  return (
+    joinAddress({ street: d.fishing_street, city: d.fishing_city, state: d.fishing_state, postal: d.fishing_postal_code }) ??
+    d.fishing_address
+  );
+}
+
+/** "Salida, CO": the town, as the public page shows it. */
+export function townLabel(city: string | null | undefined, state: string | null | undefined): string | null {
+  return [city?.trim(), state?.trim()].filter(Boolean).join(", ") || null;
+}
+
+/** What anyone can see of a published retreat (retreat_public_info). */
+export type RetreatPublicInfo = {
+  lodging_name: string | null;
+  lodging_city: string | null;
+  lodging_state: string | null;
+  fishing_name: string | null;
+  fishing_city: string | null;
+  fishing_state: string | null;
+  sessions: { title: string; starts_at: string; ends_at: string | null }[];
+};
+
+/** retreat_public_info, or null (unpublished, or not found). Works as anon. */
+export async function loadRetreatPublicInfo(supabase: SupabaseClient, eventId: number): Promise<RetreatPublicInfo | null> {
+  const { data, error } = await supabase.rpc("retreat_public_info", { p_event_id: eventId });
+  if (error) {
+    console.error("[retreats] retreat_public_info:", error.message);
+    return null;
+  }
+  return (data as RetreatPublicInfo | null) ?? null;
+}
+
+/** "Elk Creek Lodge, Salida, CO": a place as the public sees it. */
+export function publicPlaceLine(name: string | null, city: string | null, state: string | null): string | null {
+  return [name?.trim(), townLabel(city, state)].filter(Boolean).join(", ") || null;
+}
 
 export type RetreatSession = {
   id: number;
@@ -51,9 +120,11 @@ export type RetreatSession = {
   ends_at: string | null;
   meeting_url: string | null;
   audience: RetreatAudience;
+  /** Its title, date and time (not the link) are on the public page. */
+  show_publicly: boolean;
 };
 
-export const RETREAT_SESSION_COLUMNS = "id, title, starts_at, ends_at, meeting_url, audience";
+export const RETREAT_SESSION_COLUMNS = "id, title, starts_at, ends_at, meeting_url, audience, show_publicly";
 
 export type PriceOption = {
   id: number;
@@ -123,17 +194,14 @@ export function fishingMapUrl(details: RetreatDetails): string | null {
   if (details.fishing_latitude != null && details.fishing_longitude != null) {
     return `https://www.google.com/maps/search/?api=1&query=${details.fishing_latitude},${details.fishing_longitude}`;
   }
-  if (details.fishing_address?.trim()) {
-    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(details.fishing_address.trim())}`;
-  }
-  return null;
+  const address = fishingAddress(details);
+  return address ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}` : null;
 }
 
 /** Same, for the lodging address. */
 export function lodgingMapUrl(details: RetreatDetails): string | null {
-  return details.lodging_address?.trim()
-    ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(details.lodging_address.trim())}`
-    : null;
+  const address = lodgingAddress(details);
+  return address ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}` : null;
 }
 
 /** The audiences the signed-in caller belongs to at a retreat

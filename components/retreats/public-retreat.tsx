@@ -5,10 +5,55 @@ import { createAnonClient } from "@/lib/supabase/anon";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { RegionTag } from "@/components/region-tag";
+import { PriceOptionsIntro } from "@/components/retreats/price-options-intro";
 import { EventPhotoBanner } from "@/components/event-photo-banner";
-import { formatEventDateRange } from "@/lib/format-date";
+import { formatEventDateRange, formatEventInstant } from "@/lib/format-date";
 import { loadPublicRegionsAndChapters, type PublicEvent } from "@/lib/public-events";
-import { formatPrice, loadPriceOptions, loadViewerAudiences, regionName } from "@/lib/retreats";
+import {
+  formatPrice,
+  loadPriceOptions,
+  loadRetreatPublicInfo,
+  loadViewerAudiences,
+  publicPlaceLine,
+  regionName,
+  type RetreatPublicInfo,
+} from "@/lib/retreats";
+import { isUnfinishedRegistration, type RegistrationStatus } from "@/lib/retreat-registration";
+
+/** Where it is (lodging and water, by name and town) and the sessions
+ * marked public: what anyone may see. Shared by the public page and the
+ * signed-in page before someone's on the retreat. */
+export function RetreatPublicFacts({ info, timezone }: { info: RetreatPublicInfo | null; timezone: string }) {
+  if (!info) return null;
+  const lodging = publicPlaceLine(info.lodging_name, info.lodging_city, info.lodging_state);
+  const water = publicPlaceLine(info.fishing_name, info.fishing_city, info.fishing_state);
+  if (!lodging && !water && info.sessions.length === 0) return null;
+  return (
+    <dl className="grid gap-3 text-sm sm:grid-cols-[7rem_1fr]">
+      {lodging && (
+        <>
+          <dt className="font-medium text-muted-foreground">Staying at</dt>
+          <dd>{lodging}</dd>
+        </>
+      )}
+      {water && (
+        <>
+          <dt className="font-medium text-muted-foreground">Fishing</dt>
+          <dd>{water}</dd>
+        </>
+      )}
+      {info.sessions.map((s) => (
+        <div key={`${s.title}-${s.starts_at}`} className="contents">
+          <dt className="font-medium text-muted-foreground">{s.title}</dt>
+          <dd>
+            {s.ends_at ? formatEventDateRange(s.starts_at, s.ends_at, timezone) : formatEventInstant(s.starts_at, timezone)}{" "}
+            <span className="text-muted-foreground">(online)</span>
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
 import { withNext } from "@/lib/safe-next";
 
 /** "8 spots left", "1 spot left", "Full", or null with no limit. */
@@ -19,18 +64,20 @@ export function retreatSpotsLabel(spotsLeft: number | null): string | null {
 }
 
 /**
- * A retreat's public page: title, region, dates, description, price
+ * A retreat's public page: title, region, dates, where (lodging and water
+ * by name and town), the sessions marked public, description, price
  * options and spots left, and nothing else. Read as anon, so it can't show
- * anything more (the lodging, fishing location and links live in tables
- * anon can't read at all).
+ * anything more (addresses, links and the photo album live in tables anon
+ * can't read; retreat_public_info hands out only the above).
  */
 export async function PublicRetreat({ event, past }: { event: PublicEvent; past: boolean }) {
   const anon = createAnonClient();
   // Spots left counts open waitlist offers and checkouts in progress too.
-  const [prices, { regions }, { data: spotsData }] = await Promise.all([
+  const [prices, { regions }, { data: spotsData }, info] = await Promise.all([
     loadPriceOptions(anon, event.id),
     loadPublicRegionsAndChapters(),
     anon.rpc("retreat_spots_left", { p_event_id: event.id }),
+    loadRetreatPublicInfo(anon, event.id),
   ]);
   const spotsLeft = typeof spotsData === "number" ? spotsData : null;
   const cancelled = event.status === "cancelled";
@@ -47,18 +94,20 @@ export async function PublicRetreat({ event, past }: { event: PublicEvent; past:
       ])
     : [[], false];
   const onRetreat = audiences.length > 0 || manages;
-  const registered = signedIn
-    ? Boolean(
-        (
-          await supabase
-            .from("retreat_registrations")
-            .select("id")
-            .eq("event_id", event.id)
-            .eq("user_id", auth!.claims.sub as string)
-            .maybeSingle()
-        ).data,
-      )
-    : false;
+  // An unfinished (never paid) registration isn't one: they see Register.
+  const mine = signedIn
+    ? (
+        await supabase
+          .from("retreat_registrations")
+          .select("status, payment_processing_at")
+          .eq("event_id", event.id)
+          .eq("user_id", auth!.claims.sub as string)
+          .maybeSingle()
+      ).data
+    : null;
+  const registered =
+    mine != null &&
+    !isUnfinishedRegistration(mine as { status: RegistrationStatus; payment_processing_at: string | null });
   const registerPath = `/protected/retreats/${event.id}/register`;
   const full = spotsLeft === 0;
 
@@ -98,11 +147,14 @@ export async function PublicRetreat({ event, past }: { event: PublicEvent; past:
           )}
         </dl>
 
+        <RetreatPublicFacts info={info} timezone={event.timezone} />
+
         {event.description && <p className="whitespace-pre-line text-sm text-muted-foreground">{event.description}</p>}
 
         {prices.length > 0 && (
           <section className="flex flex-col gap-2">
             <h2 className="font-semibold">Price options</h2>
+            <PriceOptionsIntro />
             <ul className="flex flex-col divide-y rounded-md border">
               {prices.map((p) => (
                 <li key={p.id} className="flex flex-col gap-0.5 p-3 text-sm">

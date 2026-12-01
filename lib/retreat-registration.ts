@@ -95,6 +95,13 @@ export type RegistrationRow = {
   payment_round: number;
 };
 
+/** Registered but never paid, and nothing clearing: not a registration yet
+ * (it holds the spot only while they're on the checkout page). The person
+ * sees "finish registering"; the admin roster lists it apart. */
+export function isUnfinishedRegistration(r: Pick<RegistrationRow, "status" | "payment_processing_at">): boolean {
+  return r.status === "pending_payment" && !r.payment_processing_at;
+}
+
 export const PLAN_LABELS: Record<"full" | "deposit" | "installments", string> = {
   full: "Paid in full",
   deposit: "Deposit and balance",

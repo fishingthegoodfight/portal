@@ -22,8 +22,8 @@ export function NewWaiverForm({
   states,
 }: {
   latestByState: Record<string, { title: string; bodyMarkdown: string }>;
-  /** The states a waiver can be written for — every chapter's state
-   * (waiverStatesForChapters). */
+  /** The states a waiver can be written for: every state, the chapters'
+   * own first. */
   states: string[];
 }) {
   const router = useRouter();

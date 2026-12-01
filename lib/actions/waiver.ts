@@ -7,10 +7,9 @@ import { missingCoreFields, type CoreProfileKey } from "@/lib/core-profile";
 import { requireAdmin, requireEventManager } from "@/lib/admin/require-admin";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { profileValueFromColumn, REGISTRATION_SECTIONS } from "@/lib/registration-sections";
-import { loadChapters } from "@/lib/chapters";
+import { US_STATES } from "@/lib/us-states";
 import {
   isWaiverState,
-  waiverStatesForChapters,
   resolveEventWaiver,
   resolveVolunteerWaiverForEvent,
   waiverInfoForUser,
@@ -221,8 +220,9 @@ export async function createWaiverVersionAction(input: {
   const adminCheck = await requireAdmin(supabase);
   if ("error" in adminCheck) return { ok: false, error: adminCheck.error };
 
-  if (!isWaiverState(input.state) || !waiverStatesForChapters(await loadChapters(supabase)).includes(input.state)) {
-    return { ok: false, error: "Choose the state of one of the chapters" };
+  // Any state: retreats can be anywhere.
+  if (!isWaiverState(input.state) || !US_STATES.includes(input.state)) {
+    return { ok: false, error: "Choose a state" };
   }
   const year = Math.trunc(input.year);
   if (!Number.isFinite(year) || year < 2000 || year > 2100) {

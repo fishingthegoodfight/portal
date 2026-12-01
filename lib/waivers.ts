@@ -47,6 +47,17 @@ export function waiverStatesForChapters(chapters: Chapter[]): WaiverState[] {
  * schema-changes.sql entry). */
 export type WaiverAudience = "participant" | "volunteer";
 
+/** From this calendar year on there's one waiver per state for participants
+ * and volunteers alike: the 'participant' audience row. Signing it once
+ * covers every role at that state's events that year (the database's
+ * has_signed_active_waiver follows the same rule). */
+export const COMBINED_WAIVER_FROM_YEAR = 2027;
+
+/** The audience whose row holds the waiver for this year. */
+export function waiverAudienceForYear(year: number, audience: WaiverAudience): WaiverAudience {
+  return year >= COMBINED_WAIVER_FROM_YEAR ? "participant" : audience;
+}
+
 /** The waiver state a chapter maps to (its own state), or null for an
  * unknown chapter.
  *
@@ -139,7 +150,7 @@ async function loadActiveWaiver(
     .select("id, state, year, version, title, body_markdown")
     .eq("state", state)
     .eq("year", year)
-    .eq("audience", audience)
+    .eq("audience", waiverAudienceForYear(year, audience))
     .eq("is_active", true)
     .order("version", { ascending: false })
     .limit(1)

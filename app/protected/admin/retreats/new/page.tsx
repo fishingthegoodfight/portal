@@ -2,17 +2,15 @@ import { Suspense } from "react";
 
 import { createClient } from "@/lib/supabase/server";
 import { AdminOnlyGate } from "@/components/admin/admin-only-gate";
-import { RetreatCoreForm } from "@/components/admin/retreat-forms";
-import { Card, CardContent } from "@/components/ui/card";
-import { loadRegionsAndChapters } from "@/lib/chapters";
-import { retreatFormOptions } from "../options";
+import { RetreatBuilder } from "@/components/admin/retreat-forms";
+import { DEFAULT_PRICE_OPTIONS, EMPTY_ADDRESS } from "@/lib/retreat-builder";
+import { loadRetreatBuilderOptions } from "../options";
 
 async function NewRetreatLoader() {
   const supabase = await createClient();
-  const { regions, chapters } = await loadRegionsAndChapters(supabase);
-  const options = retreatFormOptions(regions, chapters);
+  const options = await loadRetreatBuilderOptions(supabase);
   return (
-    <RetreatCoreForm
+    <RetreatBuilder
       eventId={null}
       initial={{
         name: "",
@@ -21,17 +19,23 @@ async function NewRetreatLoader() {
         startTime: "15:00",
         endDate: "",
         endTime: "11:00",
-        timezone: options.timezones[0]?.value ?? "America/Denver",
-        description: "",
+        timezone: "America/Denver",
         capacity: "",
-        waiverState: "",
-        leadName: "",
-        leadEmail: "",
-        leadPhone: "",
-        leadUserId: "",
+        description: "",
+        lodging: EMPTY_ADDRESS,
+        saveLodging: true,
+        fishing: EMPTY_ADDRESS,
+        fishingLatitude: "",
+        fishingLongitude: "",
+        saveFishing: true,
+        photosUrl: "",
+        sessions: [],
+        prices: DEFAULT_PRICE_OPTIONS,
+        deposit: "",
+        balanceDueDate: "",
+        refundPolicy: "",
       }}
       {...options}
-      canChangeAdminFields
     />
   );
 }
@@ -43,16 +47,13 @@ export default function NewRetreatPage() {
         <div>
           <h1 className="text-2xl font-bold">New retreat</h1>
           <p className="text-sm text-muted-foreground">
-            It starts unpublished. Add the lodging, sessions and prices on the next page, then publish it. The retreat lead is added there too, once the team is known.
+            Everything about the retreat is on this page. Fill in what you know now (you can come back for the rest), then
+            create it. It starts unpublished.
           </p>
         </div>
-        <Card>
-          <CardContent className="pt-6">
-            <Suspense fallback={<p className="text-sm text-muted-foreground">Loading...</p>}>
-              <NewRetreatLoader />
-            </Suspense>
-          </CardContent>
-        </Card>
+        <Suspense fallback={<p className="text-sm text-muted-foreground">Loading...</p>}>
+          <NewRetreatLoader />
+        </Suspense>
       </div>
     </AdminOnlyGate>
   );

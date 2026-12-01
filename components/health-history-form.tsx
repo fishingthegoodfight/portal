@@ -295,18 +295,27 @@ export function HealthHistoryForm({
             onChange={onText("medications")}
           />
           <YesNoField name="hh_thinners" label="Are you on blood thinners?" value={form.onBloodThinners} onChange={set("onBloodThinners")} />
-          <YesNoField
-            name="hh_epi"
-            label="Do you carry an EpiPen or rescue inhaler?"
-            value={form.carriesEpipenOrInhaler}
-            onChange={set("carriesEpipenOrInhaler")}
-          />
-          {form.carriesEpipenOrInhaler === "true" && (
+          <YesNoField name="hh_epi" label="Do you carry an EpiPen?" value={form.carriesEpipen} onChange={set("carriesEpipen")} />
+          {form.carriesEpipen === "true" && (
             <YesNoField
               name="hh_epi_bring"
-              label="Will you have it with you at the event?"
-              value={form.willBringEpipenOrInhaler}
-              onChange={set("willBringEpipenOrInhaler")}
+              label="Will you have your EpiPen with you at the event?"
+              value={form.willBringEpipen}
+              onChange={set("willBringEpipen")}
+            />
+          )}
+          <YesNoField
+            name="hh_inhaler"
+            label="Do you carry a rescue inhaler?"
+            value={form.carriesInhaler}
+            onChange={set("carriesInhaler")}
+          />
+          {form.carriesInhaler === "true" && (
+            <YesNoField
+              name="hh_inhaler_bring"
+              label="Will you have your inhaler with you at the event?"
+              value={form.willBringInhaler}
+              onChange={set("willBringInhaler")}
             />
           )}
           <YesNoField
@@ -326,12 +335,20 @@ export function HealthHistoryForm({
           <CardTitle>6. Allergies</CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col gap-2">
-          <TextArea
-            id="hh_allergies"
-            label="Medical allergies — drugs, insect stings, and foods that cause a severe reaction. Write None if you have none."
-            value={form.medicalAllergies}
-            onChange={onText("medicalAllergies")}
+          <YesNoField
+            name="hh_has_allergies"
+            label="Do you have any medical allergies (drugs, insect stings, or foods that cause a severe reaction)?"
+            value={form.hasMedicalAllergies}
+            onChange={set("hasMedicalAllergies")}
           />
+          {form.hasMedicalAllergies === "true" && (
+            <TextArea
+              id="hh_allergies"
+              label="List them, and what happens"
+              value={form.medicalAllergies}
+              onChange={onText("medicalAllergies")}
+            />
+          )}
           <p className="text-xs text-muted-foreground">
             Food preferences and non-medical dietary restrictions are collected when you register
             for an event, not here.

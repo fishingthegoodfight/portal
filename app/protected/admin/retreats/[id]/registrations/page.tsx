@@ -9,6 +9,7 @@ import { getSiteUrl } from "@/lib/site-url";
 import { formatPrice } from "@/lib/retreats";
 import {
   formatDueDate,
+  isUnfinishedRegistration,
   PRECHECK_LABELS,
   REGISTRATION_COLUMNS,
   ROOM_STATUS_LABELS,
@@ -39,12 +40,20 @@ type CustomPriceRow = {
   used_by_registration_id: number | null;
 };
 
-const SECTIONS: { status: RegistrationStatus[]; title: string; description: string; order: keyof RegistrationRow }[] = [
+const SECTIONS: {
+  status: RegistrationStatus[];
+  /** Narrows the statuses further (pending_payment splits in two). */
+  match?: (r: RegistrationRow) => boolean;
+  title: string;
+  description: string;
+  order: keyof RegistrationRow;
+}[] = [
   { status: ["confirmed"], title: "Confirmed", description: "Their first payment went through, or their price is $0.", order: "confirmed_at" },
   {
     status: ["pending_payment"],
-    title: "Pending payment",
-    description: "Registered, not paid yet. Spots go to whoever pays first.",
+    match: (r) => !isUnfinishedRegistration(r),
+    title: "Bank payment clearing",
+    description: "Paid by bank account; it takes a few business days to clear. The spot is held until it does.",
     order: "registered_at",
   },
   { status: ["offered"], title: "Offered a spot", description: "Off the waitlist, with a deadline to accept.", order: "offered_at" },
@@ -55,6 +64,14 @@ const SECTIONS: { status: RegistrationStatus[]; title: string; description: stri
     order: "joined_waitlist_at",
   },
   { status: ["expired", "cancelled"], title: "Expired and cancelled", description: "", order: "cancelled_at" },
+  {
+    status: ["pending_payment"],
+    match: isUnfinishedRegistration,
+    title: "Started but didn't pay",
+    description:
+      "Not registrations: they filled in the form but didn't finish paying, so no spot is held (except for the 30 minutes while they're on the checkout page). Listed in case you want to follow up.",
+    order: "registered_at",
+  },
 ];
 
 /** Who has registered, where each one stands, and the actions on them. For
@@ -128,7 +145,7 @@ async function RegistrationsLoader({ params }: { params: Promise<{ id: string }>
   const count = (s: RegistrationStatus) => rows.filter((r) => r.status === s).length;
   const confirmed = rows.filter((r) => r.status === "confirmed");
   const donations = rows
-    .filter((r) => r.status === "confirmed" || r.status === "pending_payment")
+    .filter((r) => r.status === "confirmed" || (r.status === "pending_payment" && !isUnfinishedRegistration(r)))
     .reduce((sum, r) => sum + r.donation_cents, 0);
   const overdue = phase === "overdue" ? confirmed.filter((r) => healthBy.get(r.user_id ?? "")?.precheck !== "done").length : 0;
 
@@ -152,7 +169,9 @@ async function RegistrationsLoader({ params }: { params: Promise<{ id: string }>
   const collected = ((paymentRows ?? []) as PaymentRow[])
     .filter((p) => p.status === "succeeded")
     .reduce((sum, p) => sum + p.amount_cents - p.refunded_cents, 0);
-  const flagged = rows.filter((r) => r.payment_problem || (r.cancel_requested_at && r.status !== "cancelled")).length;
+  const flagged = rows.filter(
+    (r) => !isUnfinishedRegistration(r) && (r.payment_problem || (r.cancel_requested_at && r.status !== "cancelled")),
+  ).length;
   const links: CustomPriceLink[] = ((prices ?? []) as CustomPriceRow[]).map((p) => {
     const used = p.used_by_registration_id ? regById.get(p.used_by_registration_id) : null;
     return {
@@ -187,7 +206,7 @@ async function RegistrationsLoader({ params }: { params: Promise<{ id: string }>
       case "confirmed":
         return `Confirmed ${at(r.confirmed_at)}`;
       case "pending_payment":
-        return `Registered ${at(r.registered_at)}${
+        return `${isUnfinishedRegistration(r) ? "Started" : "Paid by bank"} ${at(r.payment_processing_at ?? r.registered_at)}${
           // eslint-disable-next-line react-hooks/purity -- Server Component: renders once per request.
           r.hold_expires_at && new Date(r.hold_expires_at).getTime() > Date.now() ? ` · checking out now` : ""
         }`;
@@ -218,7 +237,10 @@ async function RegistrationsLoader({ params }: { params: Promise<{ id: string }>
       <Card>
         <CardContent className="grid grid-cols-2 gap-3 pt-6 text-sm sm:grid-cols-4">
           <Stat label="Confirmed" value={`${count("confirmed")}${retreat.capacity != null ? ` of ${retreat.capacity}` : ""}`} />
-          <Stat label="Pending payment" value={String(count("pending_payment"))} />
+          <Stat
+            label="Bank payments clearing"
+            value={String(rows.filter((r) => r.status === "pending_payment" && !isUnfinishedRegistration(r)).length)}
+          />
           <Stat label="Offered / waitlist" value={`${count("offered")} / ${count("waitlisted")}`} />
           <Stat label="Spots open" value={typeof spotsLeft === "number" ? String(spotsLeft) : "No limit"} />
           <Stat label="Extra donations pledged" value={money(donations)} />
@@ -245,7 +267,7 @@ async function RegistrationsLoader({ params }: { params: Promise<{ id: string }>
 
       {SECTIONS.map((section) => {
         const list = rows
-          .filter((r) => section.status.includes(r.status))
+          .filter((r) => section.status.includes(r.status) && (!section.match || section.match(r)))
           .sort((a, b) => {
             const av = String(a[section.order] ?? a.registered_at);
             const bv = String(b[section.order] ?? b.registered_at);

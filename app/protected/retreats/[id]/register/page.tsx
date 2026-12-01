@@ -4,12 +4,13 @@ import { Suspense } from "react";
 
 import { createClient } from "@/lib/supabase/server";
 import { homeChapterOption, loadChapters } from "@/lib/chapters";
-import { formatEventDateRange } from "@/lib/format-date";
+import { dateInZone, formatEventDateRange } from "@/lib/format-date";
 import { loadMyHealthHistoryList } from "@/lib/health-access";
 import { formatHealthDate, healthFormCoversUntil } from "@/lib/health-requirements";
 import { profileValueFromColumn, REGISTRATION_SECTIONS } from "@/lib/registration-sections";
-import { ACTIVE_STATUSES, type RegistrationStatus } from "@/lib/retreat-registration";
-import { loadPriceOptions } from "@/lib/retreats";
+import { ACTIVE_STATUSES, isUnfinishedRegistration, type RegistrationStatus } from "@/lib/retreat-registration";
+import { isStripeConfigured } from "@/lib/stripe";
+import { balanceDueDate, loadPriceOptions } from "@/lib/retreats";
 import { waiverInfoForUser } from "@/lib/waivers";
 import { RetreatRegistrationForm } from "@/components/retreats/registration-form";
 import { Button } from "@/components/ui/button";
@@ -29,7 +30,9 @@ async function RegisterLoader({ params, searchParams }: { params: Promise<{ id: 
 
   const { data: retreat } = await supabase
     .from("events")
-    .select("id, name, chapter, kind, starts_at, ends_at, timezone, status, is_published, waiver_state, registration_sections")
+    .select(
+      "id, name, chapter, kind, starts_at, ends_at, timezone, status, is_published, waiver_state, registration_sections, deposit_cents, balance_due_date",
+    )
     .eq("id", eventId)
     .eq("kind", "retreat")
     .maybeSingle();
@@ -53,11 +56,16 @@ async function RegisterLoader({ params, searchParams }: { params: Promise<{ id: 
 
   const { data: existing } = await supabase
     .from("retreat_registrations")
-    .select("status")
+    .select("status, payment_processing_at")
     .eq("event_id", eventId)
     .eq("user_id", userId)
     .maybeSingle();
-  if (existing && ACTIVE_STATUSES.includes(existing.status as RegistrationStatus)) {
+  // An unfinished (unpaid) registration isn't one: they can start over here.
+  if (
+    existing &&
+    ACTIVE_STATUSES.includes(existing.status as RegistrationStatus) &&
+    !isUnfinishedRegistration(existing as { status: RegistrationStatus; payment_processing_at: string | null })
+  ) {
     redirect(`/protected/retreats/${eventId}`);
   }
 
@@ -164,6 +172,16 @@ async function RegisterLoader({ params, searchParams }: { params: Promise<{ id: 
           href: `/protected/profile/medical/new?next=${encodeURIComponent(here)}`,
         }}
         full={typeof spotsLeft === "number" && spotsLeft <= 0}
+        payment={{
+          enabled: isStripeConfigured(),
+          depositCents: (retreat.deposit_cents as number | null) ?? null,
+          balanceDueOn: balanceDueDate({
+            balance_due_date: retreat.balance_due_date as string | null,
+            starts_at: retreat.starts_at as string,
+            timezone: retreat.timezone as string,
+          }),
+          today: dateInZone(new Date(), retreat.timezone as string),
+        }}
       />
     </div>
   );

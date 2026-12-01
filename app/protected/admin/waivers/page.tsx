@@ -6,6 +6,7 @@ import { WaiverText } from "@/components/waiver-text";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { waiverStateName, waiverStatesForChapters } from "@/lib/waivers";
 import { loadChapters } from "@/lib/chapters";
+import { US_STATES } from "@/lib/us-states";
 
 type WaiverRow = {
   id: number;
@@ -60,13 +61,16 @@ async function WaiversLoader() {
   // Every chapter's state, in chapter order, then any other state that
   // already has waivers (e.g. its chapter was since moved).
   const chapterStates = waiverStatesForChapters(chapters);
+  // Retreats can be in any state, so a waiver can be added for any of them
+  // (the chapters' states first).
+  const formStates = [...chapterStates, ...US_STATES.filter((s) => !chapterStates.includes(s))];
   const groups = Array.from(new Set([...chapterStates, ...waivers.map((w) => w.state)]))
     .map((code) => ({ code, rows: waivers.filter((w) => w.state === code) }))
     .filter((g) => g.rows.length > 0);
 
   return (
     <>
-      <NewWaiverForm latestByState={latestByState} states={chapterStates} />
+      <NewWaiverForm latestByState={latestByState} states={formStates} />
 
       {waivers.length === 0 && (
         <p className="text-sm text-muted-foreground">No waivers yet. Add the first one above.</p>
@@ -116,8 +120,9 @@ export default function AdminWaiversPage() {
       <div>
         <h1 className="font-bold text-2xl mb-1">Waivers</h1>
         <p className="text-sm text-muted-foreground">
-          One waiver per state per year. A waiver can&apos;t be edited once added, because people
-          sign that exact text — to change it, add a new version.
+          One waiver per state per year. From 2027 the same waiver covers participants and volunteers, and
+          signing it once covers every event in that state that year. A waiver can&apos;t be edited once added,
+          because people sign that exact text — to change it, add a new version.
         </p>
       </div>
       <Suspense fallback={<p className="text-sm text-muted-foreground">Loading...</p>}>

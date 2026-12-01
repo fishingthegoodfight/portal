@@ -4,29 +4,21 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 
 import {
-  createRetreatAction,
-  deleteRetreatSessionAction,
   priceOptionsFromRetreatAction,
-  saveRetreatAction,
-  saveRetreatDetailsAction,
-  saveRetreatPaymentSettingsAction,
-  saveRetreatSessionAction,
-  savePriceOptionsAction,
+  saveRetreatBuilderAction,
   setRetreatPublishedAction,
-  type PriceOptionInput,
-  type RetreatCoreInput,
-  type RetreatDetailsInput,
-  type RetreatSessionInput,
 } from "@/lib/actions/retreats";
+import { AUDIENCE_LABELS, centsToInput, RETREAT_AUDIENCES, type PriceOption, type RetreatAudience } from "@/lib/retreats";
 import {
-  AUDIENCE_LABELS,
-  centsToInput,
-  RETREAT_AUDIENCES,
-  type PriceOption,
-  type RetreatAudience,
-  type RetreatDetails,
-} from "@/lib/retreats";
-import { LeadContactFields } from "@/components/admin/fields/lead-contact-fields";
+  timezoneLabel,
+  US_TIMEZONES,
+  type BuilderAddress,
+  type BuilderPrice,
+  type BuilderSession,
+  type RetreatBuilderInput,
+  type SavedLocation,
+} from "@/lib/retreat-builder";
+import { US_STATE_NAMES, US_STATES } from "@/lib/us-states";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -36,212 +28,620 @@ import { Textarea } from "@/components/ui/textarea";
 
 type Option = { value: string; label: string };
 
-/** Saved / error line under a form's button. */
-function Status({ saved, error }: { saved: boolean; error: string | null }) {
-  if (error) return <span className="text-sm text-red-500">{error}</span>;
-  if (saved) return <span className="text-sm text-green-700 dark:text-green-400">Saved.</span>;
-  return null;
+/**
+ * The retreat builder: everything about a retreat on one page, for creating
+ * one and for changing it later, with one Save button at the bottom. The
+ * time zone follows the region, and the waiver follows the lodging's state.
+ */
+
+/** Suggested sessions, one click each to add. The post-retreat group's date
+ * and time go on the public page; the briefings are internal. */
+const SESSION_SUGGESTIONS: { title: string; audience: RetreatAudience; showPublicly: boolean }[] = [
+  { title: "Volunteer briefing", audience: "volunteers", showPublicly: false },
+  { title: "Leadership briefing", audience: "leadership", showPublicly: false },
+  { title: "Post-retreat group with the therapist", audience: "participants", showPublicly: true },
+];
+
+type Keyed<T> = T & { key: string };
+let rowKey = 0;
+const nextKey = () => `row${++rowKey}`;
+const keyed = <T,>(rows: T[]): Keyed<T>[] => rows.map((r) => ({ ...r, key: nextKey() }));
+
+function Section({ title, description, children }: { title: string; description?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <fieldset className="flex flex-col gap-4 rounded-lg border p-4 sm:p-6">
+      <legend className="px-1 text-lg font-semibold">{title}</legend>
+      {description && <p className="-mt-2 text-sm text-muted-foreground">{description}</p>}
+      {children}
+    </fieldset>
+  );
 }
 
-/** One form's busy/saved/error state around a server action. */
-function useSave() {
-  const router = useRouter();
-  const [busy, setBusy] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const run = async <T,>(action: () => Promise<{ ok: true; data: T } | { ok: false; error: string }>) => {
-    setBusy(true);
-    setSaved(false);
-    setError(null);
-    const result = await action();
-    setBusy(false);
-    if (!result.ok) {
-      setError(result.error);
-      return null;
-    }
-    setSaved(true);
-    router.refresh();
-    return result.data;
-  };
-  return { busy, saved, error, run, touch: () => setSaved(false) };
+function Field({ id, label, hint, children }: { id: string; label: string; hint?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <div className="grid gap-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      {children}
+      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+    </div>
+  );
 }
 
-// ---- Core fields: create and edit -------------------------------------------------------
+function StateSelect({ id, value, onChange, required }: { id: string; value: string; onChange: (v: string) => void; required?: boolean }) {
+  return (
+    <Select id={id} value={value} onChange={(e) => onChange(e.target.value)} required={required}>
+      <option value="">State…</option>
+      {US_STATES.map((s) => (
+        <option key={s} value={s}>
+          {US_STATE_NAMES[s]}
+        </option>
+      ))}
+    </Select>
+  );
+}
 
-export function RetreatCoreForm({
+/** Name and full address, with a picker for the saved ones. */
+function AddressBlock({
+  prefix,
+  what,
+  value,
+  onChange,
+  saved,
+  onPickSaved,
+  save,
+  onSave,
+  requireState,
+  namePlaceholder,
+}: {
+  prefix: string;
+  what: string;
+  value: BuilderAddress;
+  onChange: (v: BuilderAddress) => void;
+  saved: SavedLocation[];
+  onPickSaved: (l: SavedLocation) => void;
+  save: boolean;
+  onSave: (v: boolean) => void;
+  /** The lodging's state picks the waiver, so it's needed even early on. */
+  requireState?: boolean;
+  namePlaceholder: string;
+}) {
+  const set = (k: keyof BuilderAddress, v: string) => onChange({ ...value, [k]: v });
+  const known = saved.some((l) => l.name.trim().toLowerCase() === value.name.trim().toLowerCase());
+  return (
+    <div className="flex flex-col gap-3">
+      {saved.length > 0 && (
+        <Field id={`${prefix}_saved`} label={`Use a saved ${what}`}>
+          <Select
+            id={`${prefix}_saved`}
+            value=""
+            onChange={(e) => {
+              const l = saved.find((s) => String(s.id) === e.target.value);
+              if (l) onPickSaved(l);
+            }}
+          >
+            <option value="">Choose to fill in below…</option>
+            {saved.map((l) => (
+              <option key={l.id} value={l.id}>
+                {l.name}
+                {l.city ? ` (${l.city}${l.state ? `, ${l.state}` : ""})` : ""}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      )}
+      <Field id={`${prefix}_name`} label="Name">
+        <Input
+          id={`${prefix}_name`}
+          value={value.name}
+          placeholder={namePlaceholder}
+          onChange={(e) => set("name", e.target.value)}
+        />
+      </Field>
+      <Field id={`${prefix}_street`} label="Street address">
+        <Input id={`${prefix}_street`} value={value.street} autoComplete="off" onChange={(e) => set("street", e.target.value)} />
+      </Field>
+      <div className="grid gap-3 sm:grid-cols-[1fr_12rem_8rem]">
+        <Field id={`${prefix}_city`} label="City or town">
+          <Input id={`${prefix}_city`} value={value.city} onChange={(e) => set("city", e.target.value)} />
+        </Field>
+        <Field id={`${prefix}_state`} label="State">
+          <StateSelect id={`${prefix}_state`} value={value.state} onChange={(v) => set("state", v)} required={requireState} />
+        </Field>
+        <Field id={`${prefix}_zip`} label="ZIP">
+          <Input id={`${prefix}_zip`} inputMode="numeric" value={value.postalCode} onChange={(e) => set("postalCode", e.target.value)} />
+        </Field>
+      </div>
+      {value.name.trim() && (
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox checked={save} onCheckedChange={(c) => onSave(c === true)} />
+          {known ? `Update the saved ${what} with these details` : `Save this ${what} for future retreats`}
+        </label>
+      )}
+    </div>
+  );
+}
+
+export function RetreatBuilder({
   eventId,
   initial,
   regions,
-  timezones,
-  waiverStates,
-  canChangeAdminFields,
+  regionZones,
+  savedLocations,
+  activeWaivers,
+  otherRetreats,
 }: {
   /** null = create. */
   eventId: number | null;
-  initial: RetreatCoreInput;
+  initial: RetreatBuilderInput;
   regions: Option[];
-  timezones: Option[];
-  waiverStates: Option[];
-  /** Region and lead: admins only. */
-  canChangeAdminFields: boolean;
+  /** Region id → its chapters' time zones, most chapters first. */
+  regionZones: Record<string, string[]>;
+  savedLocations: SavedLocation[];
+  /** "CO:2027" for each state and year with an active waiver. */
+  activeWaivers: string[];
+  /** Retreats to copy a price list from: value = event id. */
+  otherRetreats: Option[];
 }) {
   const router = useRouter();
-  const [form, setForm] = useState(initial);
-  const { busy, saved, error, run, touch } = useSave();
-  const set = <K extends keyof RetreatCoreInput>(key: K, value: RetreatCoreInput[K]) => {
+  const [form, setForm] = useState<RetreatBuilderInput>(initial);
+  const [sessions, setSessions] = useState<Keyed<BuilderSession>[]>(() => keyed(initial.sessions));
+  const [prices, setPrices] = useState<Keyed<BuilderPrice>[]>(() => keyed(initial.prices));
+  const [copyFrom, setCopyFrom] = useState("");
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const set = <K extends keyof RetreatBuilderInput>(key: K, value: RetreatBuilderInput[K]) => {
     setForm((f) => ({ ...f, [key]: value }));
-    touch();
+    setSaved(false);
+  };
+
+  // ---- Time zone: from the region ----
+  const zones = form.regionId ? (regionZones[form.regionId] ?? []) : [];
+  const zoneChoices = zones.length > 1 ? zones : zones.length === 0 ? US_TIMEZONES.map((z) => z.value) : [];
+  const setRegion = (regionId: string) => {
+    const z = regionZones[regionId] ?? [];
+    setForm((f) => ({ ...f, regionId, timezone: z.length > 0 && !z.includes(f.timezone) ? z[0] : f.timezone }));
+    setSaved(false);
+  };
+
+  // ---- Waiver: from the lodging's state ----
+  const waiverYear = form.startDate ? Number(form.startDate.slice(0, 4)) : null;
+  const waiverState = form.lodging.state;
+  const hasWaiver = waiverState && waiverYear ? activeWaivers.includes(`${waiverState}:${waiverYear}`) : null;
+
+  const pick = (kind: "lodging" | "fishing", l: SavedLocation) => {
+    const address: BuilderAddress = {
+      name: l.name,
+      street: l.street_address ?? "",
+      city: l.city ?? "",
+      state: l.state ?? "",
+      postalCode: l.postal_code ?? "",
+    };
+    setForm((f) =>
+      kind === "lodging"
+        ? { ...f, lodging: address, saveLodging: false }
+        : {
+            ...f,
+            fishing: address,
+            fishingLatitude: l.latitude == null ? "" : String(l.latitude),
+            fishingLongitude: l.longitude == null ? "" : String(l.longitude),
+            saveFishing: false,
+          },
+    );
+    setSaved(false);
+  };
+
+  // ---- Sessions ----
+  const updateSession = (key: string, patch: Partial<BuilderSession>) => {
+    setSessions((ss) => ss.map((s) => (s.key === key ? { ...s, ...patch } : s)));
+    setSaved(false);
+  };
+  const addSession = (s?: (typeof SESSION_SUGGESTIONS)[number]) => {
+    setSessions((ss) => [
+      ...ss,
+      {
+        key: nextKey(),
+        id: null,
+        title: s?.title ?? "",
+        date: "",
+        startTime: "",
+        endTime: "",
+        meetingUrl: "",
+        audience: s?.audience ?? "",
+        showPublicly: s?.showPublicly ?? false,
+      },
+    ]);
+    setSaved(false);
+  };
+
+  // ---- Prices ----
+  const updatePrice = (key: string, patch: Partial<BuilderPrice>) => {
+    setPrices((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : patch.isTrueCost ? { ...r, isTrueCost: false } : r)));
+    setSaved(false);
+  };
+  const movePrice = (index: number, by: number) => {
+    setPrices((rs) => {
+      const next = [...rs];
+      const [row] = next.splice(index, 1);
+      next.splice(index + by, 0, row);
+      return next;
+    });
+    setSaved(false);
+  };
+  const copyPrices = async () => {
+    setCopyError(null);
+    const result = await priceOptionsFromRetreatAction(Number(copyFrom));
+    if (!result.ok) return setCopyError(result.error);
+    if (result.data.length === 0) return setCopyError("That retreat has no price options.");
+    if (prices.length > 0 && !confirm("Replace the price options below with that retreat's?")) return;
+    setPrices(
+      keyed(
+        result.data.map((o: PriceOption) => ({
+          id: null,
+          label: o.label,
+          amount: centsToInput(o.amount_cents),
+          description: o.description ?? "",
+          isTrueCost: o.is_true_cost,
+        })),
+      ),
+    );
+    setSaved(false);
   };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (eventId == null) {
-      const created = await run(() => createRetreatAction(form));
-      if (created) router.push(`/protected/admin/retreats/${created.id}`);
-    } else {
-      await run(() => saveRetreatAction(eventId, form));
+    setBusy(true);
+    setSaved(false);
+    setError(null);
+    const result = await saveRetreatBuilderAction(eventId, {
+      ...form,
+      // The row keys are for React only; the server ignores extra fields.
+      sessions,
+      prices,
+    });
+    setBusy(false);
+    if (!result.ok) {
+      setError(result.error);
+      // Saved in part: on to its own page so the rest isn't created twice.
+      if (eventId == null && "id" in result) router.push(`/protected/admin/retreats/${result.id}`);
+      return;
     }
+    if (eventId == null) {
+      router.push(`/protected/admin/retreats/${result.data.id}?created=1`);
+      return;
+    }
+    setSaved(true);
+    router.refresh();
   };
 
+  const lodgingSaved = savedLocations.filter((l) => l.kind === "lodging");
+  const fishingSaved = savedLocations.filter((l) => l.kind === "fishing");
+
   return (
-    <form onSubmit={submit} className="flex flex-col gap-4">
-      <div className="grid gap-1.5">
-        <Label htmlFor="retreat_name">Title</Label>
-        <Input id="retreat_name" value={form.name} onChange={(e) => set("name", e.target.value)} required />
-      </div>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div className="grid gap-1.5">
-          <Label htmlFor="retreat_region">Region</Label>
-          <Select
+    <form onSubmit={submit} className="flex flex-col gap-6">
+      <Section title="Basics">
+        <Field id="retreat_name" label="Title">
+          <Input id="retreat_name" value={form.name} onChange={(e) => set("name", e.target.value)} required />
+        </Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field
             id="retreat_region"
-            value={form.regionId}
-            onChange={(e) => set("regionId", e.target.value)}
-            disabled={!canChangeAdminFields}
-            required
+            label="Region"
+            hint={
+              form.regionId && zoneChoices.length === 0
+                ? `Times are in ${timezoneLabel(form.timezone)} time, the region's time zone.`
+                : undefined
+            }
           >
-            <option value="">Choose…</option>
-            {regions.map((r) => (
-              <option key={r.value} value={r.value}>
-                {r.label}
-              </option>
-            ))}
-          </Select>
-          {!canChangeAdminFields && <p className="text-xs text-muted-foreground">Only an admin can change the region.</p>}
+            <Select id="retreat_region" value={form.regionId} onChange={(e) => setRegion(e.target.value)} required>
+              <option value="">Choose…</option>
+              {regions.map((r) => (
+                <option key={r.value} value={r.value}>
+                  {r.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          {form.regionId && zoneChoices.length > 0 && (
+            <Field
+              id="retreat_timezone"
+              label="Time zone"
+              hint={zones.length > 1 ? "This region spans more than one time zone: which is the retreat in?" : undefined}
+            >
+              <Select id="retreat_timezone" value={form.timezone} onChange={(e) => set("timezone", e.target.value)}>
+                {!zoneChoices.includes(form.timezone) && <option value={form.timezone}>{timezoneLabel(form.timezone)}</option>}
+                {zoneChoices.map((z) => (
+                  <option key={z} value={z}>
+                    {timezoneLabel(z)}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
         </div>
-        <div className="grid gap-1.5">
-          <Label htmlFor="retreat_waiver_state">Waiver state</Label>
-          <Select id="retreat_waiver_state" value={form.waiverState} onChange={(e) => set("waiverState", e.target.value)} required>
-            <option value="">Choose…</option>
-            {waiverStates.map((s) => (
-              <option key={s.value} value={s.value}>
-                {s.label}
-              </option>
-            ))}
-          </Select>
-          <p className="text-xs text-muted-foreground">Where the retreat is: participants sign that state&apos;s waiver.</p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field id="retreat_start_date" label="Starts">
+            <div className="flex gap-2">
+              <Input id="retreat_start_date" type="date" value={form.startDate} onChange={(e) => set("startDate", e.target.value)} required />
+              <Input aria-label="Start time" type="time" className="w-32" value={form.startTime} onChange={(e) => set("startTime", e.target.value)} required />
+            </div>
+          </Field>
+          <Field id="retreat_end_date" label="Ends">
+            <div className="flex gap-2">
+              <Input id="retreat_end_date" type="date" value={form.endDate} onChange={(e) => set("endDate", e.target.value)} required />
+              <Input aria-label="End time" type="time" className="w-32" value={form.endTime} onChange={(e) => set("endTime", e.target.value)} required />
+            </div>
+          </Field>
         </div>
-      </div>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div className="grid gap-1.5">
-          <Label htmlFor="retreat_start_date">Starts</Label>
-          <div className="flex gap-2">
-            <Input id="retreat_start_date" type="date" value={form.startDate} onChange={(e) => set("startDate", e.target.value)} required />
-            <Input
-              aria-label="Start time"
-              type="time"
-              className="w-32"
-              value={form.startTime}
-              onChange={(e) => set("startTime", e.target.value)}
-              required
-            />
-          </div>
-        </div>
-        <div className="grid gap-1.5">
-          <Label htmlFor="retreat_end_date">Ends</Label>
-          <div className="flex gap-2">
-            <Input id="retreat_end_date" type="date" value={form.endDate} onChange={(e) => set("endDate", e.target.value)} required />
-            <Input
-              aria-label="End time"
-              type="time"
-              className="w-32"
-              value={form.endTime}
-              onChange={(e) => set("endTime", e.target.value)}
-              required
-            />
-          </div>
-        </div>
-      </div>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div className="grid gap-1.5">
-          <Label htmlFor="retreat_timezone">Time zone</Label>
-          <Select id="retreat_timezone" value={form.timezone} onChange={(e) => set("timezone", e.target.value)}>
-            {timezones.map((t) => (
-              <option key={t.value} value={t.value}>
-                {t.label}
-              </option>
-            ))}
-          </Select>
-        </div>
-        <div className="grid gap-1.5">
-          <Label htmlFor="retreat_capacity">Capacity (participants)</Label>
+        <Field id="retreat_capacity" label="Capacity (participants)">
           <Input
             id="retreat_capacity"
             inputMode="numeric"
             placeholder="No limit"
+            className="sm:w-48"
             value={form.capacity}
             onChange={(e) => set("capacity", e.target.value)}
           />
-        </div>
-      </div>
-      <div className="grid gap-1.5">
-        <Label htmlFor="retreat_description">Description</Label>
-        <Textarea
+        </Field>
+        <Field
           id="retreat_description"
-          rows={6}
-          value={form.description}
-          onChange={(e) => set("description", e.target.value)}
+          label="Description"
+          hint="Public. The lodging and the water are shown on the public page by name and town only (they're below, so don't repeat them here); the full addresses and map links are only for people on the retreat."
+        >
+          <Textarea id="retreat_description" rows={6} value={form.description} onChange={(e) => set("description", e.target.value)} />
+        </Field>
+      </Section>
+
+      <Section
+        title="Lodging"
+        description="Where everyone stays. Its name and town are on the public page; the street address only for people on the retreat."
+      >
+        <AddressBlock
+          prefix="lodging"
+          what="lodging"
+          value={form.lodging}
+          onChange={(v) => set("lodging", v)}
+          saved={lodgingSaved}
+          onPickSaved={(l) => pick("lodging", l)}
+          save={form.saveLodging}
+          onSave={(v) => set("saveLodging", v)}
+          requireState
+          namePlaceholder="e.g. Elk Creek Lodge"
         />
-        <p className="text-xs text-muted-foreground">
-          Public. Don&apos;t put the lodging or fishing location here: those are shown only to confirmed participants
-          and volunteers, below.
+        {!waiverState ? (
+          <p className="text-sm text-muted-foreground">The lodging&apos;s state is needed now, even if the rest isn&apos;t known yet: it picks the waiver participants sign.</p>
+        ) : (
+          <p
+            className={
+              hasWaiver === false
+                ? "rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-300"
+                : "text-sm text-muted-foreground"
+            }
+          >
+            Waiver: participants sign the {waiverYear ?? ""} {US_STATE_NAMES[waiverState]} waiver, from the lodging&apos;s state.
+            {hasWaiver === false && " There isn't one yet: add it under Waivers before publishing, or nobody can register."}
+          </p>
+        )}
+      </Section>
+
+      <Section
+        title="Fishing"
+        description="The water. Its name and town are on the public page; the address, pin and map link only for people on the retreat."
+      >
+        <AddressBlock
+          prefix="fishing"
+          what="fishing location"
+          value={form.fishing}
+          onChange={(v) => set("fishing", v)}
+          saved={fishingSaved}
+          onPickSaved={(l) => pick("fishing", l)}
+          save={form.saveFishing}
+          onSave={(v) => set("saveFishing", v)}
+          namePlaceholder="e.g. Arkansas River"
+        />
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field id="fishing_lat" label="Latitude (optional)">
+            <Input id="fishing_lat" inputMode="decimal" placeholder="38.5347" value={form.fishingLatitude} onChange={(e) => set("fishingLatitude", e.target.value)} />
+          </Field>
+          <Field id="fishing_lng" label="Longitude (optional)">
+            <Input id="fishing_lng" inputMode="decimal" placeholder="-105.9989" value={form.fishingLongitude} onChange={(e) => set("fishingLongitude", e.target.value)} />
+          </Field>
+        </div>
+        <p className="-mt-2 text-xs text-muted-foreground">
+          For a spot with no street address: in Google Maps, right-click the spot and click the numbers to copy them. With a
+          pin, the map link goes to it rather than the address.
         </p>
-      </div>
-      {/* Not when creating: a retreat is often published before its team is
-          known, so the lead is assigned later, from here on its setup page. */}
-      {eventId != null && (
-        <fieldset className="flex flex-col gap-2 rounded-md border p-3">
-          <legend className="px-1 text-sm font-medium">Retreat lead</legend>
-          {canChangeAdminFields ? (
-            <>
-              {!initial.leadUserId && !initial.leadName && (
-                <p className="text-sm text-muted-foreground">
-                  Not assigned yet. Add the lead once the retreat team is known: they can then manage this retreat.
-                </p>
-              )}
-              <LeadContactFields
-                idPrefix="retreat_lead"
-                name={form.leadName}
-                phone={form.leadPhone}
-                email={form.leadEmail}
-                leadUserId={form.leadUserId}
-                onChangeName={(v) => set("leadName", v)}
-                onChangePhone={(v) => set("leadPhone", v)}
-                onChangeEmail={(v) => set("leadEmail", v)}
-                onChangeLeadUserId={(v) => set("leadUserId", v)}
-              />
-            </>
-          ) : (
-            <p className="text-sm text-muted-foreground">
-              {form.leadName || "No lead named"}. Only an admin can change the retreat lead.
-            </p>
-          )}
-        </fieldset>
-      )}
-      <div className="flex flex-wrap items-center gap-3">
+      </Section>
+
+      <Section title="Shared photo album" description="Only for people on the retreat. Never shown on the public page.">
+        <Field id="photos_url" label="Link (optional)">
+          <Input id="photos_url" type="url" placeholder="https://photos.app.goo.gl/…" value={form.photosUrl} onChange={(e) => set("photosUrl", e.target.value)} />
+        </Field>
+      </Section>
+
+      <Section
+        title="Virtual sessions"
+        description="Each one is shown, with its meeting link, only to the people it's for. Leadership is the volunteers here as Retreat Lead, Logistics Coordinator, Lead Fly Fishing Instructor or Retreat Therapist. Tick “public” to put a session's date and time (never its link) on the public page."
+      >
+        {sessions.length === 0 && <p className="text-sm text-muted-foreground">No virtual sessions yet.</p>}
+        <ol className="flex flex-col gap-3">
+          {sessions.map((s) => (
+            <li key={s.key} className="flex flex-col gap-3 rounded-md border p-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field id={`${s.key}_title`} label="Title">
+                  <Input id={`${s.key}_title`} value={s.title} onChange={(e) => updateSession(s.key, { title: e.target.value })} required />
+                </Field>
+                <Field id={`${s.key}_audience`} label="For">
+                  <Select
+                    id={`${s.key}_audience`}
+                    value={s.audience}
+                    onChange={(e) => updateSession(s.key, { audience: e.target.value as RetreatAudience | "" })}
+                    required
+                  >
+                    <option value="">Choose…</option>
+                    {RETREAT_AUDIENCES.map((a) => (
+                      <option key={a} value={a}>
+                        {AUDIENCE_LABELS[a]}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field id={`${s.key}_date`} label="Date">
+                  <Input id={`${s.key}_date`} type="date" value={s.date} onChange={(e) => updateSession(s.key, { date: e.target.value })} required />
+                </Field>
+                <Field id={`${s.key}_start`} label="Starts">
+                  <Input id={`${s.key}_start`} type="time" value={s.startTime} onChange={(e) => updateSession(s.key, { startTime: e.target.value })} required />
+                </Field>
+                <Field id={`${s.key}_end`} label="Ends (optional)">
+                  <Input id={`${s.key}_end`} type="time" value={s.endTime} onChange={(e) => updateSession(s.key, { endTime: e.target.value })} />
+                </Field>
+              </div>
+              <Field id={`${s.key}_url`} label="Meeting link">
+                <Input
+                  id={`${s.key}_url`}
+                  type="url"
+                  placeholder="https://zoom.us/j/…"
+                  value={s.meetingUrl}
+                  onChange={(e) => updateSession(s.key, { meetingUrl: e.target.value })}
+                />
+              </Field>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-sm">
+                  <Checkbox checked={s.showPublicly} onCheckedChange={(c) => updateSession(s.key, { showPublicly: c === true })} />
+                  Public: show its date and time on the public page
+                </label>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setSessions((ss) => ss.filter((x) => x.key !== s.key));
+                    setSaved(false);
+                  }}
+                >
+                  Remove
+                </Button>
+              </div>
+            </li>
+          ))}
+        </ol>
+        <div className="flex flex-wrap gap-2">
+          {SESSION_SUGGESTIONS.filter((sug) => !sessions.some((s) => s.title === sug.title)).map((sug) => (
+            <Button key={sug.title} type="button" size="sm" variant="outline" onClick={() => addSession(sug)}>
+              Add: {sug.title}
+            </Button>
+          ))}
+          <Button type="button" size="sm" variant="outline" onClick={() => addSession()}>
+            Add another session
+          </Button>
+        </div>
+      </Section>
+
+      <Section
+        title="Price options"
+        description="Shown publicly in this order. Mark the option that covers what the retreat actually costs per person as the true cost: anything paid above it is a donation."
+      >
+        {otherRetreats.length > 0 && (
+          <div className="flex flex-wrap items-end gap-2">
+            <Field id="copy_prices_from" label="Start from another retreat's list">
+              <Select id="copy_prices_from" value={copyFrom} onChange={(e) => setCopyFrom(e.target.value)} className="w-72">
+                <option value="">Choose…</option>
+                {otherRetreats.map((r) => (
+                  <option key={r.value} value={r.value}>
+                    {r.label}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Button type="button" variant="outline" disabled={!copyFrom} onClick={copyPrices}>
+              Copy
+            </Button>
+            {copyError && <span className="text-sm text-red-500">{copyError}</span>}
+          </div>
+        )}
+        {prices.length === 0 && <p className="text-sm text-muted-foreground">No price options yet.</p>}
+        <ol className="flex flex-col gap-3">
+          {prices.map((row, index) => (
+            <li key={row.key} className="flex flex-col gap-3 rounded-md border p-3">
+              <div className="grid gap-3 sm:grid-cols-[1fr_9rem]">
+                <Field id={`${row.key}_label`} label="Label">
+                  <Input id={`${row.key}_label`} value={row.label} onChange={(e) => updatePrice(row.key, { label: e.target.value })} required />
+                </Field>
+                <Field id={`${row.key}_amount`} label="Amount ($)">
+                  <Input id={`${row.key}_amount`} inputMode="decimal" value={row.amount} onChange={(e) => updatePrice(row.key, { amount: e.target.value })} required />
+                </Field>
+              </div>
+              <Field id={`${row.key}_description`} label="Description (optional)">
+                <Input id={`${row.key}_description`} value={row.description} onChange={(e) => updatePrice(row.key, { description: e.target.value })} />
+              </Field>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-sm">
+                  <Checkbox checked={row.isTrueCost} onCheckedChange={(c) => updatePrice(row.key, { isTrueCost: c === true })} />
+                  True cost
+                </label>
+                <div className="flex gap-1">
+                  <Button type="button" size="sm" variant="ghost" disabled={index === 0} onClick={() => movePrice(index, -1)}>
+                    Up
+                  </Button>
+                  <Button type="button" size="sm" variant="ghost" disabled={index === prices.length - 1} onClick={() => movePrice(index, 1)}>
+                    Down
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setPrices((rs) => rs.filter((r) => r.key !== row.key));
+                      setSaved(false);
+                    }}
+                  >
+                    Remove
+                  </Button>
+                </div>
+              </div>
+            </li>
+          ))}
+        </ol>
+        <Button
+          type="button"
+          variant="outline"
+          className="w-fit"
+          onClick={() => {
+            setPrices((rs) => [...rs, { key: nextKey(), id: null, label: "", amount: "", description: "", isTrueCost: false }]);
+            setSaved(false);
+          }}
+        >
+          Add a price option
+        </Button>
+      </Section>
+
+      <Section title="Deposit, balance and refunds">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field id="retreat_deposit" label="Deposit ($)">
+            <Input id="retreat_deposit" inputMode="decimal" placeholder="No deposit option" value={form.deposit} onChange={(e) => set("deposit", e.target.value)} />
+          </Field>
+          <Field id="retreat_balance_due" label="Balance due" hint="Blank = 60 days before the start.">
+            <Input id="retreat_balance_due" type="date" value={form.balanceDueDate} onChange={(e) => set("balanceDueDate", e.target.value)} />
+          </Field>
+        </div>
+        <Field id="retreat_refund_policy" label="Refund policy">
+          <Textarea id="retreat_refund_policy" rows={5} value={form.refundPolicy} onChange={(e) => set("refundPolicy", e.target.value)} />
+        </Field>
+      </Section>
+
+      <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center gap-3 border-t bg-background/95 px-4 py-3 backdrop-blur sm:mx-0 sm:rounded-lg sm:border">
         <Button type="submit" disabled={busy}>
           {busy ? "Saving..." : eventId == null ? "Create retreat" : "Save"}
         </Button>
-        <Status saved={saved} error={error} />
+        {error && <span className="text-sm text-red-500">{error}</span>}
+        {saved && !error && <span className="text-sm text-green-700 dark:text-green-400">Saved.</span>}
+        {eventId == null && !error && (
+          <span className="text-xs text-muted-foreground">It starts unpublished: publish it from the next page.</span>
+        )}
       </div>
     </form>
   );
@@ -250,583 +650,27 @@ export function RetreatCoreForm({
 // ---- Publish -------------------------------------------------------------------------------
 
 export function RetreatPublishToggle({ eventId, published }: { eventId: number; published: boolean }) {
-  const { busy, error, run } = useSave();
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   return (
     <div className="flex flex-wrap items-center gap-3">
       <Button
         type="button"
         variant={published ? "outline" : "default"}
         disabled={busy}
-        onClick={() => run(() => setRetreatPublishedAction(eventId, !published))}
+        onClick={async () => {
+          setBusy(true);
+          setError(null);
+          const result = await setRetreatPublishedAction(eventId, !published);
+          setBusy(false);
+          if (!result.ok) setError(result.error);
+          else router.refresh();
+        }}
       >
         {busy ? "Saving..." : published ? "Unpublish" : "Publish"}
       </Button>
       {error && <span className="text-sm text-red-500">{error}</span>}
     </div>
-  );
-}
-
-// ---- Private details ------------------------------------------------------------------------
-
-export function RetreatDetailsForm({ eventId, initial }: { eventId: number; initial: RetreatDetails | null }) {
-  const [form, setForm] = useState<RetreatDetailsInput>({
-    lodgingName: initial?.lodging_name ?? "",
-    lodgingAddress: initial?.lodging_address ?? "",
-    fishingName: initial?.fishing_name ?? "",
-    fishingAddress: initial?.fishing_address ?? "",
-    fishingLatitude: initial?.fishing_latitude?.toString() ?? "",
-    fishingLongitude: initial?.fishing_longitude?.toString() ?? "",
-    photosUrl: initial?.photos_url ?? "",
-  });
-  const [placeBy, setPlaceBy] = useState<"address" | "coordinates">(
-    initial?.fishing_latitude != null ? "coordinates" : "address",
-  );
-  const { busy, saved, error, run, touch } = useSave();
-  const set = (key: keyof RetreatDetailsInput, value: string) => {
-    setForm((f) => ({ ...f, [key]: value }));
-    touch();
-  };
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await run(() =>
-      saveRetreatDetailsAction(eventId, {
-        ...form,
-        fishingAddress: placeBy === "address" ? form.fishingAddress : "",
-        fishingLatitude: placeBy === "coordinates" ? form.fishingLatitude : "",
-        fishingLongitude: placeBy === "coordinates" ? form.fishingLongitude : "",
-      }),
-    );
-  };
-
-  return (
-    <form onSubmit={submit} className="flex flex-col gap-4">
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div className="grid gap-1.5">
-          <Label htmlFor="lodging_name">Lodging name</Label>
-          <Input id="lodging_name" value={form.lodgingName} onChange={(e) => set("lodgingName", e.target.value)} />
-        </div>
-        <div className="grid gap-1.5">
-          <Label htmlFor="lodging_address">Lodging address</Label>
-          <Input id="lodging_address" value={form.lodgingAddress} onChange={(e) => set("lodgingAddress", e.target.value)} />
-        </div>
-      </div>
-      <div className="grid gap-1.5">
-        <Label htmlFor="fishing_name">Fishing location</Label>
-        <Input id="fishing_name" value={form.fishingName} onChange={(e) => set("fishingName", e.target.value)} />
-      </div>
-      <div role="radiogroup" aria-label="Fishing location by" className="flex flex-wrap gap-4 text-sm">
-        {(["address", "coordinates"] as const).map((by) => (
-          <label key={by} className="flex items-center gap-2">
-            <input
-              type="radio"
-              name="fishing_place_by"
-              checked={placeBy === by}
-              onChange={() => {
-                setPlaceBy(by);
-                touch();
-              }}
-            />
-            {by === "address" ? "Address" : "Coordinates (opens a map pin)"}
-          </label>
-        ))}
-      </div>
-      {placeBy === "address" ? (
-        <div className="grid gap-1.5">
-          <Label htmlFor="fishing_address">Fishing location address</Label>
-          <Input id="fishing_address" value={form.fishingAddress} onChange={(e) => set("fishingAddress", e.target.value)} />
-        </div>
-      ) : (
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="grid gap-1.5">
-            <Label htmlFor="fishing_lat">Latitude</Label>
-            <Input
-              id="fishing_lat"
-              inputMode="decimal"
-              placeholder="e.g. 39.6403"
-              value={form.fishingLatitude}
-              onChange={(e) => set("fishingLatitude", e.target.value)}
-            />
-          </div>
-          <div className="grid gap-1.5">
-            <Label htmlFor="fishing_lng">Longitude</Label>
-            <Input
-              id="fishing_lng"
-              inputMode="decimal"
-              placeholder="e.g. -106.3742"
-              value={form.fishingLongitude}
-              onChange={(e) => set("fishingLongitude", e.target.value)}
-            />
-          </div>
-          <p className="text-xs text-muted-foreground sm:col-span-2">
-            In Google Maps, right-click the spot and click the numbers at the top to copy them.
-          </p>
-        </div>
-      )}
-      <div className="grid gap-1.5">
-        <Label htmlFor="photos_url">Shared photos link (Google Photos)</Label>
-        <Input
-          id="photos_url"
-          type="url"
-          placeholder="https://photos.app.goo.gl/…"
-          value={form.photosUrl}
-          onChange={(e) => set("photosUrl", e.target.value)}
-        />
-      </div>
-      <div className="flex flex-wrap items-center gap-3">
-        <Button type="submit" disabled={busy}>
-          {busy ? "Saving..." : "Save details"}
-        </Button>
-        <Status saved={saved} error={error} />
-      </div>
-    </form>
-  );
-}
-
-// ---- Virtual sessions -----------------------------------------------------------------------
-
-export type SessionFormRow = RetreatSessionInput & { id: number };
-
-const EMPTY_SESSION: RetreatSessionInput = {
-  id: null,
-  title: "",
-  date: "",
-  startTime: "",
-  endTime: "",
-  meetingUrl: "",
-  audience: "",
-};
-
-/** Suggested sessions, one click each to start a new one from. */
-const SESSION_SUGGESTIONS: { title: string; audience: RetreatAudience }[] = [
-  { title: "Volunteer briefing", audience: "volunteers" },
-  { title: "Leadership briefing", audience: "leadership" },
-  { title: "Post-retreat group with the therapist", audience: "participants" },
-];
-
-function SessionEditor({
-  eventId,
-  initial,
-  onDone,
-}: {
-  eventId: number;
-  initial: RetreatSessionInput;
-  onDone: () => void;
-}) {
-  const [form, setForm] = useState(initial);
-  const { busy, error, run } = useSave();
-  const set = <K extends keyof RetreatSessionInput>(key: K, value: RetreatSessionInput[K]) =>
-    setForm((f) => ({ ...f, [key]: value }));
-  const prefix = `session_${initial.id ?? "new"}`;
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const ok = await run(() => saveRetreatSessionAction(eventId, form));
-    if (ok !== null) onDone();
-  };
-
-  return (
-    <form onSubmit={submit} className="flex flex-col gap-3 rounded-md border p-3">
-      {initial.id == null && (
-        <div className="flex flex-wrap gap-2">
-          {SESSION_SUGGESTIONS.map((s) => (
-            <Button
-              key={s.title}
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => setForm((f) => ({ ...f, title: s.title, audience: s.audience }))}
-            >
-              {s.title}
-            </Button>
-          ))}
-        </div>
-      )}
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div className="grid gap-1.5">
-          <Label htmlFor={`${prefix}_title`}>Title</Label>
-          <Input id={`${prefix}_title`} value={form.title} onChange={(e) => set("title", e.target.value)} required />
-        </div>
-        <div className="grid gap-1.5">
-          <Label htmlFor={`${prefix}_audience`}>For</Label>
-          <Select
-            id={`${prefix}_audience`}
-            value={form.audience}
-            onChange={(e) => set("audience", e.target.value as RetreatAudience | "")}
-            required
-          >
-            <option value="">Choose…</option>
-            {RETREAT_AUDIENCES.map((a) => (
-              <option key={a} value={a}>
-                {AUDIENCE_LABELS[a]}
-              </option>
-            ))}
-          </Select>
-        </div>
-      </div>
-      <div className="grid gap-3 sm:grid-cols-3">
-        <div className="grid gap-1.5">
-          <Label htmlFor={`${prefix}_date`}>Date</Label>
-          <Input id={`${prefix}_date`} type="date" value={form.date} onChange={(e) => set("date", e.target.value)} required />
-        </div>
-        <div className="grid gap-1.5">
-          <Label htmlFor={`${prefix}_start`}>Starts</Label>
-          <Input id={`${prefix}_start`} type="time" value={form.startTime} onChange={(e) => set("startTime", e.target.value)} required />
-        </div>
-        <div className="grid gap-1.5">
-          <Label htmlFor={`${prefix}_end`}>Ends (optional)</Label>
-          <Input id={`${prefix}_end`} type="time" value={form.endTime} onChange={(e) => set("endTime", e.target.value)} />
-        </div>
-      </div>
-      <div className="grid gap-1.5">
-        <Label htmlFor={`${prefix}_url`}>Meeting link</Label>
-        <Input
-          id={`${prefix}_url`}
-          type="url"
-          placeholder="https://zoom.us/j/…"
-          value={form.meetingUrl}
-          onChange={(e) => set("meetingUrl", e.target.value)}
-        />
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button type="submit" size="sm" disabled={busy}>
-          {busy ? "Saving..." : "Save session"}
-        </Button>
-        <Button type="button" size="sm" variant="ghost" onClick={onDone}>
-          Cancel
-        </Button>
-        {error && <span className="text-sm text-red-500">{error}</span>}
-      </div>
-    </form>
-  );
-}
-
-export function RetreatSessionsPanel({
-  eventId,
-  sessions,
-}: {
-  eventId: number;
-  /** Pre-formatted for display alongside the editable values. */
-  sessions: (SessionFormRow & { when: string })[];
-}) {
-  const [editing, setEditing] = useState<number | "new" | null>(null);
-  const { busy, error, run } = useSave();
-
-  return (
-    <div className="flex flex-col gap-3">
-      {sessions.length === 0 && editing !== "new" && (
-        <p className="text-sm text-muted-foreground">No virtual sessions yet.</p>
-      )}
-      <ul className="flex flex-col gap-2">
-        {sessions.map((s) =>
-          editing === s.id ? (
-            <li key={s.id}>
-              <SessionEditor eventId={eventId} initial={s} onDone={() => setEditing(null)} />
-            </li>
-          ) : (
-            <li key={s.id} className="flex flex-col gap-2 rounded-md border p-3 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex min-w-0 flex-col gap-0.5 text-sm">
-                <span className="font-medium">{s.title}</span>
-                <span className="text-muted-foreground">
-                  {s.when} · for {AUDIENCE_LABELS[s.audience as RetreatAudience]}
-                </span>
-                {s.meetingUrl ? (
-                  <span className="truncate text-muted-foreground">{s.meetingUrl}</span>
-                ) : (
-                  <span className="text-amber-700 dark:text-amber-400">No meeting link yet</span>
-                )}
-              </div>
-              <div className="flex shrink-0 gap-2">
-                <Button size="sm" variant="outline" onClick={() => setEditing(s.id)}>
-                  Edit
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => {
-                    if (confirm(`Remove "${s.title}"?`)) run(() => deleteRetreatSessionAction(eventId, s.id));
-                  }}
-                >
-                  Remove
-                </Button>
-              </div>
-            </li>
-          ),
-        )}
-      </ul>
-      {editing === "new" ? (
-        <SessionEditor eventId={eventId} initial={EMPTY_SESSION} onDone={() => setEditing(null)} />
-      ) : (
-        <Button type="button" variant="outline" className="w-fit" onClick={() => setEditing("new")}>
-          Add a session
-        </Button>
-      )}
-      {error && <p className="text-sm text-red-500">{error}</p>}
-    </div>
-  );
-}
-
-// ---- Price options --------------------------------------------------------------------------
-
-type PriceRow = PriceOptionInput & { key: string };
-
-let rowKey = 0;
-const nextKey = () => `row${++rowKey}`;
-
-const toRows = (options: PriceOption[], keepIds: boolean): PriceRow[] =>
-  options.map((o) => ({
-    key: nextKey(),
-    id: keepIds ? o.id : null,
-    label: o.label,
-    amount: centsToInput(o.amount_cents),
-    description: o.description ?? "",
-    isTrueCost: o.is_true_cost,
-  }));
-
-export function PriceOptionsEditor({
-  eventId,
-  options,
-  otherRetreats,
-}: {
-  eventId: number;
-  options: PriceOption[];
-  /** Retreats to copy a list from: value = event id. */
-  otherRetreats: Option[];
-}) {
-  const [rows, setRows] = useState<PriceRow[]>(() => toRows(options, true));
-  const [copyFrom, setCopyFrom] = useState("");
-  const { busy, saved, error, run, touch } = useSave();
-  const [copyError, setCopyError] = useState<string | null>(null);
-
-  const update = (key: string, patch: Partial<PriceRow>) => {
-    setRows((rs) =>
-      rs.map((r) =>
-        r.key === key ? { ...r, ...patch } : patch.isTrueCost ? { ...r, isTrueCost: false } : r,
-      ),
-    );
-    touch();
-  };
-  const move = (index: number, by: number) => {
-    setRows((rs) => {
-      const next = [...rs];
-      const [row] = next.splice(index, 1);
-      next.splice(index + by, 0, row);
-      return next;
-    });
-    touch();
-  };
-
-  const copy = async () => {
-    setCopyError(null);
-    const result = await priceOptionsFromRetreatAction(eventId, Number(copyFrom));
-    if (!result.ok) {
-      setCopyError(result.error);
-      return;
-    }
-    if (result.data.length === 0) {
-      setCopyError("That retreat has no price options.");
-      return;
-    }
-    if (rows.length > 0 && !confirm("Replace the options below with that retreat's? Nothing is saved until you click Save.")) {
-      return;
-    }
-    setRows(toRows(result.data, false));
-    touch();
-  };
-
-  const save = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await run(() => savePriceOptionsAction(eventId, rows.map((r) => ({ id: r.id, label: r.label, amount: r.amount, description: r.description, isTrueCost: r.isTrueCost }))));
-  };
-
-  return (
-    <form onSubmit={save} className="flex flex-col gap-4">
-      {otherRetreats.length > 0 && (
-        <div className="flex flex-wrap items-end gap-2">
-          <div className="grid gap-1.5">
-            <Label htmlFor="copy_prices_from">Start from another retreat&apos;s list</Label>
-            <Select id="copy_prices_from" value={copyFrom} onChange={(e) => setCopyFrom(e.target.value)} className="w-72">
-              <option value="">Choose…</option>
-              {otherRetreats.map((r) => (
-                <option key={r.value} value={r.value}>
-                  {r.label}
-                </option>
-              ))}
-            </Select>
-          </div>
-          <Button type="button" variant="outline" disabled={!copyFrom} onClick={copy}>
-            Copy
-          </Button>
-          {copyError && <span className="text-sm text-red-500">{copyError}</span>}
-        </div>
-      )}
-
-      {rows.length === 0 && <p className="text-sm text-muted-foreground">No price options yet.</p>}
-      <ol className="flex flex-col gap-3">
-        {rows.map((row, index) => (
-          <li key={row.key} className="flex flex-col gap-3 rounded-md border p-3">
-            <div className="grid gap-3 sm:grid-cols-[1fr_9rem]">
-              <div className="grid gap-1.5">
-                <Label htmlFor={`${row.key}_label`}>Label</Label>
-                <Input id={`${row.key}_label`} value={row.label} onChange={(e) => update(row.key, { label: e.target.value })} />
-              </div>
-              <div className="grid gap-1.5">
-                <Label htmlFor={`${row.key}_amount`}>Amount ($)</Label>
-                <Input
-                  id={`${row.key}_amount`}
-                  inputMode="decimal"
-                  value={row.amount}
-                  onChange={(e) => update(row.key, { amount: e.target.value })}
-                />
-              </div>
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor={`${row.key}_description`}>Description (optional)</Label>
-              <Input
-                id={`${row.key}_description`}
-                value={row.description}
-                onChange={(e) => update(row.key, { description: e.target.value })}
-              />
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="flex items-center gap-2 text-sm">
-                <Checkbox
-                  checked={row.isTrueCost}
-                  onCheckedChange={(checked) => update(row.key, { isTrueCost: checked === true })}
-                />
-                True cost
-              </label>
-              <div className="flex gap-1">
-                <Button type="button" size="sm" variant="ghost" disabled={index === 0} onClick={() => move(index, -1)}>
-                  Up
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  disabled={index === rows.length - 1}
-                  onClick={() => move(index, 1)}
-                >
-                  Down
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setRows((rs) => rs.filter((r) => r.key !== row.key));
-                    touch();
-                  }}
-                >
-                  Remove
-                </Button>
-              </div>
-            </div>
-          </li>
-        ))}
-      </ol>
-      <div className="flex flex-wrap items-center gap-3">
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => {
-            setRows((rs) => [...rs, { key: nextKey(), id: null, label: "", amount: "", description: "", isTrueCost: false }]);
-            touch();
-          }}
-        >
-          Add an option
-        </Button>
-        <Button type="submit" disabled={busy}>
-          {busy ? "Saving..." : "Save price options"}
-        </Button>
-        <Status saved={saved} error={error} />
-      </div>
-      <p className="text-xs text-muted-foreground">
-        Shown publicly in this order. Mark the option that covers what the retreat actually costs per person as the
-        true cost: anything paid above it is a donation (used for receipts once payments are on).
-      </p>
-    </form>
-  );
-}
-
-// ---- Deposit, balance due, refund policy ------------------------------------------------------
-
-export function RetreatPaymentSettingsForm({
-  eventId,
-  depositCents,
-  balanceDueDate,
-  defaultBalanceDueDate,
-  refundPolicy,
-}: {
-  eventId: number;
-  depositCents: number | null;
-  /** The retreat's own date, or null for the default. */
-  balanceDueDate: string | null;
-  /** 60 days before the start, "YYYY-MM-DD". */
-  defaultBalanceDueDate: string;
-  refundPolicy: string | null;
-}) {
-  const [deposit, setDeposit] = useState(centsToInput(depositCents));
-  const [due, setDue] = useState(balanceDueDate ?? "");
-  const [policy, setPolicy] = useState(refundPolicy ?? "");
-  const { busy, saved, error, run, touch } = useSave();
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await run(() => saveRetreatPaymentSettingsAction(eventId, { deposit, balanceDueDate: due, refundPolicy: policy }));
-  };
-
-  return (
-    <form onSubmit={submit} className="flex flex-col gap-4">
-      <div className="grid gap-4 sm:grid-cols-2">
-        <div className="grid gap-1.5">
-          <Label htmlFor="retreat_deposit">Deposit ($)</Label>
-          <Input
-            id="retreat_deposit"
-            inputMode="decimal"
-            placeholder="No deposit option"
-            value={deposit}
-            onChange={(e) => {
-              setDeposit(e.target.value);
-              touch();
-            }}
-          />
-        </div>
-        <div className="grid gap-1.5">
-          <Label htmlFor="retreat_balance_due">Balance due</Label>
-          <Input
-            id="retreat_balance_due"
-            type="date"
-            value={due}
-            onChange={(e) => {
-              setDue(e.target.value);
-              touch();
-            }}
-          />
-          <p className="text-xs text-muted-foreground">
-            Blank = 60 days before the start ({defaultBalanceDueDate}).
-          </p>
-        </div>
-      </div>
-      <div className="grid gap-1.5">
-        <Label htmlFor="retreat_refund_policy">Refund policy</Label>
-        <Textarea
-          id="retreat_refund_policy"
-          rows={5}
-          value={policy}
-          onChange={(e) => {
-            setPolicy(e.target.value);
-            touch();
-          }}
-        />
-      </div>
-      <div className="flex flex-wrap items-center gap-3">
-        <Button type="submit" disabled={busy}>
-          {busy ? "Saving..." : "Save"}
-        </Button>
-        <Status saved={saved} error={error} />
-      </div>
-    </form>
   );
 }

@@ -30,10 +30,10 @@ async function PayLoader({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ charge?: string; cancelled?: string; registered?: string }>;
+  searchParams: Promise<{ charge?: string; cancelled?: string }>;
 }) {
   const { id } = await params;
-  const { charge: chargeParam, cancelled, registered } = await searchParams;
+  const { charge: chargeParam, cancelled } = await searchParams;
   const eventId = Number(id);
   if (!Number.isInteger(eventId)) notFound();
   const here = `/protected/retreats/${eventId}`;
@@ -64,15 +64,11 @@ async function PayLoader({
       <p className="text-sm text-muted-foreground">
         {formatEventDateRange(retreat.starts_at as string, retreat.ends_at as string | null, timezone)}
       </p>
-      {registered && !cancelled && (
-        <p role="status" className="mt-2 rounded-md bg-accent p-3 text-sm">
-          Your registration is in, and we&apos;ve emailed you a copy. Your spot is confirmed once your first payment
-          goes through.
-        </p>
-      )}
       {cancelled && (
         <p role="status" className="mt-2 rounded-md bg-accent p-3 text-sm">
-          You left the checkout without paying. Nothing was charged.
+          {chargeParam
+            ? "You left the checkout without paying. Nothing was charged."
+            : "You left the checkout without paying, so nothing was charged and you're not registered yet. Choose how to pay below to finish registering."}
         </p>
       )}
     </div>
@@ -228,7 +224,7 @@ export default function RetreatPayPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ charge?: string; cancelled?: string; registered?: string }>;
+  searchParams: Promise<{ charge?: string; cancelled?: string }>;
 }) {
   return (
     <div className="flex w-full max-w-2xl flex-col gap-6">

@@ -7,7 +7,8 @@ import { eventPhotoUrl } from "@/lib/event-photos";
 import { publicEventPath } from "@/lib/event-slug";
 import { formatEventDateRange } from "@/lib/format-date";
 import { publicLocationSummary, type PublicEvent } from "@/lib/public-events";
-import { regionName } from "@/lib/retreats";
+import { loadRetreatPublicInfo, publicPlaceLine, regionName } from "@/lib/retreats";
+import { createAnonClient } from "@/lib/supabase/anon";
 import type { Region } from "@/lib/chapters";
 
 /** "NOV" / "30" in the event's own time zone, for a tile with no photo. */
@@ -26,7 +27,7 @@ function dateBadge(event: PublicEvent): { month: string; day: string } {
  * where `siteUrl` makes the links absolute and opens them in a new tab, out
  * of the host page.
  */
-export function PublicEventTiles({
+export async function PublicEventTiles({
   events,
   regions,
   siteUrl,
@@ -36,12 +37,24 @@ export function PublicEventTiles({
   /** Set for the embed: absolute links that open in a new tab. */
   siteUrl?: string;
 }) {
+  // A retreat's place: its lodging, by name and town (as its public page shows).
+  const anon = createAnonClient();
+  const retreatPlaces = new Map(
+    await Promise.all(
+      events
+        .filter((e) => e.kind === "retreat")
+        .map(async (e) => {
+          const info = await loadRetreatPublicInfo(anon, e.id);
+          return [e.id, info ? publicPlaceLine(info.lodging_name, info.lodging_city, info.lodging_state) : null] as const;
+        }),
+    ),
+  );
   return (
     <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
       {events.map((event) => {
         const photo = eventPhotoUrl(event.photo_path);
         const badge = dateBadge(event);
-        const where = event.kind === "retreat" ? null : publicLocationSummary(event);
+        const where = event.kind === "retreat" ? (retreatPlaces.get(event.id) ?? null) : publicLocationSummary(event);
         const href = `${siteUrl ?? ""}${publicEventPath(event.slug)}`;
         return (
           <li key={event.id} className="flex">

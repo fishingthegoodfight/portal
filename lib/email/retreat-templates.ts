@@ -52,7 +52,8 @@ function render(
   return { subject, html, text };
 }
 
-export type RegistrationEmailStatus = "pending_payment" | "waitlisted" | "confirmed";
+/** No email for an unpaid registration: it isn't one until it's paid. */
+export type RegistrationEmailStatus = "waitlisted" | "confirmed";
 
 export function retreatRegistrationEmail(
   info: RetreatEmailInfo,
@@ -71,22 +72,12 @@ export function retreatRegistrationEmail(
       { label: "See your retreat page", url: info.retreatUrl },
     );
   }
-  if (status === "waitlisted") {
-    return render(
-      info,
-      `You're on the waitlist: ${info.retreatName}`,
-      [{ text: `${info.retreatName} is full right now, so you're on the waitlist. You haven't been charged anything.`, strong: true },
-        { text: "If a spot opens up, we'll email you an offer with a deadline to take it." }, ...room],
-      { label: "See your registration", url: info.retreatUrl },
-    );
-  }
   return render(
     info,
-    `Registration received: ${info.retreatName}`,
-    [{ text: `We've got your registration for ${info.retreatName}.`, strong: true },
-      { text: "Your spot is confirmed once your first payment goes through. Spots go to whoever pays first, so don't wait too long." },
-      ...room],
-    { label: "See your registration", url: info.retreatUrl },
+    `You're on the waitlist: ${info.retreatName}`,
+    [{ text: `${info.retreatName} is full right now, so you're on the waitlist. You haven't been charged anything.`, strong: true },
+      { text: "If a spot opens up, we'll email you an offer with a deadline to take it." }, ...room],
+    { label: "See your place on the waitlist", url: info.retreatUrl },
   );
 }
 
@@ -122,7 +113,7 @@ export function retreatAdminOfferExpiredEmail(params: {
     [{ text: `${params.personName}'s offer for ${params.retreatName} expired without being taken. The spot is free again.` },
       { text: "Nothing moves on by itself: offer it to the next person on the waitlist when you're ready." }],
     { label: "Open registrations", url: params.registrationsUrl },
-    "Sent to admins and the retreat lead.",
+    "Sent to admins.",
   );
 }
 
@@ -224,7 +215,7 @@ export function retreatBankPaymentFailedEmail(info: RetreatEmailInfo, payUrl: st
   );
 }
 
-/** To the admins and the retreat lead: a participant asked to cancel. */
+/** To the admins: a participant asked to cancel. */
 export function retreatAdminCancelRequestEmail(params: {
   personName: string;
   retreatName: string;
@@ -240,6 +231,6 @@ export function retreatAdminCancelRequestEmail(params: {
       ...(params.note ? [{ text: `What they said: "${params.note}"` }] : []),
       { text: `They've paid ${params.paidLabel}. Nothing has been cancelled or refunded: decide what to do (cancel, refund in full or in part, or neither) from their registration.` }],
     { label: "Open their registration", url: params.registrationUrl },
-    "Sent to admins and the retreat lead.",
+    "Sent to admins.",
   );
 }

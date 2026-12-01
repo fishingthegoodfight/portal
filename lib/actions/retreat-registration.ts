@@ -4,6 +4,8 @@ import { createClient } from "@/lib/supabase/server";
 import { parseDollars } from "@/lib/retreats";
 import { emailRegistration } from "@/lib/retreat-emails";
 import type { RegistrationStatus } from "@/lib/retreat-registration";
+import type { PlanKey } from "@/lib/retreat-payments";
+import { startRetreatCheckoutAction } from "@/lib/actions/retreat-payments";
 
 /**
  * The participant's side of retreat registration. Every rule (waiver,
@@ -11,9 +13,18 @@ import type { RegistrationStatus } from "@/lib/retreat-registration";
  * functions these call; the form's own checks are only for saying so sooner.
  * Profile answers and the waiver signature are saved by the form first,
  * exactly as on the RSVP form.
+ *
+ * Nothing counts as a registration until it's paid: registering something
+ * with a price goes straight on to Stripe's checkout (checkoutUrl), and no
+ * email is sent until the payment goes through (the confirmation then comes
+ * from recording the payment). A registration left unpaid is simply
+ * unfinished; registering again starts it over.
  */
 
 export type RegistrationResult = { ok: true; status: RegistrationStatus } | { ok: false; error: string };
+export type RegisterResult =
+  | { ok: true; status: RegistrationStatus; checkoutUrl: string | null }
+  | { ok: false; error: string };
 
 export type RegistrationAnswers = {
   /** retreat_price_options.id; ignored with a custom price link. */
@@ -33,7 +44,11 @@ function donationCents(value: string): number | { error: string } {
   return cents;
 }
 
-export async function registerForRetreatAction(eventId: number, answers: RegistrationAnswers): Promise<RegistrationResult> {
+export async function registerForRetreatAction(
+  eventId: number,
+  answers: RegistrationAnswers,
+  plan: PlanKey,
+): Promise<RegisterResult> {
   const supabase = await createClient();
   const { data: auth } = await supabase.auth.getClaims();
   if (!auth?.claims) return { ok: false, error: "Please sign in again" };
@@ -50,13 +65,20 @@ export async function registerForRetreatAction(eventId: number, answers: Registr
   });
   if (error) return { ok: false, error: error.message };
   const status = (data as { status: RegistrationStatus }).status;
-  await emailRegistration(
-    eventId,
-    auth.claims.sub as string,
-    status === "confirmed" ? "confirmed" : status === "waitlisted" ? "waitlisted" : "pending_payment",
-    answers.roomRequest,
-  );
-  return { ok: true, status };
+  if (status === "confirmed" || status === "waitlisted") {
+    // Nothing to pay (confirmed now), or the waitlist (nothing to pay yet).
+    await emailRegistration(eventId, auth.claims.sub as string, status, answers.roomRequest);
+    return { ok: true, status, checkoutUrl: null };
+  }
+  // Something to pay: on to checkout, which holds the spot meanwhile.
+  const checkout = await startRetreatCheckoutAction(eventId, plan);
+  if (!checkout.ok) return { ok: false, error: checkout.error };
+  if ("waitlisted" in checkout.data) {
+    // Filled up in the meantime.
+    await emailRegistration(eventId, auth.claims.sub as string, "waitlisted", answers.roomRequest);
+    return { ok: true, status: "waitlisted", checkoutUrl: null };
+  }
+  return { ok: true, status, checkoutUrl: checkout.data.url };
 }
 
 export async function updateRetreatRegistrationAction(
