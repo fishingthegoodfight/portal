@@ -85,7 +85,7 @@ async function RetreatCommEditorLoader({ params }: { params: Promise<{ id: strin
 
 export default function RetreatCommEditorPage({ params }: { params: Promise<{ id: string; key: string }> }) {
   return (
-    <div className="flex w-full max-w-6xl flex-col gap-6">
+    <div className="flex w-full max-w-3xl flex-col gap-6">
       <Suspense fallback={<p className="text-sm text-muted-foreground">Loading...</p>}>
         <RetreatCommEditorLoader params={params} />
       </Suspense>

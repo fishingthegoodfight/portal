@@ -37,7 +37,7 @@ const GROUP_LABELS: Record<RetreatAudience, string> = {
 const numberOrNull = (v: string): number | null => (v.trim() === "" ? null : Number(v));
 
 /** Writing one communication: who, when, from whom, and the message, with
- * the message filled in beside it as you type. */
+ * a Preview tab that shows it filled in. */
 export function CommEditor({
   target,
   initial,
@@ -69,6 +69,7 @@ export function CommEditor({
   const subjectRef = useRef<HTMLInputElement>(null);
   const lastFocus = useRef<"subject" | "body">("body");
   const [field, setField] = useState("");
+  const [tab, setTab] = useState<"write" | "preview">("write");
 
   const set = <K extends keyof CommContent>(key: K, value: CommContent[K]) => setC((prev) => ({ ...prev, [key]: value }));
   const content: CommContent = repeat ? c : { ...c, repeat_every_days: null, repeat_until_days: null };
@@ -119,8 +120,13 @@ export function CommEditor({
   const toggle = <T extends string>(list: T[], value: T, on: boolean): T[] =>
     on ? [...new Set([...list, value])] : list.filter((v) => v !== value);
 
+  const tabClass = (t: "write" | "preview") =>
+    `-mb-px border-b-2 px-3 py-1.5 text-sm font-medium ${
+      tab === t ? "border-foreground text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"
+    }`;
+
   return (
-    <div className="grid gap-6 lg:grid-cols-2">
+    <div className="flex flex-col gap-6">
       <form
         className="flex flex-col gap-5"
         onSubmit={(e) => {
@@ -290,59 +296,95 @@ export function CommEditor({
           </p>
         </div>
 
-        <div className="flex flex-col gap-1.5 rounded-md border p-3">
-          <Label htmlFor="comm_field">Insert a merge field</Label>
-          <div className="flex gap-2">
-            <Select id="comm_field" value={field} onChange={(e) => setField(e.target.value)}>
-              <option value="">Choose a field…</option>
-              {MERGE_GROUPS.map((g) => (
-                <optgroup key={g.label} label={g.label}>
-                  {g.fields.map((f) => (
-                    <option key={f.key} value={f.key}>
-                      {f.label}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </Select>
-            <Button type="button" variant="outline" disabled={!field} onClick={() => insertField(field)}>
-              Insert
-            </Button>
+        <div className="flex flex-col gap-3">
+          <div role="tablist" aria-label="Message" className="flex gap-1 border-b">
+            <button type="button" role="tab" aria-selected={tab === "write"} className={tabClass("write")} onClick={() => setTab("write")}>
+              Write
+            </button>
+            <button type="button" role="tab" aria-selected={tab === "preview"} className={tabClass("preview")} onClick={() => setTab("preview")}>
+              Preview
+            </button>
           </div>
-          <p className="text-xs text-muted-foreground">
-            Goes where the cursor was. Wrap a part in <code>{"{if lodging_address}"}</code> … <code>{"{/if}"}</code> to include it only when that field has a value (or <code>{"{if not …}"}</code> for when it doesn&apos;t). Write <code>[the photos](https://…)</code> for a link with your own words.
-          </p>
-        </div>
 
-        {c.channel === "email" && (
-          <div className="grid gap-1.5">
-            <Label htmlFor="comm_subject">Subject</Label>
-            <Input
-              id="comm_subject"
-              ref={subjectRef}
-              value={c.subject}
-              onFocus={() => (lastFocus.current = "subject")}
-              onChange={(e) => set("subject", e.target.value)}
-            />
-          </div>
-        )}
-        <div className="grid gap-1.5">
-          <Label htmlFor="comm_body">Message</Label>
-          <Textarea
-            id="comm_body"
-            ref={bodyRef}
-            rows={c.channel === "text" ? 6 : 16}
-            value={c.body}
-            onFocus={() => (lastFocus.current = "body")}
-            onChange={(e) => set("body", e.target.value)}
-            placeholder={c.channel === "email" ? "Hi {first_name},\n\n…\n\n{signature}" : "Hi {first_name}! …"}
-          />
-          {c.channel === "text" && (
-            <p className="text-xs text-muted-foreground">
-              {c.body.length} / {TEXT_MAX} characters as written (merge fields change the length).
-            </p>
+          {tab === "write" ? (
+            <>
+            <div className="flex flex-col gap-1.5 rounded-md border p-3">
+              <Label htmlFor="comm_field">Insert a merge field</Label>
+              <div className="flex gap-2">
+                <Select id="comm_field" value={field} onChange={(e) => setField(e.target.value)}>
+                  <option value="">Choose a field…</option>
+                  {MERGE_GROUPS.map((g) => (
+                    <optgroup key={g.label} label={g.label}>
+                      {g.fields.map((f) => (
+                        <option key={f.key} value={f.key}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </Select>
+                <Button type="button" variant="outline" disabled={!field} onClick={() => insertField(field)}>
+                  Insert
+                </Button>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Goes where the cursor was. Wrap a part in <code>{"{if lodging_address}"}</code> … <code>{"{/if}"}</code> to include it only when that field has a value (or <code>{"{if not …}"}</code> for when it doesn&apos;t). Write <code>[the photos](https://…)</code> for a link with your own words.
+              </p>
+            </div>
+
+            {c.channel === "email" && (
+              <div className="grid gap-1.5">
+                <Label htmlFor="comm_subject">Subject</Label>
+                <Input
+                  id="comm_subject"
+                  ref={subjectRef}
+                  value={c.subject}
+                  onFocus={() => (lastFocus.current = "subject")}
+                  onChange={(e) => set("subject", e.target.value)}
+                />
+              </div>
+            )}
+            <div className="grid gap-1.5">
+              <Label htmlFor="comm_body">Message</Label>
+              <Textarea
+                id="comm_body"
+                ref={bodyRef}
+                rows={c.channel === "text" ? 6 : 16}
+                value={c.body}
+                onFocus={() => (lastFocus.current = "body")}
+                onChange={(e) => set("body", e.target.value)}
+                placeholder={c.channel === "email" ? "Hi {first_name},\n\n…\n\n{signature}" : "Hi {first_name}! …"}
+              />
+              {c.channel === "text" && (
+                <p className="text-xs text-muted-foreground">
+                  {c.body.length} / {TEXT_MAX} characters as written (merge fields change the length).
+                </p>
+              )}
+            </div>
+            </>
+          ) : (
+            <div role="tabpanel" className="flex flex-col gap-2">
+              <p className="text-xs text-muted-foreground">{sampleLabel}</p>
+              <div className="rounded-md border bg-white p-4 text-black">
+                {c.channel === "email" ? (
+                  <>
+                    <p className="mb-3 border-b pb-2 text-sm font-semibold">{preview.subject || "(no subject)"}</p>
+                    {/* Built by personalEmailHtml: every value is escaped. */}
+                    <iframe title="Email preview" className="h-[32rem] w-full" sandbox="" srcDoc={preview.html ?? ""} />
+                  </>
+                ) : (
+                  <p className="max-w-xs whitespace-pre-wrap rounded-2xl bg-stone-200 px-3 py-2 text-sm">{preview.text}</p>
+                )}
+              </div>
+            </div>
           )}
         </div>
+
+        {preview.missing.length > 0 && (
+          <p className="rounded-md bg-amber-50 p-2 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+            ⚠ Empty here: {preview.missing.map(fieldLabel).join(", ")}. A message with an empty field is held, not sent.
+          </p>
+        )}
 
         <div className="flex flex-wrap items-center gap-3">
           <Button type="submit" disabled={busy || problem != null}>
@@ -356,26 +398,6 @@ export function CommEditor({
         </div>
       </form>
 
-      <div className="flex flex-col gap-2 lg:sticky lg:top-4 lg:self-start">
-        <p className="text-sm font-medium">Preview</p>
-        <p className="text-xs text-muted-foreground">{sampleLabel}</p>
-        {preview.missing.length > 0 && (
-          <p className="rounded-md bg-amber-50 p-2 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-300">
-            Empty here: {preview.missing.map(fieldLabel).join(", ")}. A message with an empty field is held, not sent.
-          </p>
-        )}
-        <div className="rounded-md border bg-white p-4 text-black">
-          {c.channel === "email" ? (
-            <>
-              <p className="mb-3 border-b pb-2 text-sm font-semibold">{preview.subject || "(no subject)"}</p>
-              {/* Built by personalEmailHtml: every value is escaped. */}
-              <iframe title="Email preview" className="h-[28rem] w-full" sandbox="" srcDoc={preview.html ?? ""} />
-            </>
-          ) : (
-            <p className="max-w-xs whitespace-pre-wrap rounded-2xl bg-stone-200 px-3 py-2 text-sm">{preview.text}</p>
-          )}
-        </div>
-      </div>
     </div>
   );
 }

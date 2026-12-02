@@ -79,7 +79,7 @@ function pick(values: Record<string, string>, prefix: string): MergeValues {
 
 export default function TemplateEditorPage({ params }: { params: Promise<{ templateId: string }> }) {
   return (
-    <div className="flex w-full max-w-6xl flex-col gap-6">
+    <div className="flex w-full max-w-3xl flex-col gap-6">
       <Suspense fallback={<p className="text-sm text-muted-foreground">Loading...</p>}>
         <TemplateEditorLoader params={params} />
       </Suspense>
