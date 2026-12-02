@@ -16,6 +16,8 @@ import { loadRetreatCommContext, renderComm, senderFor, valuesFor, type Rendered
 import { fieldLabel } from "@/lib/retreat-comm-merge";
 import { sendCommToPerson } from "@/lib/retreat-comm-scheduler";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { toE164 } from "@/lib/phone";
+import { sendSms } from "@/lib/twilio";
 
 /**
  * Writing and planning retreat communications. Admins only (RLS on both
@@ -264,6 +266,16 @@ export async function sendTestRetreatCommAction(eventId: number, key: string, us
   const content = loaded.comm.content;
   const out = renderComm(content, valuesFor(loaded.ctx, person, sender));
   const isText = content.channel === "text";
+  if (isText) {
+    // A real text to the admin's own phone, when they've agreed to texts.
+    const { data: me } = await g.supabase.from("profiles").select("phone, sms_consent").eq("id", g.userId).maybeSingle();
+    if (me?.sms_consent && toE164(me.phone as string | null)) {
+      const sms = await sendSms({ userId: g.userId, body: `[Test] ${out.text}`, senderId: g.userId });
+      if (!sms.ok) return fail(`Couldn't text you: ${sms.error}`);
+      const gaps = out.missing.length ? ` It has empty fields: ${out.missing.map(fieldLabel).join(", ")}.` : "";
+      return { ok: true, data: { notice: `Texted to your phone, filled in for ${person.firstName || "them"}.${gaps}` } };
+    }
+  }
   const subject = `[Test] ${isText ? `Text: ${content.name}` : out.subject}`;
   try {
     const { via } = await sendRetreatCommEmail({
@@ -309,7 +321,6 @@ export async function sendCommNowAction(eventId: number, key: string, userId: st
   if ("error" in g) return fail(g.error);
   const loaded = await loadForPreview(g.supabase, eventId, key);
   if (!loaded) return fail("That communication wasn't found");
-  if (loaded.comm.content.channel === "text") return fail("Texts can't be sent yet");
   const person = loaded.ctx.people.find((p) => p.userId === userId);
   if (!person) return fail("That person isn't at this retreat");
   const r = await sendCommToPerson(createAdminClient(), loaded.ctx, loaded.comm, person, new Date().toISOString(), "manual", null);

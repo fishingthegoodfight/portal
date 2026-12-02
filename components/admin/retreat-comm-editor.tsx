@@ -145,7 +145,7 @@ export function CommEditor({
           </div>
           {c.channel === "text" && (
             <p className="text-xs text-muted-foreground">
-              Texts go from the FTGF texting number and end with the sender&apos;s sign-off. Anyone who hasn&apos;t agreed to texts gets it by email instead.
+              Texts go from the FTGF texting number and end with the sender&apos;s sign-off. Anyone who hasn&apos;t agreed to texts gets it by email instead. Replies are passed on to the sender (by text if they&apos;ve agreed to texts, otherwise by email).
             </p>
           )}
         </fieldset>

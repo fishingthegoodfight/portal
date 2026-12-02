@@ -24,7 +24,9 @@ import {
   type CommSenderInfo,
   type RetreatCommContext,
 } from "@/lib/retreat-comm-data";
-import { fieldLabel } from "@/lib/retreat-comm-merge";
+import { fieldLabel, personalEmailHtml } from "@/lib/retreat-comm-merge";
+import { toE164 } from "@/lib/phone";
+import { sendSms } from "@/lib/twilio";
 
 /**
  * Sends retreat communications as they come due: every 5 minutes, from
@@ -43,7 +45,9 @@ import { fieldLabel } from "@/lib/retreat-comm-merge";
  * unique key stops a second copy). A problem (no sender, an empty field,
  * no email) holds that person's copy and emails the admins once.
  *
- * Texts aren't sent yet (part 3).
+ * A text communication goes by text to anyone who has agreed to texts,
+ * and by email to everyone else; a reply is forwarded to the sender
+ * (forwardRetreatTextReply).
  */
 
 const GRACE_MS = 48 * 3_600_000;
@@ -72,10 +76,18 @@ type HeldNotice = { retreat: string; eventId: number; comm: string; person: stri
 
 const fullName = (p: { firstName: string; lastName: string }) => `${p.firstName} ${p.lastName}`.trim() || "Someone";
 
+/** How a text communication reaches them: by text with consent and a US
+ * mobile number, else by email. An email communication is always email. */
+function deliveryFor(c: CommContent, person: CommPerson): "text" | "email" {
+  return c.channel === "text" && person.smsConsent && toE164(person.phone) ? "text" : "email";
+}
+
 /** Why this person's copy can't go, or null. */
 function holdReason(c: CommContent, sender: CommSenderInfo | null, person: CommPerson, missing: string[]): string | null {
   if (!sender) return c.sender === "default" ? "No default sender is set" : "Nobody has the sender's role at this retreat";
-  if (!person.email) return "They have no email address";
+  if (deliveryFor(c, person) === "email" && !person.email) {
+    return c.channel === "text" ? "They can't be texted (no consent or mobile number) and have no email address" : "They have no email address";
+  }
   if (missing.length) return `Empty: ${missing.map(fieldLabel).join(", ")}`;
   return null;
 }
@@ -97,6 +109,7 @@ export async function sendCommToPerson(
   const c = comm.content;
   const sender = senderFor(c, ctx);
   const out = renderComm(c, valuesFor(ctx, person, sender));
+  const via = deliveryFor(c, person);
   const base = {
     event_id: ctx.retreat.id,
     comm_key: comm.key,
@@ -105,7 +118,9 @@ export async function sendCommToPerson(
     occurrence_at: occurrenceAt,
     kind,
     user_id: person.userId,
-    to_address: person.email,
+    to_address: via === "text" ? person.phone : person.email,
+    via,
+    sender_user_id: sender?.userId ?? null,
     sender_name: sender?.name ?? null,
     subject: out.subject || null,
     body: out.text,
@@ -148,19 +163,36 @@ export async function sendCommToPerson(
     id = data.id as number;
   }
 
+  const from = sender as CommSenderInfo;
   try {
-    await sendRetreatCommEmail({
-      to: person.email as string,
-      senderName: (sender as CommSenderInfo).name || "Fishing the Good Fight",
-      senderEmail: (sender as CommSenderInfo).email,
-      subject: out.subject,
-      html: out.html as string,
-      text: out.text,
-    });
+    let twilioSid: string | null = null;
+    if (via === "text") {
+      const sms = await sendSms({ userId: person.userId, body: out.text, senderId: null });
+      if (!sms.ok) throw new Error(sms.error);
+      twilioSid = sms.sid;
+    } else {
+      // A text communication to someone who can't be texted: the same words by email.
+      const subject = c.channel === "text" ? `${ctx.retreat.name}: a note from ${from.firstName || from.name || "FTGF"}` : out.subject;
+      await sendRetreatCommEmail({
+        to: person.email as string,
+        senderName: from.name || "Fishing the Good Fight",
+        senderEmail: from.email,
+        subject,
+        html: out.html ?? personalEmailHtml(out.text),
+        text: out.text,
+      });
+    }
     const now = new Date().toISOString();
     await admin
       .from("retreat_comm_sends")
-      .update({ status: "sent", sent_at: now, updated_at: now, attempts: (existing?.attempts ?? 0) + 1 })
+      .update({
+        status: "sent",
+        sent_at: now,
+        updated_at: now,
+        attempts: (existing?.attempts ?? 0) + 1,
+        twilio_sid: twilioSid,
+        reason: c.channel === "text" && via === "email" ? "By email: they haven't agreed to texts" : null,
+      })
       .eq("id", id);
     return { result: "sent" };
   } catch (err) {
@@ -217,7 +249,7 @@ export async function runRetreatComms(
     ]);
     if (!ctx) continue;
     const comms = resolveRetreatComms((templates ?? []) as CommTemplateRow[], (rows ?? []) as RetreatCommRow[]).filter(
-      (c) => !c.disabled && c.content.channel === "email",
+      (c) => !c.disabled,
     );
     if (comms.length === 0) continue;
 

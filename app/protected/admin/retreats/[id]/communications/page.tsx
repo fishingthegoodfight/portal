@@ -199,7 +199,7 @@ async function RetreatCommsLoader({ params }: { params: Promise<{ id: string }> 
                             {x.kind !== "scheduled" && ` (${x.kind === "manual" ? "sent by hand" : "caught up"})`}
                           </span>
                           <span className="text-muted-foreground">{instantLabel(new Date(x.sent_at ?? x.updated_at), tz)}</span>
-                          {x.reason && x.status !== "sent" && <span className="text-muted-foreground">· {x.reason}</span>}
+                          {x.reason && <span className="text-muted-foreground">· {x.reason}</span>}
                         </li>
                       ))}
                     </ul>

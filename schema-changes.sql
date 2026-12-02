@@ -21109,3 +21109,29 @@ select cron.schedule(
 -- Check it (after the next 5-minute mark):
 --   select * from cron.job where jobname = 'retreat-comms-every-5-min';
 --   select status_code, content, created from net._http_response order by created desc limit 3;  -- expect 200
+
+-- =============================================================================
+-- 2026-12-02 — Retreat communications, part 3: texts
+-- =============================================================================
+-- Text communications now go out: by text to anyone who has agreed to texts
+-- and has a US mobile number, by email to everyone else. A reply to one of
+-- those texts is forwarded to whoever it was from (by text if they've agreed
+-- to texts, otherwise by email). The reply itself isn't stored.
+--
+-- retreat_comm_sends gains:
+--   sender_user_id: who it was from (where a reply is forwarded to);
+--   via: how it actually went, 'text' or 'email' (a text communication to
+--        someone without texting consent goes by email);
+--   twilio_sid: the text's Twilio message id.
+-- No new tables, so no new grants: admins still only read, the service role
+-- writes.
+
+alter table public.retreat_comm_sends
+  add column if not exists sender_user_id uuid references public.profiles(id) on delete set null,
+  add column if not exists via text check (via in ('text', 'email')),
+  add column if not exists twilio_sid text;
+
+-- Finding the latest text sent to someone, when they reply.
+create index if not exists retreat_comm_sends_text_replies_idx
+  on public.retreat_comm_sends (user_id, sent_at desc)
+  where via = 'text' and status = 'sent';

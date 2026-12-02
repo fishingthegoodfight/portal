@@ -96,7 +96,9 @@ async function LibraryLoader() {
         </CardHeader>
         <CardContent className="flex flex-col gap-2">
           <CommSendingSwitch on={Boolean(sendingFrom)} />
-          <p className="text-xs text-muted-foreground">Texts aren&apos;t sent yet: they come in the next part.</p>
+          <p className="text-xs text-muted-foreground">
+            Texts go to people who&apos;ve agreed to texts; everyone else gets the same words by email. A reply to a text is passed on to whoever it was from.
+          </p>
         </CardContent>
       </Card>
 
