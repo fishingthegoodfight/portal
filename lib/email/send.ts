@@ -1195,3 +1195,68 @@ export function adminNotificationRecipients(): string[] {
     .map((address) => address.trim())
     .filter(Boolean);
 }
+
+// ---- Retreat communications: sent through the Workspace Gmail account ----------------------
+// RETREAT_SMTP_USER (the Gmail account, e.g. the default sender's own
+// address) and RETREAT_SMTP_PASS (an app password for it) turn this on;
+// RETREAT_ALIAS_EMAIL is the shared address (retreats@…) that messages
+// from anyone else go out from, set up under "Send mail as" on that
+// account. Only retreat communications use it: every other email keeps
+// going through EMAIL_PROVIDER.
+
+let retreatTransport: ReturnType<typeof nodemailer.createTransport> | null = null;
+
+function retreatGmail(): { transport: ReturnType<typeof nodemailer.createTransport>; user: string; alias: string } | null {
+  const user = process.env.RETREAT_SMTP_USER?.trim();
+  const pass = process.env.RETREAT_SMTP_PASS;
+  if (!user || !pass) return null;
+  if (!retreatTransport) {
+    retreatTransport = nodemailer.createTransport({
+      host: process.env.RETREAT_SMTP_HOST?.trim() || "smtp.gmail.com",
+      port: 465,
+      secure: true,
+      auth: { user, pass },
+      pool: true,
+      maxConnections: 1,
+    });
+  }
+  return { transport: retreatTransport, user, alias: process.env.RETREAT_ALIAS_EMAIL?.trim() || user };
+}
+
+/** Is the Gmail connection for retreat communications set up? */
+export function retreatGmailConfigured(): boolean {
+  return Boolean(process.env.RETREAT_SMTP_USER?.trim() && process.env.RETREAT_SMTP_PASS);
+}
+
+/**
+ * One retreat communication to one person. From the sender by name: their
+ * own address when they're the Gmail account itself, else the shared alias
+ * with replies going to them. Until Gmail is set up it goes the ordinary
+ * way (EMAIL_PROVIDER), replies still to the sender. Throws on failure.
+ */
+export async function sendRetreatCommEmail(email: {
+  to: string;
+  senderName: string;
+  senderEmail: string | null;
+  subject: string;
+  html: string;
+  text: string;
+}): Promise<{ via: "gmail" | "app" }> {
+  const gmail = retreatGmail();
+  const replyTo = email.senderEmail ?? undefined;
+  if (!gmail) {
+    await deliverEmail({ to: email.to, subject: email.subject, html: email.html, text: email.text, replyTo });
+    return { via: "app" };
+  }
+  const own = email.senderEmail?.toLowerCase() === gmail.user.toLowerCase();
+  const name = email.senderName.replace(/["\\\r\n]/g, "").trim();
+  await gmail.transport.sendMail({
+    from: { name, address: own ? gmail.user : gmail.alias },
+    to: email.to,
+    replyTo: own ? undefined : replyTo,
+    subject: email.subject,
+    html: email.html,
+    text: email.text,
+  });
+  return { via: "gmail" };
+}

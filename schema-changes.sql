@@ -20735,3 +20735,210 @@ $function$;
 
 revoke all on function public.event_has_registrations(bigint) from public, anon, authenticated;
 grant execute on function public.event_has_registrations(bigint) to service_role;
+
+-- =============================================================================
+-- 2026-12-02 — Retreat communications, part 1: roles, templates, per-retreat copies
+-- =============================================================================
+-- The emails and texts that go out before and after a retreat, on a schedule.
+-- Part 1 is where they're written and planned; nothing is sent automatically
+-- yet (part 2 adds the scheduler).
+--
+-- 1. Roles. Volunteer Coach is added as a retreat leadership role, and
+--    "Lead Fly Fishing Instructor" becomes "Lead Fishing Instructor" (the key,
+--    lead_fly_fishing_instructor, stays: code and other functions use it).
+--
+-- 2. retreat_comm_templates: the library. One row per communication that
+--    every retreat gets: who it's to (audiences and/or individual roles, in
+--    any combination), an optional condition (only people whose pre-check
+--    isn't done, or who still owe money), when (N days before/after the
+--    start, end, balance due date or each person's registration, at a local
+--    clock time), an optional repeat, whether people who join late are
+--    caught up, who it's from (the default sender or a leadership role),
+--    and the subject and body with {merge_fields}.
+--
+-- 3. retreat_comms: one retreat's own version of a template, or a one-off.
+--    A row with a template_id and customized = false only switches that
+--    template off (disabled) for this retreat; with customized = true its own
+--    columns replace the template's. A row with no template_id is a one-off
+--    (always customized). No row at all: the retreat just uses the template.
+--
+-- 4. retreat_settings.comm_default_sender_id: who "the default sender" is
+--    (you). Their name, email and phone sign the messages that aren't from a
+--    role.
+--
+-- New tables ship with their grants (CLAUDE.md): RLS on, admins only for
+-- every operation, anon revoked, authenticated granted exactly what the
+-- policies allow, sequences for authenticated and service_role, all to
+-- service_role.
+
+-- ---- 1. Roles --------------------------------------------------------------------------------
+insert into public.volunteer_role_types (key, name, for_retreats, for_chapter_events, requires_cert, sort_order, retreat_leadership)
+values ('volunteer_coach', 'Volunteer Coach', true, false, false, 37, true)
+on conflict (key) do update set retreat_leadership = true;
+
+update public.volunteer_role_types
+   set name = 'Lead Fishing Instructor'
+ where key = 'lead_fly_fishing_instructor' and name = 'Lead Fly Fishing Instructor';
+
+-- ---- 4. Default sender -----------------------------------------------------------------------
+alter table public.retreat_settings
+  add column if not exists comm_default_sender_id uuid references public.profiles(id) on delete set null;
+
+-- ---- 2. The library --------------------------------------------------------------------------
+create table if not exists public.retreat_comm_templates (
+  id bigserial primary key,
+  name text not null check (char_length(btrim(name)) between 1 and 120),
+  channel text not null default 'email' check (channel in ('email', 'text')),
+  -- Whole groups: 'participants', 'volunteers', 'leadership'.
+  audiences text[] not null default '{}'
+    check (audiences <@ array['participants', 'volunteers', 'leadership']::text[]),
+  -- Individual roles, by volunteer_role_types.key.
+  role_keys text[] not null default '{}',
+  -- Only people who still have this to do.
+  condition text check (condition in ('precheck_not_done', 'balance_owed')),
+  anchor text not null default 'start' check (anchor in ('start', 'end', 'balance_due', 'registration')),
+  direction text not null default 'before' check (direction in ('before', 'after')),
+  offset_days integer not null default 0 check (offset_days between 0 and 365),
+  send_time time not null default '09:00',
+  -- Again every N days until repeat_until_days (same anchor and direction).
+  repeat_every_days integer check (repeat_every_days between 1 and 60),
+  repeat_until_days integer check (repeat_until_days between 0 and 365),
+  -- Someone who joins after it went out gets it straight away.
+  catch_up boolean not null default true,
+  -- 'default' (retreat_settings.comm_default_sender_id) or a role key.
+  sender text not null default 'default' check (char_length(sender) between 1 and 60),
+  subject text not null default '' check (char_length(subject) <= 200),
+  body text not null check (char_length(body) between 1 and 20000),
+  active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  updated_by uuid references public.profiles(id) on delete set null,
+  constraint retreat_comm_templates_someone check (cardinality(audiences) + cardinality(role_keys) > 0),
+  constraint retreat_comm_templates_registration_after check (anchor <> 'registration' or direction = 'after'),
+  constraint retreat_comm_templates_repeat check ((repeat_every_days is null) = (repeat_until_days is null)),
+  constraint retreat_comm_templates_subject check (channel = 'text' or btrim(subject) <> '')
+);
+
+-- ---- 3. One retreat's own copies, and one-offs -------------------------------------------------
+create table if not exists public.retreat_comms (
+  id bigserial primary key,
+  event_id bigint not null references public.events(id) on delete cascade,
+  template_id bigint references public.retreat_comm_templates(id) on delete cascade,
+  disabled boolean not null default false,
+  customized boolean not null default false,
+  name text check (char_length(btrim(name)) between 1 and 120),
+  channel text check (channel in ('email', 'text')),
+  audiences text[] check (audiences <@ array['participants', 'volunteers', 'leadership']::text[]),
+  role_keys text[],
+  condition text check (condition in ('precheck_not_done', 'balance_owed')),
+  anchor text check (anchor in ('start', 'end', 'balance_due', 'registration')),
+  direction text check (direction in ('before', 'after')),
+  offset_days integer check (offset_days between 0 and 365),
+  send_time time,
+  repeat_every_days integer check (repeat_every_days between 1 and 60),
+  repeat_until_days integer check (repeat_until_days between 0 and 365),
+  catch_up boolean,
+  sender text check (char_length(sender) between 1 and 60),
+  subject text check (char_length(subject) <= 200),
+  body text check (char_length(body) between 1 and 20000),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  updated_by uuid references public.profiles(id) on delete set null,
+  constraint retreat_comms_one_per_template unique (event_id, template_id),
+  constraint retreat_comms_one_off check (template_id is not null or customized),
+  constraint retreat_comms_complete check (
+    not customized or (
+      name is not null and channel is not null and audiences is not null and role_keys is not null
+      and anchor is not null and direction is not null and offset_days is not null and send_time is not null
+      and catch_up is not null and sender is not null and subject is not null and body is not null
+      and cardinality(audiences) + cardinality(role_keys) > 0
+      and (anchor <> 'registration' or direction = 'after')
+      and (repeat_every_days is null) = (repeat_until_days is null)
+      and (channel = 'text' or btrim(subject) <> '')
+    )
+  )
+);
+
+create index if not exists retreat_comms_event_idx on public.retreat_comms (event_id);
+
+-- Who last changed it, and when.
+create or replace function public.retreat_comm_stamp()
+returns trigger
+language plpgsql
+set search_path to 'public'
+as $function$
+begin
+  new.updated_at := now();
+  new.updated_by := auth.uid();
+  if tg_op = 'UPDATE' then
+    new.created_at := old.created_at;
+  end if;
+  return new;
+end $function$;
+
+revoke all on function public.retreat_comm_stamp() from public, anon, authenticated;
+
+drop trigger if exists retreat_comm_templates_stamp on public.retreat_comm_templates;
+create trigger retreat_comm_templates_stamp
+  before insert or update on public.retreat_comm_templates
+  for each row execute function public.retreat_comm_stamp();
+
+drop trigger if exists retreat_comms_stamp on public.retreat_comms;
+create trigger retreat_comms_stamp
+  before insert or update on public.retreat_comms
+  for each row execute function public.retreat_comm_stamp();
+
+-- ---- RLS and grants: admins only ---------------------------------------------------------------
+alter table public.retreat_comm_templates enable row level security;
+
+drop policy if exists retreat_comm_templates_select on public.retreat_comm_templates;
+create policy retreat_comm_templates_select on public.retreat_comm_templates
+  for select to authenticated using (public.is_admin());
+drop policy if exists retreat_comm_templates_insert on public.retreat_comm_templates;
+create policy retreat_comm_templates_insert on public.retreat_comm_templates
+  for insert to authenticated with check (public.is_admin());
+drop policy if exists retreat_comm_templates_update on public.retreat_comm_templates;
+create policy retreat_comm_templates_update on public.retreat_comm_templates
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
+drop policy if exists retreat_comm_templates_delete on public.retreat_comm_templates;
+create policy retreat_comm_templates_delete on public.retreat_comm_templates
+  for delete to authenticated using (public.is_admin());
+
+revoke all on public.retreat_comm_templates from anon;
+revoke all on public.retreat_comm_templates from authenticated;
+grant select, insert, update, delete on public.retreat_comm_templates to authenticated;
+grant all on public.retreat_comm_templates to service_role;
+revoke all on sequence public.retreat_comm_templates_id_seq from anon;
+grant usage, select on sequence public.retreat_comm_templates_id_seq to authenticated, service_role;
+
+alter table public.retreat_comms enable row level security;
+
+drop policy if exists retreat_comms_select on public.retreat_comms;
+create policy retreat_comms_select on public.retreat_comms
+  for select to authenticated using (public.is_admin());
+drop policy if exists retreat_comms_insert on public.retreat_comms;
+create policy retreat_comms_insert on public.retreat_comms
+  for insert to authenticated with check (public.is_admin());
+drop policy if exists retreat_comms_update on public.retreat_comms;
+create policy retreat_comms_update on public.retreat_comms
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
+drop policy if exists retreat_comms_delete on public.retreat_comms;
+create policy retreat_comms_delete on public.retreat_comms
+  for delete to authenticated using (public.is_admin());
+
+revoke all on public.retreat_comms from anon;
+revoke all on public.retreat_comms from authenticated;
+grant select, insert, update, delete on public.retreat_comms to authenticated;
+grant all on public.retreat_comms to service_role;
+revoke all on sequence public.retreat_comms_id_seq from anon;
+grant usage, select on sequence public.retreat_comms_id_seq to authenticated, service_role;
+
+-- ---- Check it (read-only) ---------------------------------------------------------------------
+-- Expect SELECT, INSERT, UPDATE, DELETE for authenticated on both, and nothing for anon:
+--   select table_name, grantee, string_agg(privilege_type, ', ' order by privilege_type)
+--     from information_schema.role_table_grants
+--    where table_schema = 'public' and table_name in ('retreat_comm_templates', 'retreat_comms')
+--      and grantee in ('anon', 'authenticated')
+--    group by 1, 2;
+-- Expect Volunteer Coach and Lead Fishing Instructor, both leadership:
+--   select key, name, retreat_leadership from public.volunteer_role_types where for_retreats order by sort_order;

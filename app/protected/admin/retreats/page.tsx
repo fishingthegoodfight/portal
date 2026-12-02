@@ -131,9 +131,14 @@ export default function AdminRetreatsPage({ searchParams }: { searchParams: Prom
       <div className="flex w-full flex-col gap-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-2xl font-bold">Retreats</h1>
-          <Button asChild>
-            <Link href={`${BASE_PATH}/new`}>New retreat</Link>
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button asChild variant="outline">
+              <Link href={`${BASE_PATH}/communications`}>Communications</Link>
+            </Button>
+            <Button asChild>
+              <Link href={`${BASE_PATH}/new`}>New retreat</Link>
+            </Button>
+          </div>
         </div>
         <Suspense fallback={<p className="text-sm text-muted-foreground">Loading...</p>}>
           <RetreatsLoader searchParams={searchParams} />

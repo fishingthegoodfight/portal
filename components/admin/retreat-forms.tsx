@@ -463,7 +463,7 @@ export function RetreatBuilder({
 
       <Section
         title="Virtual sessions"
-        description="Each one is shown, with its meeting link, only to the people it's for. Leadership is the volunteers here as Retreat Lead, Logistics Coordinator, Lead Fly Fishing Instructor or Retreat Therapist. Tick “public” to put a session's date and time (never its link) on the public page."
+        description="Each one is shown, with its meeting link, only to the people it's for. Leadership is the volunteers here as Retreat Lead, Retreat Therapist, Logistics Coordinator, Lead Fishing Instructor or Volunteer Coach. Tick “public” to put a session's date and time (never its link) on the public page."
       >
         {sessions.length === 0 && <p className="text-sm text-muted-foreground">No virtual sessions yet.</p>}
         <ol className="flex flex-col gap-3">

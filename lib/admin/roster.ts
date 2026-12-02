@@ -113,7 +113,7 @@ export type RosterDietary = {
 export type VolunteerRosterPerson = {
   signupId: number;
   userId: string;
-  /** Their shift is a Fishing Instructor / Lead Fly Fishing Instructor role
+  /** Their shift is a Fishing Instructor / Lead Fishing Instructor role
    * — the ones the practical instruction check applies to. */
   instructorShift: boolean;
   opportunityId: number;
