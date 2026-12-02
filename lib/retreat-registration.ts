@@ -57,7 +57,7 @@ export const PRECHECK_OPENS_DAYS = 21;
 export const PRECHECK_DUE_DAYS = 14;
 
 export const REGISTRATION_COLUMNS =
-  "id, event_id, user_id, status, price_option_id, custom_price_id, price_label, price_cents, true_cost_cents, donation_cents, room_request, room_request_reason, room_request_status, room_decided_at, registered_at, joined_waitlist_at, offered_at, offer_expires_at, hold_expires_at, confirmed_at, cancelled_at, cancel_note, payment_plan, payment_processing_at, payment_problem, payment_problem_at, cancel_requested_at, cancel_request_note, payment_round";
+  "id, event_id, user_id, status, price_option_id, custom_price_id, price_label, price_cents, true_cost_cents, donation_cents, room_request, room_request_reason, room_request_status, room_decided_at, registered_at, joined_waitlist_at, offered_at, offer_expires_at, hold_expires_at, confirmed_at, cancelled_at, cancel_note, payment_plan, payment_processing_at, payment_problem, payment_problem_at, cancel_requested_at, cancel_request_note, payment_round, share_contact";
 
 export type RegistrationRow = {
   id: number;
@@ -93,6 +93,8 @@ export type RegistrationRow = {
   /** Goes up by one each time they register again after cancelling; only
    * this round's payments and charges count toward this registration. */
   payment_round: number;
+  /** Said yes to sharing their contact info with the others from this retreat. */
+  share_contact: boolean;
 };
 
 /** Registered but never paid, and nothing clearing: not a registration yet
@@ -123,3 +125,10 @@ export function formatDueDate(date: string): string {
     timeZone: "UTC",
   }).format(new Date(Date.UTC(y, m - 1, d)));
 }
+
+/** The contact-sharing question: asked at registration, never pre-ticked,
+ * changeable from the retreat page. Only people who say yes are on the
+ * participant roster sent after the retreat. */
+export const CONTACT_SHARING_INTRO =
+  "After the retreat, we send everyone who agrees a list of the others from their retreat, so you can stay in touch.";
+export const CONTACT_SHARING_LABEL = "After the retreat, share my name, phone and email with the others from this retreat";

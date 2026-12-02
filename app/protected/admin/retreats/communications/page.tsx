@@ -16,7 +16,7 @@ import {
   type CommTemplateRow,
 } from "@/lib/retreat-comms";
 import { loadDefaultSender } from "@/lib/retreat-comm-data";
-import { DefaultSenderForm, TemplateRowActions } from "@/components/admin/retreat-comm-controls";
+import { CommSendingSwitch, DefaultSenderForm, TemplateRowActions } from "@/components/admin/retreat-comm-controls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -29,12 +29,14 @@ async function LibraryLoader() {
   const gate = await requireAdmin(supabase);
   if ("error" in gate) notFound();
 
-  const [{ data, error }, { data: roleTypes }, { data: admins }, sender] = await Promise.all([
+  const [{ data, error }, { data: roleTypes }, { data: admins }, sender, { data: settings }] = await Promise.all([
     supabase.from("retreat_comm_templates").select(COMM_TEMPLATE_COLUMNS),
     supabase.from("volunteer_role_types").select("key, name").eq("for_retreats", true),
     supabase.from("profiles").select("id, first_name, last_name").eq("role", "admin").order("first_name"),
     loadDefaultSender(supabase),
+    supabase.from("retreat_settings").select("comm_sending_from").maybeSingle(),
   ]);
+  const sendingFrom = (settings?.comm_sending_from as string | null | undefined) ?? null;
   if (error) return <p className="text-sm text-red-500">Couldn&apos;t load communications: {error.message}</p>;
 
   const roleNames = new Map(((roleTypes ?? []) as { key: string; name: string }[]).map((r) => [r.key, r.name]));
@@ -82,6 +84,21 @@ async function LibraryLoader() {
           made its own copy.
         </p>
       </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Automatic sending: {sendingFrom ? "on" : "off"}</CardTitle>
+          <CardDescription>
+            {sendingFrom
+              ? `On since ${new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Denver" }).format(new Date(sendingFrom))} (Mountain). Checked every 5 minutes. A message with a problem (an empty field, no sender) is held and you're emailed; once it's fixed it goes out, for up to 2 days after it was due.`
+              : "Nothing goes out on its own yet. Until it's on, the pre-retreat check emails still come from the old daily job; once it's on, they come from the templates below."}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-2">
+          <CommSendingSwitch on={Boolean(sendingFrom)} />
+          <p className="text-xs text-muted-foreground">Texts aren&apos;t sent yet: they come in the next part.</p>
+        </CardContent>
+      </Card>
 
       <Card>
         <CardHeader>

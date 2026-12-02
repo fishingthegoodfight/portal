@@ -9,7 +9,9 @@ import {
   previewRetreatCommAction,
   resetRetreatCommAction,
   saveDefaultSenderAction,
+  sendCommNowAction,
   sendTestRetreatCommAction,
+  setCommSendingAction,
   setCommTemplateActiveAction,
   setRetreatCommDisabledAction,
   type CommPreview,
@@ -176,6 +178,7 @@ export function CommPreviewPanel({
   commKey: string;
   people: { userId: string; label: string }[];
 }) {
+  const router = useRouter();
   const [open, setOpen] = useState(false);
   const [userId, setUserId] = useState(people[0]?.userId ?? "");
   const [preview, setPreview] = useState<CommPreview | null>(null);
@@ -236,6 +239,26 @@ export function CommPreviewPanel({
         >
           Send me a test
         </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy || !userId}
+          onClick={async () => {
+            const who = people.find((p) => p.userId === userId)?.label ?? "this person";
+            if (!window.confirm(`Send this to ${who} now? It goes to them for real, outside the schedule.`)) return;
+            setBusy(true);
+            setError(null);
+            setNotice(null);
+            const r = await sendCommNowAction(eventId, commKey, userId);
+            setBusy(false);
+            if (r.ok) {
+              setNotice(r.data.notice);
+              router.refresh();
+            } else setError(r.error);
+          }}
+        >
+          Send to them now
+        </Button>
         <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
           Close
         </Button>
@@ -264,6 +287,30 @@ export function CommPreviewPanel({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Automatic sending on or off, for every retreat. */
+export function CommSendingSwitch({ on }: { on: boolean }) {
+  const { busy, error, run } = useRun();
+  return (
+    <div className="flex flex-col gap-1">
+      <Button
+        className="w-fit"
+        variant={on ? "outline" : "default"}
+        disabled={busy}
+        onClick={() => {
+          const ask = on
+            ? "Stop automatic sending? Nothing goes out until it's switched on again, and what comes due meanwhile is skipped."
+            : "Switch on automatic sending? From now, every retreat's communications go out as they come due. Anything scheduled before now is never sent.";
+          if (!window.confirm(ask)) return;
+          void run(async () => plain(await setCommSendingAction(!on)));
+        }}
+      >
+        {busy ? "Saving..." : on ? "Stop automatic sending" : "Switch on automatic sending"}
+      </Button>
+      {error && <p className="text-xs text-red-500">{error}</p>}
     </div>
   );
 }

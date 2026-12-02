@@ -35,6 +35,8 @@ export type RegistrationAnswers = {
   donation: string;
   roomRequest: boolean;
   roomReason: string;
+  /** Share their contact info with the others from this retreat, afterwards. */
+  shareContact?: boolean;
 };
 
 function donationCents(value: string): number | { error: string } {
@@ -65,6 +67,10 @@ export async function registerForRetreatAction(
   });
   if (error) return { ok: false, error: error.message };
   const status = (data as { status: RegistrationStatus }).status;
+  if (answers.shareContact) {
+    const { error: shareError } = await supabase.rpc("retreat_set_contact_sharing", { p_event_id: eventId, p_share: true });
+    if (shareError) console.error("[retreat-registration] contact sharing not saved:", shareError.message);
+  }
   if (status === "confirmed" || status === "waitlisted") {
     // Nothing to pay (confirmed now), or the waitlist (nothing to pay yet).
     await emailRegistration(eventId, auth.claims.sub as string, status, answers.roomRequest);
@@ -124,6 +130,15 @@ export async function withdrawFromRetreatAction(eventId: number): Promise<{ ok: 
 export async function confirmRetreatHealthFormAction(eventId: number): Promise<{ ok: true } | { ok: false; error: string }> {
   const supabase = await createClient();
   const { error } = await supabase.rpc("retreat_confirm_health_form", { p_event_id: eventId });
+  if (error) return { ok: false, error: error.message };
+  return { ok: true };
+}
+
+/** "After the retreat, share my name, phone and email with the others from
+ * this retreat": their own registration only (retreat_set_contact_sharing). */
+export async function setRetreatContactSharingAction(eventId: number, share: boolean): Promise<{ ok: true } | { ok: false; error: string }> {
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("retreat_set_contact_sharing", { p_event_id: eventId, p_share: share });
   if (error) return { ok: false, error: error.message };
   return { ok: true };
 }

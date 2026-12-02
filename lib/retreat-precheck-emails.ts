@@ -6,7 +6,8 @@ import { formatDueDate, PRECHECK_OPENS_DAYS } from "@/lib/retreat-registration";
 import type { PrecheckEmailKind } from "@/lib/email/retreat-templates";
 
 /**
- * The pre-retreat check emails, from the daily job, for every confirmed
+ * The pre-retreat check emails, from the daily job, until automatic retreat
+ * communications are switched on (then the library's templates send them), for every confirmed
  * participant whose check isn't done. By local date in the retreat's zone:
  *   - "opened": the day the check opens (or the first run after someone is
  *     confirmed while it's open)
@@ -58,6 +59,11 @@ export async function runRetreatPrecheckEmails(
     skipped: 0,
     failed: [],
   };
+
+  // Once automatic retreat communications are on, these come from the
+  // library ("Pre-retreat check: …" templates) instead.
+  const { data: settings } = await supabase.from("retreat_settings").select("comm_sending_from").maybeSingle();
+  if (settings?.comm_sending_from) return summary;
 
   // Coarse UTC window (a day of slack either side); exact dates below.
   const { data: retreats, error } = await supabase

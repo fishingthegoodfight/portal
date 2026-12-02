@@ -14,11 +14,13 @@ import {
 } from "@/lib/retreat-comms";
 import { loadRetreatCommContext, renderComm, senderFor, valuesFor, type RenderedComm } from "@/lib/retreat-comm-data";
 import { fieldLabel } from "@/lib/retreat-comm-merge";
+import { sendCommToPerson } from "@/lib/retreat-comm-scheduler";
+import { createAdminClient } from "@/lib/supabase/admin";
 
 /**
  * Writing and planning retreat communications. Admins only (RLS on both
- * tables says the same). Nothing here sends to a recipient: the test send
- * goes to the admin doing it.
+ * tables says the same). The test send goes to the admin doing it; "send
+ * now" goes to the person, logged like any other send.
  */
 
 export type CommActionResult<T = null> = { ok: true; data: T } | { ok: false; error: string };
@@ -285,4 +287,35 @@ export async function sendTestRetreatCommAction(eventId: number, key: string, us
   } catch (err) {
     return fail(`Couldn't send: ${err instanceof Error ? err.message : String(err)}`);
   }
+}
+
+// ---- Sending -------------------------------------------------------------------------------------
+
+/** Automatic sending on (from now: nothing scheduled earlier goes) or off. */
+export async function setCommSendingAction(on: boolean): Promise<CommActionResult> {
+  const g = await gate();
+  if ("error" in g) return fail(g.error);
+  const { error } = await g.supabase
+    .from("retreat_settings")
+    .update({ comm_sending_from: on ? new Date().toISOString() : null })
+    .eq("id", true);
+  if (error) return fail(`Couldn't save: ${error.message}`);
+  return { ok: true, data: null };
+}
+
+/** Sends it to one person right now, outside the schedule (logged as a resend). */
+export async function sendCommNowAction(eventId: number, key: string, userId: string): Promise<CommActionResult<{ notice: string }>> {
+  const g = await gate();
+  if ("error" in g) return fail(g.error);
+  const loaded = await loadForPreview(g.supabase, eventId, key);
+  if (!loaded) return fail("That communication wasn't found");
+  if (loaded.comm.content.channel === "text") return fail("Texts can't be sent yet");
+  const person = loaded.ctx.people.find((p) => p.userId === userId);
+  if (!person) return fail("That person isn't at this retreat");
+  const r = await sendCommToPerson(createAdminClient(), loaded.ctx, loaded.comm, person, new Date().toISOString(), "manual", null);
+  const name = person.firstName || "them";
+  if (r.result === "sent") return { ok: true, data: { notice: `Sent to ${name}.` } };
+  if (r.result === "held") return fail(`Not sent: ${r.reason}.`);
+  if (r.result === "failed") return fail(`Couldn't send: ${r.reason}`);
+  return fail("It's already being sent");
 }

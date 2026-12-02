@@ -20942,3 +20942,170 @@ grant usage, select on sequence public.retreat_comms_id_seq to authenticated, se
 --    group by 1, 2;
 -- Expect Volunteer Coach and Lead Fishing Instructor, both leadership:
 --   select key, name, retreat_leadership from public.volunteer_role_types where for_retreats order by sort_order;
+
+-- =============================================================================
+-- 2026-12-02 — Retreat communications, part 2: sending, history, contact sharing
+-- =============================================================================
+-- STEP 1 runs now; STEP 2 (the 5-minute job) after the code is deployed.
+--
+-- 1. retreat_settings.comm_sending_from: automatic sending is on from this
+--    moment (null = off). Anything scheduled before it is never sent, so
+--    switching on doesn't send a backlog. While it's off, the old daily
+--    pre-check emails keep going; once it's on, they come from the library.
+--
+-- 2. retreat_comm_sends: one row per message per person per scheduled send:
+--    'sending' (claimed), 'sent', 'failed' (tried again, up to 3 times),
+--    'held' (something was missing; tried again each run for 2 days once it's
+--    fixed). The unique key is what stops anything going twice. Admins read
+--    it; only the service role writes.
+--
+-- 3. retreat_registrations.share_contact: "After the retreat, share my name,
+--    phone and email with the others from this retreat." Never pre-ticked.
+--    Set by the person through retreat_set_contact_sharing (their own
+--    registration only); the {participant_roster} merge field lists only
+--    people who said yes.
+--
+-- 4. The four pre-check emails become library templates (only to
+--    participants whose check isn't done): opens 21 days before, reminders 19
+--    and 17 days before, due tomorrow 15 days before, overdue 13 days before.
+--    Edit them like any other.
+--
+-- New tables ship with their grants (CLAUDE.md).
+
+-- ---- STEP 1 ------------------------------------------------------------------------------------
+begin;
+
+-- 1. The switch.
+alter table public.retreat_settings
+  add column if not exists comm_sending_from timestamptz;
+
+-- 3. Contact sharing.
+alter table public.retreat_registrations
+  add column if not exists share_contact boolean not null default false,
+  add column if not exists share_contact_at timestamptz;
+
+create or replace function public.retreat_set_contact_sharing(p_event_id bigint, p_share boolean)
+returns void
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+begin
+  if auth.uid() is null then
+    raise exception 'Please sign in' using errcode = '42501';
+  end if;
+  update public.retreat_registrations
+     set share_contact = coalesce(p_share, false),
+         share_contact_at = now()
+   where event_id = p_event_id
+     and user_id = auth.uid()
+     and status in ('pending_payment', 'confirmed', 'waitlisted', 'offered');
+  if not found then
+    raise exception 'You''re not registered for this retreat' using errcode = 'P0002';
+  end if;
+end $function$;
+
+revoke all on function public.retreat_set_contact_sharing(bigint, boolean) from public, anon;
+grant execute on function public.retreat_set_contact_sharing(bigint, boolean) to authenticated, service_role;
+
+-- 2. The send log.
+create table if not exists public.retreat_comm_sends (
+  id bigserial primary key,
+  event_id bigint not null references public.events(id) on delete cascade,
+  -- 't12' (library template 12, as this retreat has it) or 'c5' (one-off 5).
+  comm_key text not null,
+  -- Kept as text, so the history reads after the communication is changed.
+  comm_name text not null,
+  channel text not null check (channel in ('email', 'text')),
+  -- The scheduled send this belongs to (a resend: when it was sent).
+  occurrence_at timestamptz not null,
+  kind text not null default 'scheduled' check (kind in ('scheduled', 'catch_up', 'manual')),
+  user_id uuid references public.profiles(id) on delete set null,
+  to_address text,
+  status text not null check (status in ('sending', 'sent', 'failed', 'held')),
+  reason text,
+  attempts integer not null default 0,
+  sender_name text,
+  subject text,
+  body text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  sent_at timestamptz,
+  constraint retreat_comm_sends_once unique (event_id, comm_key, occurrence_at, user_id)
+);
+
+create index if not exists retreat_comm_sends_event_idx on public.retreat_comm_sends (event_id, comm_key);
+
+alter table public.retreat_comm_sends enable row level security;
+
+drop policy if exists retreat_comm_sends_select on public.retreat_comm_sends;
+create policy retreat_comm_sends_select on public.retreat_comm_sends
+  for select to authenticated using (public.is_admin());
+
+revoke all on public.retreat_comm_sends from anon;
+revoke all on public.retreat_comm_sends from authenticated;
+grant select on public.retreat_comm_sends to authenticated;
+grant all on public.retreat_comm_sends to service_role;
+revoke all on sequence public.retreat_comm_sends_id_seq from anon, authenticated;
+grant usage, select on sequence public.retreat_comm_sends_id_seq to service_role;
+
+-- 4. The pre-check emails, as templates (once: skipped if a template of that name exists).
+insert into public.retreat_comm_templates
+  (name, channel, audiences, role_keys, condition, anchor, direction, offset_days, send_time,
+   repeat_every_days, repeat_until_days, catch_up, sender, subject, body)
+select v.name, 'email', array['participants'], '{}', 'precheck_not_done', 'start', 'before', v.days, '09:00',
+       v.every, v.until, v.catch_up, 'default', v.subject, v.body
+  from (values
+    ('Pre-retreat check: open', 21, null::integer, null::integer, true,
+     'Action needed by {precheck_due}: pre-retreat check for {retreat_name}',
+     E'Hi {first_name},\n\nYour pre-retreat check for {retreat_name} is open, and it''s due by {precheck_due}.\n\nIt only takes a few minutes: look over your health form and confirm it''s still right, or update it if anything has changed. We need it two weeks before the retreat so our team has time to review everyone''s information and prepare.\n\n[Complete your pre-retreat check]({retreat_link})\n\n{signature}'),
+    ('Pre-retreat check: reminder', 19, 2, 17, false,
+     'Reminder: pre-retreat check due {precheck_due}',
+     E'Hi {first_name},\n\nJust a reminder that we still need your pre-retreat check for {retreat_name}. It''s due by {precheck_due}.\n\nIt only takes a few minutes: look over your health form and confirm it''s still right, or update it if anything has changed.\n\n[Complete your pre-retreat check]({retreat_link})\n\n{signature}'),
+    ('Pre-retreat check: due tomorrow', 15, null, null, false,
+     'Due tomorrow: pre-retreat check for {retreat_name}',
+     E'Hi {first_name},\n\nYour pre-retreat check for {retreat_name} is due tomorrow, {precheck_due}, and we don''t have it yet.\n\nIt only takes a few minutes: look over your health form and confirm it''s still right, or update it if anything has changed.\n\n[Complete your pre-retreat check]({retreat_link})\n\n{signature}'),
+    ('Pre-retreat check: overdue', 13, null, null, false,
+     'Overdue: pre-retreat check for {retreat_name}',
+     E'Hi {first_name},\n\nYour pre-retreat check for {retreat_name} was due {precheck_due}, and we haven''t received it.\n\nPlease complete it today. Our team can''t finish preparing for the retreat without it.\n\n[Complete your pre-retreat check]({retreat_link})\n\n{signature}')
+  ) as v(name, days, every, until, catch_up, subject, body)
+ where not exists (select 1 from public.retreat_comm_templates t where t.name = v.name);
+
+commit;
+
+-- ---- Check STEP 1 (read-only) ----------------------------------------------------------------------
+-- Expect SELECT only for authenticated, nothing for anon:
+--   select grantee, string_agg(privilege_type, ', ' order by privilege_type) from information_schema.role_table_grants
+--    where table_schema = 'public' and table_name = 'retreat_comm_sends' and grantee in ('anon', 'authenticated')
+--    group by 1;
+-- Expect 4 rows:
+--   select id, name, offset_days from public.retreat_comm_templates where name like 'Pre-retreat check%' order by offset_days desc;
+
+-- =============================================================================
+-- STEP 2 — run separately, after the code is deployed: every 5 minutes, send
+-- whatever retreat communications are due. Same pattern as the bulk email
+-- job (the cron_secret is already in Vault). Nothing goes out until
+-- automatic sending is switched on (Retreats → Communications).
+-- =============================================================================
+select cron.schedule(
+  'retreat-comms-every-5-min',
+  '*/5 * * * *',
+  $$
+  select net.http_get(
+    url := 'https://portal-ftgf.vercel.app/api/cron/retreat-comms',
+    headers := jsonb_build_object(
+      'Authorization',
+      'Bearer ' || (
+        select decrypted_secret
+          from vault.decrypted_secrets
+         where name = 'cron_secret'
+      )
+    ),
+    timeout_milliseconds := 30000
+  );
+  $$
+);
+
+-- Check it (after the next 5-minute mark):
+--   select * from cron.job where jobname = 'retreat-comms-every-5-min';
+--   select status_code, content, created from net._http_response order by created desc limit 3;  -- expect 200

@@ -46,6 +46,11 @@ export type CommPerson = {
   ownRoom: boolean;
   /** Participants: the local date they registered. */
   registeredOn: string | null;
+  /** When they joined this retreat (confirmed, or signed up to volunteer);
+   * null when unknown (the retreat's own lead). Late joiners are caught up. */
+  joinedAt: string | null;
+  /** Participants: said yes to sharing their contact info with the others. */
+  shareContact: boolean;
 };
 
 export type CommSenderInfo = { userId: string; name: string; firstName: string; email: string | null; phone: string | null };
@@ -129,13 +134,13 @@ export async function loadRetreatCommContext(supabase: SupabaseClient, eventId: 
   const [{ data: regs }, { data: signups }, { data: dates }, { data: health }] = await Promise.all([
     supabase
       .from("retreat_registrations")
-      .select("id, user_id, price_cents, donation_cents, payment_round, room_request_status, registered_at, confirmed_at")
+      .select("id, user_id, price_cents, donation_cents, payment_round, room_request_status, registered_at, confirmed_at, share_contact")
       .eq("event_id", eventId)
       .eq("status", "confirmed")
       .not("user_id", "is", null),
     supabase
       .from("volunteer_signups")
-      .select("user_id, opportunity:volunteer_opportunities!inner(event_id, role_type:volunteer_role_types(key, name, retreat_leadership))")
+      .select("user_id, signed_up_at, opportunity:volunteer_opportunities!inner(event_id, role_type:volunteer_role_types(key, name, retreat_leadership))")
       .eq("status", "confirmed")
       .eq("opportunity.event_id", eventId),
     supabase.rpc("retreat_precheck_dates", { p_event_id: eventId }),
@@ -151,10 +156,12 @@ export async function loadRetreatCommContext(supabase: SupabaseClient, eventId: 
     room_request_status: string | null;
     registered_at: string;
     confirmed_at: string | null;
+    share_contact: boolean;
   };
   const registrations = (regs ?? []) as Reg[];
   type Signup = {
     user_id: string;
+    signed_up_at: string;
     opportunity: { role_type: { key: string; name: string; retreat_leadership: boolean } | null } | null;
   };
   const shifts = (signups ?? []) as unknown as Signup[];
@@ -178,6 +185,16 @@ export async function loadRetreatCommContext(supabase: SupabaseClient, eventId: 
   const precheckByUser = new Map(
     ((health ?? []) as { user_id: string; precheck: string }[]).map((h) => [h.user_id, h.precheck]),
   );
+  // The service role (the scheduler) isn't a manager of the retreat, so
+  // retreat_registration_health refuses it: ask person by person instead.
+  if (!health && registrations.length) {
+    const states = await Promise.all(
+      registrations.map((g) => supabase.rpc("retreat_precheck_state", { p_user_id: g.user_id, p_event_id: eventId })),
+    );
+    registrations.forEach((g, i) => {
+      if (typeof states[i].data === "string") precheckByUser.set(g.user_id, states[i].data as string);
+    });
+  }
 
   const userIds = new Set<string>([
     ...registrations.map((g) => g.user_id),
@@ -224,6 +241,8 @@ export async function loadRetreatCommContext(supabase: SupabaseClient, eventId: 
       balanceCents: null,
       ownRoom: false,
       registeredOn: null,
+      joinedAt: null,
+      shareContact: false,
     };
     people.set(userId, created);
     return created;
@@ -237,12 +256,15 @@ export async function loadRetreatCommContext(supabase: SupabaseClient, eventId: 
     p.balanceCents = Math.max(0, g.price_cents + g.donation_cents - (paidByReg.get(g.id) ?? 0));
     p.ownRoom = g.room_request_status === "approved";
     p.registeredOn = new Intl.DateTimeFormat("en-CA", { timeZone: r.timezone }).format(new Date(g.confirmed_at ?? g.registered_at));
+    p.joinedAt = g.confirmed_at ?? g.registered_at;
+    p.shareContact = g.share_contact;
   }
   for (const s of shifts) {
     const p = person(s.user_id);
     const role = s.opportunity?.role_type;
     if (!p) continue;
     p.volunteer = true;
+    if (!p.joinedAt || s.signed_up_at < p.joinedAt) p.joinedAt = s.signed_up_at;
     if (role && !p.roleKeys.includes(role.key)) {
       p.roleKeys.push(role.key);
       p.roleNames.push(role.name);
@@ -328,6 +350,11 @@ export async function loadRetreatCommContext(supabase: SupabaseClient, eventId: 
     .join("\n");
   shared.participant_list = recipients
     .filter((p) => p.participant)
+    .sort(byName)
+    .map((p) => [fullName(p), p.phone, p.email].filter(Boolean).join(", "))
+    .join("\n");
+  shared.participant_roster = recipients
+    .filter((p) => p.participant && p.shareContact)
     .sort(byName)
     .map((p) => [fullName(p), p.phone, p.email].filter(Boolean).join(", "))
     .join("\n");

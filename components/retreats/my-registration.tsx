@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 import {
+  setRetreatContactSharingAction,
   updateRetreatRegistrationAction,
   withdrawFromRetreatAction,
 } from "@/lib/actions/retreat-registration";
@@ -17,6 +18,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { centsToInput, formatPrice, type PriceOption } from "@/lib/retreats";
 import {
+  CONTACT_SHARING_LABEL,
   ROOM_REQUEST_INTRO,
   ROOM_STATUS_LABELS,
   STATUS_LABELS,
@@ -192,6 +194,10 @@ export function MyRetreatRegistration({
                 : "Not requested"}
             </dd>
           </dl>
+        )}
+
+        {r.status !== "cancelled" && r.status !== "expired" && !editing && (
+          <ContactSharing eventId={eventId} initial={r.share_contact} />
         )}
 
         {(r.status === "confirmed" || processing) && total > 0 && (
@@ -478,6 +484,36 @@ function CancelRequest({
         </Button>
         {error && <span className="text-sm text-red-500">{error}</span>}
       </div>
+    </div>
+  );
+}
+
+/** The contact-sharing answer, changeable here. */
+function ContactSharing({ eventId, initial }: { eventId: number; initial: boolean }) {
+  const [share, setShare] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="flex flex-col gap-1">
+      <label htmlFor="share_contact_mine" className="flex items-start gap-2 text-sm">
+        <Checkbox
+          id="share_contact_mine"
+          className="mt-0.5"
+          checked={share}
+          disabled={busy}
+          onCheckedChange={async (checked) => {
+            const next = checked === true;
+            setBusy(true);
+            setError(null);
+            const r = await setRetreatContactSharingAction(eventId, next);
+            setBusy(false);
+            if (r.ok) setShare(next);
+            else setError(r.error);
+          }}
+        />
+        <span>{CONTACT_SHARING_LABEL}</span>
+      </label>
+      {error && <p className="text-xs text-red-500">{error}</p>}
     </div>
   );
 }

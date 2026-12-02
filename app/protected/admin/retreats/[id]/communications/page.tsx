@@ -22,6 +22,21 @@ import { CommPreviewPanel, RetreatCommActions } from "@/components/admin/retreat
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
+type SendRow = {
+  id: number;
+  comm_key: string;
+  user_id: string | null;
+  to_address: string | null;
+  status: "sending" | "sent" | "failed" | "held";
+  kind: "scheduled" | "catch_up" | "manual";
+  reason: string | null;
+  occurrence_at: string;
+  sent_at: string | null;
+  updated_at: string;
+};
+
+const STATUS_LABELS = { sending: "Sending", sent: "Sent", failed: "Failed", held: "Held" } as const;
+
 const SOURCE_LABELS = { template: "Template", customized: "Changed for this retreat", "one-off": "Only this retreat" } as const;
 
 function instantLabel(at: Date, timeZone: string): string {
@@ -48,11 +63,20 @@ async function RetreatCommsLoader({ params }: { params: Promise<{ id: string }> 
   const gate = await requireAdmin(supabase);
   if ("error" in gate) notFound();
 
-  const [{ data: templates }, { data: rows }, ctx] = await Promise.all([
+  const [{ data: templates }, { data: rows }, ctx, { data: settings }, { data: sendRows }] = await Promise.all([
     supabase.from("retreat_comm_templates").select(COMM_TEMPLATE_COLUMNS),
     supabase.from("retreat_comms").select(RETREAT_COMM_COLUMNS).eq("event_id", eventId),
     loadRetreatCommContext(supabase, eventId),
+    supabase.from("retreat_settings").select("comm_sending_from").maybeSingle(),
+    supabase
+      .from("retreat_comm_sends")
+      .select("id, comm_key, user_id, to_address, status, kind, reason, occurrence_at, sent_at, updated_at")
+      .eq("event_id", eventId)
+      .order("updated_at", { ascending: false })
+      .limit(2000),
   ]);
+  const sendingOn = Boolean(settings?.comm_sending_from);
+  const sends = (sendRows ?? []) as SendRow[];
   if (!ctx) notFound();
   const comms = resolveRetreatComms((templates ?? []) as CommTemplateRow[], (rows ?? []) as RetreatCommRow[]);
   const tz = ctx.retreat.timezone;
@@ -78,10 +102,15 @@ async function RetreatCommsLoader({ params }: { params: Promise<{ id: string }> 
           </Link>
           ; change one here and only this retreat gets your version.
         </p>
-        <p className="rounded-md bg-accent p-3 text-foreground">
-          Automatic sending isn&apos;t switched on yet. For now this page plans and checks them: preview each one as a real
-          person gets it, and send yourself a test.
-        </p>
+        {!sendingOn && (
+          <p className="rounded-md bg-accent p-3 text-foreground">
+            Automatic sending is off (switch it on in the{" "}
+            <Link href="/protected/admin/retreats/communications" className="underline underline-offset-4">
+              library
+            </Link>
+            ), so nothing below goes out on its own yet.
+          </p>
+        )}
         {held.length > 0 && (
           <p className="rounded-md bg-amber-50 p-3 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
             {held.length} {held.length === 1 ? "communication has" : "communications have"} something that would hold {held.length === 1 ? "it" : "them"} back. See below.
@@ -103,6 +132,12 @@ async function RetreatCommsLoader({ params }: { params: Promise<{ id: string }> 
             const c = comm.content;
             const times = sendTimes(c, ctx.anchors, tz);
             const { issues, recipients } = commIssues(c, ctx);
+            const history = sends.filter((x) => x.comm_key === comm.key);
+            const count = (st: SendRow["status"]) => history.filter((x) => x.status === st).length;
+            const nameOf = (x: SendRow) => {
+              const p = ctx.people.find((q) => q.userId === x.user_id);
+              return p ? `${p.firstName} ${p.lastName}`.trim() : (x.to_address ?? "Someone no longer at the retreat");
+            };
             const people = recipients.map((p) => ({
               userId: p.userId,
               label: `${p.firstName} ${p.lastName}`.trim() + (p.participant ? "" : ` (${p.roleNames.join(", ") || "volunteer"})`),
@@ -146,6 +181,29 @@ async function RetreatCommsLoader({ params }: { params: Promise<{ id: string }> 
                       </li>
                     ))}
                   </ul>
+                )}
+                {history.length > 0 && (
+                  <details className="text-sm">
+                    <summary className="cursor-pointer text-muted-foreground">
+                      Sent {count("sent")}
+                      {count("held") > 0 && ` · held ${count("held")}`}
+                      {count("failed") > 0 && ` · failed ${count("failed")}`}
+                      {count("sending") > 0 && ` · sending ${count("sending")}`}
+                    </summary>
+                    <ul className="mt-2 flex flex-col gap-1">
+                      {history.map((x) => (
+                        <li key={x.id} className="flex flex-wrap gap-x-2">
+                          <span className="font-medium">{nameOf(x)}</span>
+                          <span className={x.status === "sent" ? "text-muted-foreground" : "text-amber-700 dark:text-amber-400"}>
+                            {STATUS_LABELS[x.status]}
+                            {x.kind !== "scheduled" && ` (${x.kind === "manual" ? "sent by hand" : "caught up"})`}
+                          </span>
+                          <span className="text-muted-foreground">{instantLabel(new Date(x.sent_at ?? x.updated_at), tz)}</span>
+                          {x.reason && x.status !== "sent" && <span className="text-muted-foreground">· {x.reason}</span>}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
                 )}
                 <div className="flex flex-wrap items-start gap-2">
                   <CommPreviewPanel eventId={eventId} commKey={comm.key} people={people} />

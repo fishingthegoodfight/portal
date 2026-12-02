@@ -1,0 +1,333 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+import { adminNotificationRecipients, sendRetreatCommEmail, sendRetreatEmail } from "@/lib/email/send";
+import { escapeHtml, wrapHtml } from "@/lib/email/templates";
+import { getSiteUrl } from "@/lib/site-url";
+import {
+  COMM_TEMPLATE_COLUMNS,
+  RETREAT_COMM_COLUMNS,
+  resolveRetreatComms,
+  sendTimes,
+  sendTimesFrom,
+  type CommContent,
+  type CommTemplateRow,
+  type ResolvedComm,
+  type RetreatCommRow,
+} from "@/lib/retreat-comms";
+import {
+  loadRetreatCommContext,
+  recipientsFor,
+  renderComm,
+  senderFor,
+  valuesFor,
+  type CommPerson,
+  type CommSenderInfo,
+  type RetreatCommContext,
+} from "@/lib/retreat-comm-data";
+import { fieldLabel } from "@/lib/retreat-comm-merge";
+
+/**
+ * Sends retreat communications as they come due: every 5 minutes, from
+ * /api/cron/retreat-comms, with the service role. Nothing goes out until
+ * automatic sending is switched on (retreat_settings.comm_sending_from),
+ * and nothing scheduled before that moment ever goes.
+ *
+ * For each communication, only its latest scheduled send that has come due
+ * counts (an earlier repeat that was missed isn't sent late):
+ *   - someone who was there by then gets it, for up to GRACE after (so a
+ *     message held for an empty field still goes once it's filled in);
+ *   - someone who joined after it (a late registration, a volunteer added
+ *     later) gets it as a catch-up, if the communication says so and they
+ *     haven't had any send of it.
+ * Every send is a row in retreat_comm_sends, claimed before it goes (the
+ * unique key stops a second copy). A problem (no sender, an empty field,
+ * no email) holds that person's copy and emails the admins once.
+ *
+ * Texts aren't sent yet (part 3).
+ */
+
+const GRACE_MS = 48 * 3_600_000;
+const MAX_ATTEMPTS = 3;
+
+type SendRow = {
+  id: number;
+  comm_key: string;
+  occurrence_at: string;
+  user_id: string | null;
+  status: "sending" | "sent" | "failed" | "held";
+  attempts: number;
+};
+
+export type CommRunSummary = {
+  off?: true;
+  retreats: number;
+  sent: number;
+  held: number;
+  failed: number;
+  stoppedEarly: boolean;
+  errors: string[];
+};
+
+type HeldNotice = { retreat: string; eventId: number; comm: string; person: string; reason: string };
+
+const fullName = (p: { firstName: string; lastName: string }) => `${p.firstName} ${p.lastName}`.trim() || "Someone";
+
+/** Why this person's copy can't go, or null. */
+function holdReason(c: CommContent, sender: CommSenderInfo | null, person: CommPerson, missing: string[]): string | null {
+  if (!sender) return c.sender === "default" ? "No default sender is set" : "Nobody has the sender's role at this retreat";
+  if (!person.email) return "They have no email address";
+  if (missing.length) return `Empty: ${missing.map(fieldLabel).join(", ")}`;
+  return null;
+}
+
+/**
+ * Sends one communication to one person now, logging it under
+ * (comm, occurrence). Claims the row first: returns "skipped" when another
+ * run has it or it's already gone. Also used for an admin's "send now".
+ */
+export async function sendCommToPerson(
+  admin: SupabaseClient,
+  ctx: RetreatCommContext,
+  comm: ResolvedComm,
+  person: CommPerson,
+  occurrenceAt: string,
+  kind: "scheduled" | "catch_up" | "manual",
+  existing: SendRow | null,
+): Promise<{ result: "sent" | "held" | "failed" | "skipped"; reason?: string; newHold?: boolean }> {
+  const c = comm.content;
+  const sender = senderFor(c, ctx);
+  const out = renderComm(c, valuesFor(ctx, person, sender));
+  const base = {
+    event_id: ctx.retreat.id,
+    comm_key: comm.key,
+    comm_name: c.name,
+    channel: c.channel,
+    occurrence_at: occurrenceAt,
+    kind,
+    user_id: person.userId,
+    to_address: person.email,
+    sender_name: sender?.name ?? null,
+    subject: out.subject || null,
+    body: out.text,
+    updated_at: new Date().toISOString(),
+  };
+
+  const reason = holdReason(c, sender, person, out.missing);
+  if (reason) {
+    if (existing) {
+      if (existing.status !== "held") return { result: "skipped" };
+      await admin.from("retreat_comm_sends").update({ ...base, reason }).eq("id", existing.id).eq("status", "held");
+      return { result: "held", reason, newHold: false };
+    }
+    const { error } = await admin.from("retreat_comm_sends").insert({ ...base, status: "held", reason });
+    // A conflict: another run logged it first.
+    if (error) return { result: "skipped" };
+    return { result: "held", reason, newHold: true };
+  }
+
+  // Claim it.
+  let id: number;
+  if (existing) {
+    const { data } = await admin
+      .from("retreat_comm_sends")
+      .update({ ...base, status: "sending", reason: null })
+      .eq("id", existing.id)
+      .in("status", ["held", "failed"])
+      .lt("attempts", MAX_ATTEMPTS)
+      .select("id, attempts")
+      .maybeSingle();
+    if (!data) return { result: "skipped" };
+    id = data.id as number;
+  } else {
+    const { data, error } = await admin
+      .from("retreat_comm_sends")
+      .insert({ ...base, status: "sending" })
+      .select("id")
+      .maybeSingle();
+    if (error || !data) return { result: "skipped" };
+    id = data.id as number;
+  }
+
+  try {
+    await sendRetreatCommEmail({
+      to: person.email as string,
+      senderName: (sender as CommSenderInfo).name || "Fishing the Good Fight",
+      senderEmail: (sender as CommSenderInfo).email,
+      subject: out.subject,
+      html: out.html as string,
+      text: out.text,
+    });
+    const now = new Date().toISOString();
+    await admin
+      .from("retreat_comm_sends")
+      .update({ status: "sent", sent_at: now, updated_at: now, attempts: (existing?.attempts ?? 0) + 1 })
+      .eq("id", id);
+    return { result: "sent" };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await admin
+      .from("retreat_comm_sends")
+      .update({ status: "failed", reason: message.slice(0, 500), attempts: (existing?.attempts ?? 0) + 1, updated_at: new Date().toISOString() })
+      .eq("id", id);
+    return { result: "failed", reason: message };
+  }
+}
+
+/** The scheduled sends of one communication for one person (a
+ * registration-anchored one counts from their own registration). */
+function occurrencesFor(c: CommContent, ctx: RetreatCommContext, person: CommPerson, retreatTimes: Date[] | null): Date[] {
+  if (c.anchor !== "registration") return retreatTimes ?? [];
+  return person.registeredOn ? sendTimesFrom(c, person.registeredOn, ctx.retreat.timezone) : [];
+}
+
+export async function runRetreatComms(
+  admin: SupabaseClient,
+  { now, deadline }: { now: Date; deadline: number },
+): Promise<CommRunSummary> {
+  const summary: CommRunSummary = { retreats: 0, sent: 0, held: 0, failed: 0, stoppedEarly: false, errors: [] };
+  const { data: settings } = await admin.from("retreat_settings").select("comm_sending_from").maybeSingle();
+  const fromIso = settings?.comm_sending_from as string | null | undefined;
+  if (!fromIso) return { ...summary, off: true };
+  const sendingFrom = new Date(fromIso).getTime();
+  const nowMs = now.getTime();
+
+  // Anything that could have a send due: up to a year either side.
+  const yearMs = 370 * 86_400_000;
+  const { data: retreats, error } = await admin
+    .from("events")
+    .select("id, starts_at, ends_at")
+    .eq("kind", "retreat")
+    .neq("status", "cancelled")
+    .lt("starts_at", new Date(nowMs + yearMs).toISOString())
+    .gt("starts_at", new Date(nowMs - yearMs - 30 * 86_400_000).toISOString());
+  if (error) throw new Error(`loading retreats: ${error.message}`);
+  const { data: templates, error: tError } = await admin.from("retreat_comm_templates").select(COMM_TEMPLATE_COLUMNS);
+  if (tError) throw new Error(`loading templates: ${tError.message}`);
+
+  const held: HeldNotice[] = [];
+
+  for (const { id: eventId } of (retreats ?? []) as { id: number }[]) {
+    if (Date.now() > deadline) {
+      summary.stoppedEarly = true;
+      break;
+    }
+    const [{ data: rows }, ctx] = await Promise.all([
+      admin.from("retreat_comms").select(RETREAT_COMM_COLUMNS).eq("event_id", eventId),
+      loadRetreatCommContext(admin, eventId),
+    ]);
+    if (!ctx) continue;
+    const comms = resolveRetreatComms((templates ?? []) as CommTemplateRow[], (rows ?? []) as RetreatCommRow[]).filter(
+      (c) => !c.disabled && c.content.channel === "email",
+    );
+    if (comms.length === 0) continue;
+
+    // Is anything due at all? Skip the log read when not.
+    const anyDue = comms.some((comm) => {
+      if (comm.content.anchor === "registration") return true;
+      return (sendTimes(comm.content, ctx.anchors, ctx.retreat.timezone) ?? []).some((t) => t.getTime() <= nowMs);
+    });
+    if (!anyDue) continue;
+    summary.retreats++;
+
+    const { data: logRows, error: logError } = await admin
+      .from("retreat_comm_sends")
+      .select("id, comm_key, occurrence_at, user_id, status, attempts")
+      .eq("event_id", eventId)
+      .neq("kind", "manual");
+    if (logError) {
+      summary.errors.push(`retreat ${eventId}: ${logError.message}`);
+      continue;
+    }
+    const log = (logRows ?? []) as SendRow[];
+    const byKey = new Map(log.map((r) => [`${r.comm_key}|${new Date(r.occurrence_at).getTime()}|${r.user_id}`, r]));
+    const hadAny = new Set(log.map((r) => `${r.comm_key}|${r.user_id}`));
+
+    for (const comm of comms) {
+      const c = comm.content;
+      const retreatTimes = sendTimes(c, ctx.anchors, ctx.retreat.timezone);
+      for (const person of recipientsFor(c, ctx)) {
+        if (Date.now() > deadline) {
+          summary.stoppedEarly = true;
+          break;
+        }
+        const due = occurrencesFor(c, ctx, person, retreatTimes).filter((t) => t.getTime() <= nowMs);
+        if (due.length === 0) continue;
+        const latest = due[due.length - 1];
+        const latestMs = latest.getTime();
+        const existing = byKey.get(`${comm.key}|${latestMs}|${person.userId}`) ?? null;
+        if (existing && (existing.status === "sent" || existing.status === "sending")) continue;
+        if (existing && existing.status === "failed" && existing.attempts >= MAX_ATTEMPTS) continue;
+
+        const joinedMs = person.joinedAt ? new Date(person.joinedAt).getTime() : null;
+        const lateJoiner = joinedMs != null && joinedMs > latestMs && c.anchor !== "registration";
+        let kind: "scheduled" | "catch_up";
+        if (!lateJoiner) {
+          if (latestMs < sendingFrom || nowMs - latestMs > GRACE_MS) continue;
+          kind = "scheduled";
+        } else {
+          if (!c.catch_up || (joinedMs as number) < sendingFrom) continue;
+          if (!existing && hadAny.has(`${comm.key}|${person.userId}`)) continue;
+          if (nowMs - (joinedMs as number) > GRACE_MS) continue;
+          kind = "catch_up";
+        }
+
+        const r = await sendCommToPerson(admin, ctx, comm, person, latest.toISOString(), kind, existing);
+        if (r.result === "sent") summary.sent++;
+        if (r.result === "failed") {
+          summary.failed++;
+          summary.errors.push(`retreat ${eventId} ${comm.key} → ${person.userId}: ${r.reason}`);
+        }
+        if (r.result === "held") {
+          summary.held++;
+          if (r.newHold) {
+            held.push({ retreat: ctx.retreat.name, eventId, comm: c.name, person: fullName(person), reason: r.reason ?? "" });
+          }
+        }
+      }
+    }
+  }
+
+  if (held.length) await emailHeldNotice(admin, held);
+  return summary;
+}
+
+/** Tells the admins (and the default sender) what's being held, once per held copy. */
+async function emailHeldNotice(admin: SupabaseClient, held: HeldNotice[]): Promise<void> {
+  const { data: settings } = await admin.from("retreat_settings").select("comm_default_sender_id").maybeSingle();
+  let senderEmail: string | null = null;
+  if (settings?.comm_default_sender_id) {
+    const { data } = await admin.from("profiles").select("email").eq("id", settings.comm_default_sender_id).maybeSingle();
+    senderEmail = (data?.email as string | null) ?? null;
+  }
+  const to = [...new Set([...adminNotificationRecipients(), ...(senderEmail ? [senderEmail] : [])].map((e) => e.toLowerCase()))];
+  if (to.length === 0) return;
+
+  // Grouped: one line per retreat + communication + reason.
+  const groups = new Map<string, { eventId: number; retreat: string; comm: string; reason: string; people: string[] }>();
+  for (const h of held) {
+    const key = `${h.eventId}|${h.comm}|${h.reason}`;
+    const g = groups.get(key) ?? { eventId: h.eventId, retreat: h.retreat, comm: h.comm, reason: h.reason, people: [] };
+    g.people.push(h.person);
+    groups.set(key, g);
+  }
+  const lines = [...groups.values()].map((g) => ({
+    text: `${g.retreat}: “${g.comm}” for ${g.people.join(", ")}. ${g.reason}.`,
+    url: `${getSiteUrl()}/protected/admin/retreats/${g.eventId}/communications`,
+  }));
+  const subject = `Held: ${held.length} retreat ${held.length === 1 ? "message" : "messages"} couldn't go out`;
+  const intro = "These retreat messages are being held instead of sent. Once the problem's fixed they go out on their own, for up to 2 days after they were due.";
+  const html = wrapHtml(
+    [
+      `<p style="margin:0 0 16px;">${escapeHtml(intro)}</p>`,
+      ...lines.map(
+        (l) => `<p style="margin:0 0 12px;">${escapeHtml(l.text)}<br><a href="${escapeHtml(l.url)}" style="color:#166534;">Open the retreat's communications</a></p>`,
+      ),
+    ].join("\n"),
+  );
+  const text = [intro, "", ...lines.flatMap((l) => [l.text, l.url, ""])].join("\n");
+  try {
+    await sendRetreatEmail(to, { subject, html, text });
+  } catch (err) {
+    console.error("[retreat-comms] held notice failed:", err instanceof Error ? err.message : err);
+  }
+}

@@ -31,7 +31,7 @@ import { PriceOptionsIntro } from "@/components/retreats/price-options-intro";
 import { formatPrice, parseDollars, type PriceOption } from "@/lib/retreats";
 import { formatDueDate } from "@/lib/retreat-registration";
 import { money, paymentPlans, type PlanKey } from "@/lib/retreat-payments";
-import { ROOM_REQUEST_INTRO } from "@/lib/retreat-registration";
+import { CONTACT_SHARING_INTRO, CONTACT_SHARING_LABEL, ROOM_REQUEST_INTRO } from "@/lib/retreat-registration";
 import { cn } from "@/lib/utils";
 
 function Step({ n, title, description, children }: { n: number; title: string; description?: string; children: React.ReactNode }) {
@@ -109,6 +109,7 @@ export function RetreatRegistrationForm({
   const [donation, setDonation] = useState("");
   const [roomRequest, setRoomRequest] = useState(false);
   const [roomReason, setRoomReason] = useState("");
+  const [shareContact, setShareContact] = useState(false);
   const [planKey, setPlanKey] = useState<PlanKey>("full");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -184,6 +185,7 @@ export function RetreatRegistrationForm({
           donation,
           roomRequest,
           roomReason,
+          shareContact,
         },
         plan?.key ?? "full",
       );
@@ -347,6 +349,19 @@ export function RetreatRegistrationForm({
             <p className="text-xs text-muted-foreground">Seen only by the retreat staff and admins.</p>
           </div>
         )}
+      </Step>
+
+      <Step n={++n} title="Staying in touch" description={CONTACT_SHARING_INTRO}>
+        <label htmlFor="share_contact" className="flex items-start gap-2 text-sm">
+          <Checkbox
+            id="share_contact"
+            className="mt-0.5"
+            checked={shareContact}
+            onCheckedChange={(checked) => setShareContact(checked === true)}
+          />
+          <span>{CONTACT_SHARING_LABEL}</span>
+        </label>
+        <p className="text-xs text-muted-foreground">Optional. You can change this on your retreat page any time before the retreat ends.</p>
       </Step>
 
       {paying && payment.enabled && plan && (
