@@ -44,6 +44,9 @@ export type RosterPerson = {
   userId: string;
   status: string;
   checkedInAt: string | null;
+  /** They checked themselves in with the walk-up QR code
+   * (rsvps.self_checked_in_at): marked so the lead can glance at them. */
+  selfCheckedIn: boolean;
   /** Per-RSVP dietary answer (rsvps.dietary_notes) — free text for
    * organizers, distinct from the profile's on-file default. */
   dietaryNotes: string | null;
@@ -224,7 +227,7 @@ export async function loadEventRoster(
 
   const { data: rsvpRows } = await supabase
     .from("rsvps")
-    .select("id, user_id, status, checked_in_at, dietary_notes, joined_at, offer_expires_at, imported_at")
+    .select("id, user_id, status, checked_in_at, self_checked_in_at, dietary_notes, joined_at, offer_expires_at, imported_at")
     .eq("event_id", eventId)
     .neq("status", "cancelled");
 
@@ -331,6 +334,7 @@ export async function loadEventRoster(
         userId: r.user_id as string,
         status: r.status as string,
         checkedInAt: (r.checked_in_at as string | null) ?? null,
+        selfCheckedIn: r.self_checked_in_at != null,
         dietaryNotes: (r.dietary_notes as string | null) ?? null,
         firstName: (profile?.first_name as string | null) ?? "",
         lastName: (profile?.last_name as string | null) ?? "",

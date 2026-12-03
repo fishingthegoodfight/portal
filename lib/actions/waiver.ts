@@ -2,7 +2,8 @@
 
 import { createClient } from "@/lib/supabase/server";
 import { findProfileByEmail } from "@/lib/profile-lookup";
-import { isAfterEvent } from "@/lib/event-timing";
+import { isCheckInClosed } from "@/lib/event-timing";
+import { emailDomainProblem } from "@/lib/email-domain";
 import { missingCoreFields, type CoreProfileKey } from "@/lib/core-profile";
 import { requireAdmin, requireEventManager } from "@/lib/admin/require-admin";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -129,8 +130,9 @@ export type WalkupLookupResult =
        * form then collapses to their name and asks only for the core fields
        * blank on their record (`missingCore`). Null for someone new. */
       existing: { name: string; missingCore: CoreProfileKey[] } | null;
-      /** The event has ended (isAfterEvent): the form offers no signing in
-       * the portal, only a paper waiver or "No waiver on file". */
+      /** Check-in has closed (isCheckInClosed: the event's end plus its
+       * grace window): the form offers no signing in the portal, only a
+       * paper waiver or "No waiver on file". */
       eventEnded: boolean;
     }
   | { ok: false; error: string };
@@ -170,6 +172,12 @@ export async function walkupLookupAction(
   if (trimmed) {
     profile = await findProfileByEmail(lookup, trimmed);
   }
+  // Someone new gets an account at this address: catch a domain that
+  // can't take mail while they're still at the table.
+  if (trimmed && !profile) {
+    const domainProblem = await emailDomainProblem(trimmed);
+    if (domainProblem) return { ok: false, error: domainProblem };
+  }
 
   let profileFields: Record<string, string> | null = null;
   if (profile) {
@@ -194,7 +202,7 @@ export async function walkupLookupAction(
           missingCore: missingCoreFields(profile),
         }
       : null,
-    eventEnded: isAfterEvent(new Date().toISOString(), {
+    eventEnded: isCheckInClosed(new Date().toISOString(), {
       startsAt: event.starts_at,
       endsAt: event.ends_at,
       timeZone: event.timezone,

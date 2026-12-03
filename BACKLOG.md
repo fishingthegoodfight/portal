@@ -33,7 +33,7 @@ Separately, an **event lead** (`events.lead_user_id`) can manage just that one e
 - **Catch-up:** Setup → **Walk-up welcome emails** lists everyone who should have had it and hasn't. Everyone is ticked by default; you can untick anyone. Nothing sends until an admin confirms. The nine from Oct 5 were sent it on 2026-10-06.
 - **No credential in the email (changed 2026-10-08):** mail scanners were using up the one-time set-password links before people clicked. The welcome now has a "See what's coming up" button (the public `/events` list) and says to use Forgot password when they want to RSVP. That emails a six-digit code while they're at the screen (`/auth/code`; see `lib/one-time-links.ts`).
 
-**Known blind spot:** an email address typed wrong at the walk-up desk. The welcome goes nowhere, nothing in the portal shows it, and a typo looks the same as someone who just hasn't replied. See item 11.
+**Known blind spot:** an email address typed wrong at the walk-up desk. Since 2026-12-03 both walk-up forms suggest fixes for misspelled common domains (`lib/email-typos.ts`), refuse domains that can't take mail (`lib/email-domain.ts`), and read the email back; the roster's **Edit details** can fix the email of a walk-up account never signed in to (`lib/actions/fix-walkup-email.ts`). A wrong name before the @ still goes unnoticed until bounces are surfaced (item 10).
 
 ### 2. Turn on the volunteer opportunities email (done 2026-10-06)
 **Status:** done. It is on and running. The notes below are kept for reference.
@@ -150,7 +150,7 @@ Two `schema-changes.sql` entries from 2026-10-12: "Email from Members and event 
 
 **Known (today it's a warning, not a rule):**
 - **Admin paths warn but let you go ahead:**
-  - the roster's **Add walk-up** warns when the person has a volunteer shift at the event ("volunteer_conflict", `lib/actions/admin-walkup.ts`);
+  - the roster's **Add walk-up** warns when the person has a volunteer shift at the event ("volunteer_conflict", `lib/walkup-core.ts`);
   - **Add volunteer** warns when they have an RSVP ("has_rsvp", `lib/actions/admin-volunteer-signup.ts`).
   - Both offer "add anyway".
 - **Self-service sign-up:** check what self RSVP (`rsvp_to_event`) and self shift sign-up do when the other already exists.

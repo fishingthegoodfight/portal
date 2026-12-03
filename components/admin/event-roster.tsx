@@ -6,6 +6,9 @@ import Link from "next/link";
 
 import { createClient } from "@/lib/supabase/client";
 import { removePaperWaiverAction } from "@/lib/actions/admin-walkup";
+import { fixWalkupEmailAction } from "@/lib/actions/fix-walkup-email";
+import { EmailTypoHint } from "@/components/email-typo-hint";
+import { isEmailAddress } from "@/lib/profile-email";
 import { updateRosterPersonDetailsAction } from "@/lib/actions/roster-person";
 import { adminOfferSpotAction, adminRemoveRsvpAction } from "@/lib/actions/admin-waitlist";
 import { CancelEventDialog } from "@/components/admin/cancel-event-dialog";
@@ -35,6 +38,7 @@ import type {
 import { spotsLeft as computeSpotsLeft } from "@/lib/event-capacity";
 import { RosterAddVolunteerDialog } from "@/components/admin/roster-add-volunteer-dialog";
 import { RosterWalkupDialog } from "@/components/admin/roster-walkup-dialog";
+import { WalkupQrDialog } from "@/components/admin/walkup-qr-dialog";
 import { RosterHealthLine, type RosterHealth } from "@/components/admin/roster-health";
 import { clearsPracticalCheck, practicalCheckSummary, type PracticalCheck } from "@/lib/practical-checks";
 import type { Chapter } from "@/lib/chapters";
@@ -62,6 +66,8 @@ export function EventRoster({
   seriesId,
   volunteersCancelledWithEvent,
   share,
+  selfCheckIn,
+  emailFixableUserIds = [],
   canSaveAsTemplate = false,
   canRemovePaperWaiver = false,
   canCancel = false,
@@ -103,6 +109,12 @@ export function EventRoster({
    * element — an element made by the server page and dropped in among this
    * component's children was what React's "unique key" warning was about. */
   share: { url: string; slug: string; published: boolean };
+  /** The walk-up self check-in QR code (lib/self-checkin.ts): its URL and
+   * when it works. Null where there's none (a retreat). */
+  selfCheckIn: { url: string; windowLabel: string } | null;
+  /** Roster people whose email "Edit details" may correct: accounts made at
+   * a walk-up and never signed in to (walkupEmailFixable). */
+  emailFixableUserIds?: string[];
   /** Templates are admin-only setup, so a chapter lead doesn't get "Save as
    * template". */
   canSaveAsTemplate?: boolean;
@@ -251,6 +263,7 @@ export function EventRoster({
   const [checkInError, setCheckInError] = useState<string | null>(null);
 
   const [showWalkupForm, setShowWalkupForm] = useState(false);
+  const [showWalkupQr, setShowWalkupQr] = useState(false);
 
   const [showAddVolunteerForm, setShowAddVolunteerForm] = useState(false);
   // The event's sections whose answers the volunteer rows show — volunteers
@@ -432,6 +445,11 @@ export function EventRoster({
             <Button className="h-11 sm:px-6" onClick={() => setShowWalkupForm(true)}>
               Add walk-up
             </Button>
+            {selfCheckIn && (
+              <Button className="h-11 sm:px-6" variant="outline" onClick={() => setShowWalkupQr(true)}>
+                Walk-up QR code
+              </Button>
+            )}
             {volunteerRoles.length > 0 && (
               <Button className="h-11 sm:px-6" variant="outline" onClick={() => setShowAddVolunteerForm(true)}>
                 Add volunteer
@@ -594,7 +612,12 @@ export function EventRoster({
                     confirming={pendingRemoval?.rsvpId === person.rsvpId}
                     onRemovePaperWaiver={canRemovePaperWaiver ? removePaperWaiver : undefined}
                     editDetails={
-                      <EditDetails eventId={eventId} person={person} onSaved={() => router.refresh()} />
+                      <EditDetails
+                        eventId={eventId}
+                        person={person}
+                        emailFixable={emailFixableUserIds.includes(person.userId)}
+                        onSaved={() => router.refresh()}
+                      />
                     }
                     health={
                       <RosterHealthLine
@@ -728,7 +751,16 @@ export function EventRoster({
           eventId={eventId}
           registrationSectionIds={registrationSectionIds}
           chapters={chapters}
+          defaultChapter={eventCard.chapter}
           onClose={() => setShowWalkupForm(false)}
+        />
+      )}
+      {showWalkupQr && selfCheckIn && (
+        <WalkupQrDialog
+          url={selfCheckIn.url}
+          eventName={eventCard.name}
+          windowLabel={selfCheckIn.windowLabel}
+          onClose={() => setShowWalkupQr(false)}
         />
       )}
     </div>
@@ -1009,6 +1041,11 @@ function RosterRow({
           collectsDietary={collectsDietary}
         />
         <CheckInTime at={person.checkedInAt} timing={timing} />
+        {person.selfCheckedIn && (
+          <span className="text-xs font-medium text-sky-700 dark:text-sky-400">
+            Checked themselves in with the walk-up QR code
+          </span>
+        )}
       </div>
       <div className="flex shrink-0 items-center gap-2">
         <Button
@@ -1139,39 +1176,53 @@ function VolunteerRosterRow({
  * to their profile. Name and phone only — everything else stays theirs to
  * change. For whoever manages the event, its own lead included; the action
  * checks the same (updateRosterPersonDetailsAction).
+ *
+ * Email too, for an account made at a walk-up that nobody has signed in to
+ * yet (`emailFixable`): the typo'd-at-the-table case. It changes their
+ * login email and re-queues their welcome (fixWalkupEmailAction).
  */
 function EditDetails({
   eventId,
   person,
+  emailFixable = false,
   onSaved,
 }: {
   eventId: number;
-  person: { userId: string; firstName: string; lastName: string; phone: string };
+  person: { userId: string; firstName: string; lastName: string; phone: string; email?: string };
+  emailFixable?: boolean;
   onSaved: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
+  // What "Fix email" said after saving (when their welcome will go).
+  const [note, setNote] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const id = (field: string) => `edit_details_${person.userId}_${field}`;
 
   if (!open) {
     return (
-      <button
-        type="button"
-        className="w-fit text-xs text-muted-foreground underline underline-offset-4"
-        onClick={() => {
-          setFirstName(person.firstName);
-          setLastName(person.lastName);
-          setPhone(person.phone);
-          setError(null);
-          setOpen(true);
-        }}
-      >
-        Edit details
-      </button>
+      <>
+        <button
+          type="button"
+          className="w-fit text-xs text-muted-foreground underline underline-offset-4"
+          onClick={() => {
+            setFirstName(person.firstName);
+            setLastName(person.lastName);
+            setPhone(person.phone);
+            setEmail(person.email ?? "");
+            setError(null);
+            setNote(null);
+            setOpen(true);
+          }}
+        >
+          {emailFixable ? "Edit details or fix email" : "Edit details"}
+        </button>
+        {note && <span className="text-xs text-green-700 dark:text-green-400">{note}</span>}
+      </>
     );
   }
 
@@ -1190,6 +1241,14 @@ function EditDetails({
       if (!result.ok) {
         setError(result.error);
         return;
+      }
+      if (emailFixable && email.trim().toLowerCase() !== (person.email ?? "").trim().toLowerCase()) {
+        const fixed = await fixWalkupEmailAction(eventId, person.userId, email);
+        if (!fixed.ok) {
+          setError(fixed.error);
+          return;
+        }
+        setNote(fixed.note);
       }
       setOpen(false);
       onSaved();
@@ -1225,6 +1284,24 @@ function EditDetails({
             onChange={(e) => setPhone(formatPhoneNumber(e.target.value))}
           />
         </div>
+        {emailFixable && (
+          <div className="grid gap-1">
+            <Label htmlFor={id("email")} className="text-xs">Email</Label>
+            <Input
+              id={id("email")}
+              type="email"
+              required
+              autoComplete="off"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
+            {isEmailAddress(email) && <EmailTypoHint email={email} onUse={setEmail} />}
+            <p className="text-xs text-muted-foreground">
+              Made at a walk-up and never signed in to, so a mistyped email can be fixed here. It&apos;s their
+              login, and their welcome email goes to the new one.
+            </p>
+          </div>
+        )}
         <p className="text-xs text-muted-foreground">
           Changes their profile, so it shows this way on every roster.
         </p>

@@ -12,6 +12,10 @@ import { DeleteEventSection } from "@/components/admin/delete-event-section";
 import { eventsWithRegistrations } from "@/lib/admin/event-delete";
 import { publicEventPath } from "@/lib/event-slug";
 import { getSiteUrl } from "@/lib/site-url";
+import { selfCheckInPath } from "@/lib/self-checkin-token";
+import { selfCheckinWindowLabel } from "@/lib/self-checkin";
+import { walkupEmailFixable } from "@/lib/walkup-email-fix";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { loadHealthMarkers, loadHealthStatus } from "@/lib/health-access";
 import { loadLatestPracticalChecks } from "@/lib/admin/practical-checks";
 import { loadChapters } from "@/lib/chapters";
@@ -77,6 +81,15 @@ async function AdminEventLoader({ params }: { params: Promise<{ id: string }> })
       .limit(1),
     supabase.from("events").select("kind, photo_path").eq("id", eventId).maybeSingle(),
   ]);
+  // Walk-up accounts never signed in to: "Edit details" can fix their email.
+  // Read with the service role (auth.users); the layout has already checked
+  // can_manage_event.
+  const emailFixable = await (async () => walkupEmailFixable(createAdminClient(), roster.map((p) => p.userId)))().catch(
+    (err) => {
+      console.error(`[fix-email] event ${eventId}: loading fixable emails failed:`, err);
+      return new Set<string>();
+    },
+  );
   const autoAssignment = (autoAssigned ?? []).find((a) => a.user_id === event.lead_user_id);
   const offeredCount = waitlist.filter((w) => w.status === "offered").length;
   // Only needed for the restore dialog — shifts don't come back on restore.
@@ -147,6 +160,19 @@ async function AdminEventLoader({ params }: { params: Promise<{ id: string }> })
           status: Object.fromEntries(healthStatus),
           markers: healthMarkers ? Object.fromEntries(healthMarkers) : null,
         }}
+        emailFixableUserIds={[...emailFixable]}
+        selfCheckIn={
+          kindRow?.kind === "retreat"
+            ? null
+            : {
+                url: `${getSiteUrl()}${selfCheckInPath(event.id)}`,
+                windowLabel: selfCheckinWindowLabel({
+                  startsAt: event.starts_at,
+                  endsAt: event.ends_at,
+                  timeZone: event.timezone,
+                }),
+              }
+        }
         share={{
           url: `${getSiteUrl()}${publicEventPath(event.slug)}`,
           slug: event.slug,

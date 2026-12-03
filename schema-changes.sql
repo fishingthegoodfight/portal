@@ -21135,3 +21135,128 @@ alter table public.retreat_comm_sends
 create index if not exists retreat_comm_sends_text_replies_idx
   on public.retreat_comm_sends (user_id, sent_at desc)
   where via = 'text' and status = 'sent';
+
+
+-- =============================================================================
+-- 2026-12-03 — Walk-up self check-in by QR code
+-- =============================================================================
+-- Run 2026-12-03, before the matching code was pushed to main.
+--
+-- The roster's "Walk-up QR code" shows a code that opens /check-in/<token>
+-- on the walk-up's own phone. They type their email, fill in only what isn't
+-- on file, sign the waiver, and are added to the roster checked in, the same
+-- as the lead's Add walk-up (lib/walkup-core.ts) but without the lead typing
+-- anything. Several people can check in at once.
+--
+-- Nobody is signed in on that page, so the app does the work with the
+-- service role, after checking the QR's token and the check-in window (3
+-- hours before the start until 3 hours after the end: lib/event-timing.ts).
+--
+-- rsvps.self_checked_in_at: when they checked themselves in by QR code. The
+--   roster marks those rows "Checked in by QR code" so the lead can glance
+--   at who came in that way. Set only by self_checkin_rsvp.
+--
+-- self_checkin_rsvp(event, profile): the RSVP write, service role only.
+--   Same checks as admin_upsert_walkup_rsvp (scheduled event, waiver signed,
+--   registration complete, a spot), minus anything that needs a lead: no
+--   paper waiver, no "no waiver on file", no going over capacity
+--   ('capacity_exceeded' sends them to the check-in table). Not for
+--   retreats. Someone already checked in keeps their first check-in time.
+--
+-- No new tables (a column on rsvps), so no new grants. Safe to re-run.
+
+begin;
+
+alter table public.rsvps add column if not exists self_checked_in_at timestamptz;
+
+create or replace function public.self_checkin_rsvp(
+  p_event_id bigint,
+  p_profile_id uuid
+)
+returns text
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_rsvp_id bigint;
+  v_existing_status text;
+  v_checked_in_at timestamptz;
+  v_claimed boolean;
+  v_full boolean;
+begin
+  if not exists (
+    select 1 from public.events
+     where id = p_event_id
+       and status = 'scheduled'
+       and coalesce(kind, '') <> 'retreat'
+  ) then
+    return 'not_open';
+  end if;
+
+  select id, status, checked_in_at into v_rsvp_id, v_existing_status, v_checked_in_at
+    from public.rsvps
+   where event_id = p_event_id and user_id = p_profile_id;
+
+  -- Only a signature in the portal: a paper waiver or "no waiver on file"
+  -- is a lead's call. One already recorded for this RSVP still counts.
+  if not public.has_signed_event_waiver(p_profile_id, p_event_id, 'participant')
+     and not exists (select 1 from public.event_paper_waivers w where w.rsvp_id = v_rsvp_id) then
+    return 'waiver_unsigned';
+  end if;
+
+  if public.registration_incomplete_section(p_profile_id, p_event_id) is not null then
+    return 'registration_incomplete';
+  end if;
+
+  if v_existing_status = 'confirmed' then
+    update public.rsvps
+       set checked_in_at = coalesce(v_checked_in_at, now()),
+           self_checked_in_at = case when v_checked_in_at is null then now() else self_checked_in_at end,
+           updated_at = now()
+     where id = v_rsvp_id;
+    return 'confirmed';
+  end if;
+
+  v_claimed := public.try_claim_event_spot(p_event_id, p_profile_id);
+  if not v_claimed then
+    -- try_claim_event_spot refuses an unpublished event as well as a full
+    -- one. Only a full one stops a self check-in (same sum as its check);
+    -- an unpublished one takes the spot here, as a lead's walk-up does.
+    select e.capacity is not null
+           and coalesce(e.spots_taken, 0) + (
+                 select count(*)
+                   from public.rsvps r
+                  where r.event_id = e.id
+                    and r.status = 'offered'
+                    and r.user_id is distinct from p_profile_id
+               ) >= e.capacity
+      into v_full
+      from public.events e
+     where e.id = p_event_id;
+
+    if v_full then
+      return 'capacity_exceeded';
+    end if;
+
+    update public.events
+       set spots_taken = coalesce(spots_taken, 0) + 1, updated_at = now()
+     where id = p_event_id;
+  end if;
+
+  insert into public.rsvps (event_id, user_id, status, checked_in_at, self_checked_in_at)
+  values (p_event_id, p_profile_id, 'confirmed', now(), now())
+  on conflict (event_id, user_id)
+  do update set status = excluded.status,
+                checked_in_at = excluded.checked_in_at,
+                self_checked_in_at = excluded.self_checked_in_at,
+                offer_expires_at = null,
+                updated_at = now();
+
+  return 'confirmed';
+end $function$;
+
+revoke all on function public.self_checkin_rsvp(bigint, uuid) from public, anon, authenticated;
+grant execute on function public.self_checkin_rsvp(bigint, uuid) to service_role;
+
+commit;

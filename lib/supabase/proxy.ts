@@ -104,6 +104,10 @@ export async function updateSession(request: NextRequest) {
     // Reference forms: the link's one-use token is the only key, checked
     // server-side with the service role (lib/reference-form.ts).
     !request.nextUrl.pathname.startsWith("/reference/") &&
+    // Walk-up self check-in from the roster's QR code: the token is the
+    // key, checked with the service role along with the event's check-in
+    // window (lib/self-checkin.ts).
+    !request.nextUrl.pathname.startsWith("/check-in/") &&
     // Unsubscribe links (the page, and mail clients' one-click POST): the
     // token is the only key, checked with the service role
     // (lib/email-preferences.ts), and all it can do is turn an email off
