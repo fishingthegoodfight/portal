@@ -19,6 +19,7 @@ import {
   type RetreatSession,
 } from "@/lib/retreats";
 import { loadRegionsAndChapters } from "@/lib/chapters";
+import { withStandardSessions } from "@/lib/retreat-builder";
 import { RetreatBuilder, RetreatPublishToggle } from "@/components/admin/retreat-forms";
 import { RegionTag } from "@/components/region-tag";
 import { RetreatAdminNav } from "@/components/admin/retreat-admin-nav";
@@ -165,7 +166,7 @@ async function RetreatSetupLoader({
           fishingLongitude: d?.fishing_longitude == null ? "" : String(d.fishing_longitude),
           saveFishing: false,
           photosUrl: d?.photos_url ?? "",
-          sessions: ((sessions ?? []) as RetreatSession[]).map((s) => {
+          sessions: withStandardSessions(((sessions ?? []) as RetreatSession[]).map((s) => {
             const at = toZonedDateTimeInputs(new Date(s.starts_at), r.timezone);
             return {
               id: s.id,
@@ -176,8 +177,9 @@ async function RetreatSetupLoader({
               meetingUrl: s.meeting_url ?? "",
               audience: s.audience,
               showPublicly: s.show_publicly,
+              standardKey: s.standard_key,
             };
-          }),
+          })),
           prices: prices.map((p) => ({
             id: p.id,
             label: p.label,

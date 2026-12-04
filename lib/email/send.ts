@@ -1260,3 +1260,29 @@ export async function sendRetreatCommEmail(email: {
   });
   return { via: "gmail" };
 }
+
+/** A retreat session's calendar invite, update or cancellation
+ * (lib/retreat-session-invites.ts): the email with its .ics attached. Goes
+ * the ordinary way (EMAIL_PROVIDER), like the RSVP invites. Throws on failure. */
+export async function sendRetreatSessionInviteEmail(email: {
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+  ics: string;
+  method: "REQUEST" | "CANCEL";
+}): Promise<void> {
+  await deliverEmail({
+    to: email.to,
+    subject: email.subject,
+    html: email.html,
+    text: email.text,
+    attachments: [
+      {
+        filename: email.method === "CANCEL" ? "cancelled-meeting.ics" : "meeting.ics",
+        content: Buffer.from(email.ics, "utf-8").toString("base64"),
+        contentType: `text/calendar; method=${email.method}; charset=UTF-8`,
+      },
+    ],
+  });
+}

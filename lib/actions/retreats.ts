@@ -8,6 +8,7 @@ import { isWaiverState, resolveEventWaiver, waiverStateName } from "@/lib/waiver
 import { US_STATES } from "@/lib/us-states";
 import {
   isRetreatAudience,
+  standardSession,
   parseDollars,
   PRICE_OPTION_COLUMNS,
   retreatEventTypeName,
@@ -125,12 +126,22 @@ async function parseBuilder(supabase: Supabase, input: RetreatBuilderInput) {
   // ---- Sessions ----
   if (input.sessions.length > 30) return fail("That's more sessions than a retreat can have (30)");
   const sessions = [];
+  const standardSeen = new Set<string>();
   for (const [i, s] of input.sessions.entries()) {
     const title = s.title.trim();
     const which = title ? `"${title}"` : `Session ${i + 1}`;
+    // A standard meeting keeps its audience; with no date yet it isn't
+    // saved (one that was saved and has its date cleared is removed).
+    const std = s.standardKey ? standardSession(s.standardKey) : null;
+    if (s.standardKey && (!std || standardSeen.has(std.key))) return fail(`${which} isn't a meeting this retreat can have`);
+    if (std) {
+      standardSeen.add(std.key);
+      if (!s.date && !s.startTime && !s.endTime) continue;
+    }
+    const audience = std ? std.audience : s.audience;
     if (!title) return fail(`${which} needs a title`);
     if (title.length > 200) return fail(`${which}'s title is too long`);
-    if (!isRetreatAudience(s.audience)) return fail(`Choose who ${which} is for`);
+    if (!isRetreatAudience(audience)) return fail(`Choose who ${which} is for`);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(s.date) || !/^\d{2}:\d{2}$/.test(s.startTime)) {
       return fail(`Give ${which} a date and start time`);
     }
@@ -146,8 +157,9 @@ async function parseBuilder(supabase: Supabase, input: RetreatBuilderInput) {
       starts_at: sStart.toISOString(),
       ends_at: sEnd?.toISOString() ?? null,
       meeting_url: meeting.url,
-      audience: s.audience,
+      audience,
       show_publicly: s.showPublicly,
+      standard_key: std?.key ?? null,
     });
   }
 

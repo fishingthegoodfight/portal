@@ -143,6 +143,11 @@ function icsUidForEvent(eventId: number): string {
   return `event-${eventId}@fishingthegoodfight.org`;
 }
 
+/** A retreat session's own calendar entry (lib/retreat-session-invites.ts). */
+export function icsUidForRetreatSession(sessionId: number): string {
+  return `retreat-session-${sessionId}@fishingthegoodfight.org`;
+}
+
 /** Distinct namespace from icsUidForEvent — a volunteer shift's .ics is a
  * separate calendar entry from the same person's RSVP invite for the same
  * event, and opportunity ids and event ids are independent sequences that

@@ -122,9 +122,28 @@ export type RetreatSession = {
   audience: RetreatAudience;
   /** Its title, date and time (not the link) are on the public page. */
   show_publicly: boolean;
+  /** One of the meetings every retreat has (STANDARD_SESSIONS), or null. */
+  standard_key: StandardSessionKey | null;
 };
 
-export const RETREAT_SESSION_COLUMNS = "id, title, starts_at, ends_at, meeting_url, audience, show_publicly";
+export const RETREAT_SESSION_COLUMNS = "id, title, starts_at, ends_at, meeting_url, audience, show_publicly, standard_key";
+
+/**
+ * The meetings every retreat has. The builder always shows them (they can't
+ * be removed, and their audience is fixed); each is saved once it has a
+ * date. Everyone a session is for gets a calendar invite
+ * (lib/retreat-session-invites.ts). retreat_sessions.standard_key's check
+ * constraint lists the same keys.
+ */
+export const STANDARD_SESSIONS = [
+  { key: "leadership_briefing", title: "Leadership team briefing", audience: "leadership", showPublicly: false },
+  { key: "team_briefing", title: "All-team briefing", audience: "volunteers", showPublicly: false },
+  { key: "post_retreat_group", title: "Post-retreat group", audience: "participants", showPublicly: true },
+] as const satisfies readonly { key: string; title: string; audience: RetreatAudience; showPublicly: boolean }[];
+
+export type StandardSessionKey = (typeof STANDARD_SESSIONS)[number]["key"];
+
+export const standardSession = (key: string | null | undefined) => STANDARD_SESSIONS.find((s) => s.key === key) ?? null;
 
 export type PriceOption = {
   id: number;

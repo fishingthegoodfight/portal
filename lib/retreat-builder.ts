@@ -1,5 +1,5 @@
 import type { Chapter } from "@/lib/chapters";
-import type { RetreatAudience } from "@/lib/retreats";
+import { STANDARD_SESSIONS, type RetreatAudience, type StandardSessionKey } from "@/lib/retreats";
 
 /**
  * The retreat builder: everything about a retreat on one page, saved with
@@ -29,7 +29,30 @@ export type BuilderSession = {
   audience: RetreatAudience | "";
   /** Title, date and time on the public page (never the link). */
   showPublicly: boolean;
+  /** One of the meetings every retreat has: always listed, audience fixed,
+   * saved once it has a date. */
+  standardKey: StandardSessionKey | null;
 };
+
+/** The sessions as the builder shows them: the standard meetings first (an
+ * unsaved one as a blank row waiting for its date), then the rest. */
+export function withStandardSessions(sessions: BuilderSession[]): BuilderSession[] {
+  const standard = STANDARD_SESSIONS.map(
+    (std): BuilderSession =>
+      sessions.find((s) => s.standardKey === std.key) ?? {
+        id: null,
+        title: std.title,
+        date: "",
+        startTime: "",
+        endTime: "",
+        meetingUrl: "",
+        audience: std.audience,
+        showPublicly: std.showPublicly,
+        standardKey: std.key,
+      },
+  );
+  return [...standard, ...sessions.filter((s) => !s.standardKey)];
+}
 
 export type BuilderPrice = {
   /** retreat_price_options.id, or null for a new one. */

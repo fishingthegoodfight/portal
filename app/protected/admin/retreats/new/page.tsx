@@ -3,7 +3,7 @@ import { Suspense } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { AdminOnlyGate } from "@/components/admin/admin-only-gate";
 import { RetreatBuilder } from "@/components/admin/retreat-forms";
-import { DEFAULT_PRICE_OPTIONS, EMPTY_ADDRESS } from "@/lib/retreat-builder";
+import { DEFAULT_PRICE_OPTIONS, EMPTY_ADDRESS, withStandardSessions } from "@/lib/retreat-builder";
 import { loadRetreatBuilderOptions } from "../options";
 
 async function NewRetreatLoader() {
@@ -29,7 +29,7 @@ async function NewRetreatLoader() {
         fishingLongitude: "",
         saveFishing: true,
         photosUrl: "",
-        sessions: [],
+        sessions: withStandardSessions([]),
         prices: DEFAULT_PRICE_OPTIONS,
         deposit: "",
         balanceDueDate: "",

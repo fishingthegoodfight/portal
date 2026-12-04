@@ -21260,3 +21260,111 @@ revoke all on function public.self_checkin_rsvp(bigint, uuid) from public, anon,
 grant execute on function public.self_checkin_rsvp(bigint, uuid) to service_role;
 
 commit;
+
+
+-- =============================================================================
+-- 2026-12-04 — Retreat standard meetings and their calendar invites
+-- =============================================================================
+-- Every retreat has three meetings: a leadership team briefing, an all-team
+-- briefing and a post-retreat group (lib/retreats.ts STANDARD_SESSIONS).
+-- The retreat builder always lists them; each is saved once it has a date.
+--
+-- 1. retreat_sessions.standard_key: which standard meeting a session is, or
+--    null for any other session. One of each per retreat. Existing sessions
+--    added with the builder's old one-click buttons ("Leadership briefing",
+--    "Volunteer briefing", "Post-retreat group with the therapist") are
+--    marked as the matching standard meeting (the earliest, if a retreat has
+--    two with the same title).
+--
+-- 2. retreat_session_invites: the calendar invites sent for retreat
+--    sessions, one row per session and person, so the scheduler
+--    (lib/retreat-session-invites.ts, from the 5-minute retreat-comms cron)
+--    knows who has which version. It sends an invite to everyone a session
+--    is for, an update when its title, time or link changes, and a
+--    cancellation when the session is removed or the person is no longer on
+--    the retreat. Only for sessions still to come, and only while automatic
+--    sending is on (retreat_settings.comm_sending_from).
+--    session_id has no foreign key on purpose: a removed session's rows
+--    stay, so its cancellations can still go out (they carry the title and
+--    time that were sent).
+--    The app reads and writes it only with the service role, so
+--    authenticated has no policies and no grants; anon nothing.
+--
+-- Run 2026-12-04. Safe to re-run. One transaction.
+
+begin;
+
+-- ---- 1. Standard meetings ------------------------------------------------------------------
+alter table public.retreat_sessions add column if not exists standard_key text;
+
+alter table public.retreat_sessions drop constraint if exists retreat_sessions_standard_key_check;
+alter table public.retreat_sessions add constraint retreat_sessions_standard_key_check
+  check (standard_key is null or standard_key in ('leadership_briefing', 'team_briefing', 'post_retreat_group'));
+
+create unique index if not exists retreat_sessions_one_standard
+  on public.retreat_sessions (event_id, standard_key) where standard_key is not null;
+
+with candidates as (
+  select id, event_id,
+         case
+           when title = 'Leadership briefing' and audience = 'leadership' then 'leadership_briefing'
+           when title = 'Volunteer briefing' and audience = 'volunteers' then 'team_briefing'
+           when title = 'Post-retreat group with the therapist' and audience = 'participants' then 'post_retreat_group'
+         end as k
+    from public.retreat_sessions
+   where standard_key is null
+), firsts as (
+  select distinct on (c.event_id, c.k) c.id, c.k
+    from candidates c
+   where c.k is not null
+     and not exists (
+       select 1 from public.retreat_sessions s where s.event_id = c.event_id and s.standard_key = c.k
+     )
+   order by c.event_id, c.k, c.id
+)
+update public.retreat_sessions s
+   set standard_key = f.k
+  from firsts f
+ where s.id = f.id;
+
+-- ---- 2. Calendar invites ---------------------------------------------------------------------
+create table if not exists public.retreat_session_invites (
+  id bigserial primary key,
+  event_id bigint not null references public.events(id) on delete cascade,
+  -- No foreign key: see above.
+  session_id bigint not null,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  -- 'sent': their calendar has the invite as below. 'cancelled': the
+  -- cancellation went. 'failed': the first invite hasn't gone yet.
+  status text not null check (status in ('sent', 'cancelled', 'failed')),
+  -- What was last sent (or, while 'failed', last tried).
+  title text not null,
+  starts_at timestamptz not null,
+  ends_at timestamptz,
+  meeting_url text,
+  -- Failures of the next send: it's tried 3 times, then left until something
+  -- changes (failed_version says what was tried).
+  attempts integer not null default 0,
+  failed_version text,
+  last_error text,
+  sent_at timestamptz,
+  updated_at timestamptz not null default now(),
+  constraint retreat_session_invites_one unique (session_id, user_id)
+);
+
+create index if not exists retreat_session_invites_event_idx on public.retreat_session_invites (event_id);
+
+alter table public.retreat_session_invites enable row level security;
+-- No policies: service role only.
+
+revoke all on public.retreat_session_invites from anon;
+revoke all on public.retreat_session_invites from authenticated;
+grant all on public.retreat_session_invites to service_role;
+revoke all on sequence public.retreat_session_invites_id_seq from anon, authenticated;
+grant usage, select on sequence public.retreat_session_invites_id_seq to service_role;
+
+commit;
+
+-- ---- Check it (read-only) ---------------------------------------------------------------------
+--   select event_id, standard_key, title, audience from public.retreat_sessions
+--    where standard_key is not null order by event_id, standard_key;

@@ -34,14 +34,6 @@ type Option = { value: string; label: string };
  * time zone follows the region, and the waiver follows the lodging's state.
  */
 
-/** Suggested sessions, one click each to add. The post-retreat group's date
- * and time go on the public page; the briefings are internal. */
-const SESSION_SUGGESTIONS: { title: string; audience: RetreatAudience; showPublicly: boolean }[] = [
-  { title: "Volunteer briefing", audience: "volunteers", showPublicly: false },
-  { title: "Leadership briefing", audience: "leadership", showPublicly: false },
-  { title: "Post-retreat group with the therapist", audience: "participants", showPublicly: true },
-];
-
 type Keyed<T> = T & { key: string };
 let rowKey = 0;
 const nextKey = () => `row${++rowKey}`;
@@ -238,19 +230,20 @@ export function RetreatBuilder({
     setSessions((ss) => ss.map((s) => (s.key === key ? { ...s, ...patch } : s)));
     setSaved(false);
   };
-  const addSession = (s?: (typeof SESSION_SUGGESTIONS)[number]) => {
+  const addSession = () => {
     setSessions((ss) => [
       ...ss,
       {
         key: nextKey(),
         id: null,
-        title: s?.title ?? "",
+        title: "",
         date: "",
         startTime: "",
         endTime: "",
         meetingUrl: "",
-        audience: s?.audience ?? "",
-        showPublicly: s?.showPublicly ?? false,
+        audience: "",
+        showPublicly: false,
+        standardKey: null,
       },
     ]);
     setSaved(false);
@@ -463,9 +456,17 @@ export function RetreatBuilder({
 
       <Section
         title="Virtual sessions"
-        description="Each one is shown, with its meeting link, only to the people it's for. Leadership is the volunteers here as Retreat Lead, Retreat Therapist, Logistics Coordinator, Lead Fishing Instructor or Volunteer Coach. Tick “public” to put a session's date and time (never its link) on the public page."
+        description={
+          <>
+            Each one is shown, with its meeting link, only to the people it&apos;s for, and each of them gets a calendar
+            invite (an updated one if the date, time or link changes, and a cancellation if it&apos;s removed or they
+            leave the retreat). Every retreat has the first three: they go out once they have a date. Leadership is the
+            volunteers here as Retreat Lead, Retreat Therapist, Logistics Coordinator, Lead Fishing Instructor or
+            Volunteer Coach; the all-team briefing is every volunteer in every role, the leadership team included. The post-retreat group&apos;s invite also goes to
+            the retreat therapist. Tick “public” to put a session&apos;s date and time (never its link) on the public page.
+          </>
+        }
       >
-        {sessions.length === 0 && <p className="text-sm text-muted-foreground">No virtual sessions yet.</p>}
         <ol className="flex flex-col gap-3">
           {sessions.map((s) => (
             <li key={s.key} className="flex flex-col gap-3 rounded-md border p-3">
@@ -478,6 +479,7 @@ export function RetreatBuilder({
                     id={`${s.key}_audience`}
                     value={s.audience}
                     onChange={(e) => updateSession(s.key, { audience: e.target.value as RetreatAudience | "" })}
+                    disabled={s.standardKey != null}
                     required
                   >
                     <option value="">Choose…</option>
@@ -491,10 +493,22 @@ export function RetreatBuilder({
               </div>
               <div className="grid gap-3 sm:grid-cols-3">
                 <Field id={`${s.key}_date`} label="Date">
-                  <Input id={`${s.key}_date`} type="date" value={s.date} onChange={(e) => updateSession(s.key, { date: e.target.value })} required />
+                  <Input
+                    id={`${s.key}_date`}
+                    type="date"
+                    value={s.date}
+                    onChange={(e) => updateSession(s.key, { date: e.target.value })}
+                    required={!s.standardKey || Boolean(s.startTime || s.endTime)}
+                  />
                 </Field>
                 <Field id={`${s.key}_start`} label="Starts">
-                  <Input id={`${s.key}_start`} type="time" value={s.startTime} onChange={(e) => updateSession(s.key, { startTime: e.target.value })} required />
+                  <Input
+                    id={`${s.key}_start`}
+                    type="time"
+                    value={s.startTime}
+                    onChange={(e) => updateSession(s.key, { startTime: e.target.value })}
+                    required={!s.standardKey || Boolean(s.date || s.endTime)}
+                  />
                 </Field>
                 <Field id={`${s.key}_end`} label="Ends (optional)">
                   <Input id={`${s.key}_end`} type="time" value={s.endTime} onChange={(e) => updateSession(s.key, { endTime: e.target.value })} />
@@ -514,27 +528,26 @@ export function RetreatBuilder({
                   <Checkbox checked={s.showPublicly} onCheckedChange={(c) => updateSession(s.key, { showPublicly: c === true })} />
                   Public: show its date and time on the public page
                 </label>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setSessions((ss) => ss.filter((x) => x.key !== s.key));
-                    setSaved(false);
-                  }}
-                >
-                  Remove
-                </Button>
+                {s.standardKey ? (
+                  !s.date && <span className="text-xs text-muted-foreground">Not scheduled yet: no invites until it has a date.</span>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setSessions((ss) => ss.filter((x) => x.key !== s.key));
+                      setSaved(false);
+                    }}
+                  >
+                    Remove
+                  </Button>
+                )}
               </div>
             </li>
           ))}
         </ol>
         <div className="flex flex-wrap gap-2">
-          {SESSION_SUGGESTIONS.filter((sug) => !sessions.some((s) => s.title === sug.title)).map((sug) => (
-            <Button key={sug.title} type="button" size="sm" variant="outline" onClick={() => addSession(sug)}>
-              Add: {sug.title}
-            </Button>
-          ))}
           <Button type="button" size="sm" variant="outline" onClick={() => addSession()}>
             Add another session
           </Button>
