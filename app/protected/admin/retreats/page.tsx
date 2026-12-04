@@ -135,6 +135,9 @@ export default function AdminRetreatsPage({ searchParams }: { searchParams: Prom
             <Button asChild variant="outline">
               <Link href={`${BASE_PATH}/communications`}>Communications</Link>
             </Button>
+            <Button asChild variant="outline">
+              <Link href={`${BASE_PATH}/import`}>Import past retreats</Link>
+            </Button>
             <Button asChild>
               <Link href={`${BASE_PATH}/new`}>New retreat</Link>
             </Button>
