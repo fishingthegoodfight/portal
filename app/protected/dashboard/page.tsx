@@ -6,7 +6,7 @@ import { loadDashboardModel } from "@/lib/dashboard/load";
 import { computeDashboard, type DashboardScope } from "@/lib/dashboard/metrics";
 import { DashboardView, type ScopeOption } from "@/components/dashboard/dashboard-view";
 
-type DashboardSearchParams = { scope?: string };
+type DashboardSearchParams = { scope?: string; vs?: string };
 
 /** "org", "region:3", "chapter:Denver". */
 function parseScope(value: string | undefined): DashboardScope {
@@ -21,7 +21,7 @@ function parseScope(value: string | undefined): DashboardScope {
 const scopeValue = (s: DashboardScope) => (s.kind === "org" ? "org" : s.kind === "region" ? `region:${s.regionId}` : `chapter:${s.chapter}`);
 
 async function DashboardLoader({ searchParams }: { searchParams: Promise<DashboardSearchParams> }) {
-  const { scope: scopeParam } = await searchParams;
+  const { scope: scopeParam, vs: vsParam } = await searchParams;
   const supabase = await createClient();
   const { data: claims } = await supabase.auth.getClaims();
   const userId = claims?.claims?.sub as string | undefined;
@@ -66,18 +66,26 @@ async function DashboardLoader({ searchParams }: { searchParams: Promise<Dashboa
     scope = isAdmin || ownChapters.length === 0 ? { kind: "org" } : { kind: "chapter", chapter: ownChapters[0] };
   }
 
-  const national = scope.kind === "org" ? null : computeDashboard(model, { kind: "org" }, { national: null, showChapterBreakdown: false });
+  // Compared with: anything they can choose as the main view, other than
+  // that view itself. Without one, a chapter's or region's headline figures
+  // still show the whole organization's beside them.
+  const vsScope = vsParam ? parseScope(vsParam) : null;
+  const versus = vsScope && scopeValue(vsScope) !== scopeValue(scope) && options.some((o) => o.value === scopeValue(vsScope)) ? vsScope : null;
+  const tileScope = versus ?? (scope.kind === "org" ? null : ({ kind: "org" } as DashboardScope));
+  const compare = tileScope ? computeDashboard(model, tileScope, { compare: null, showChapterBreakdown: false }) : null;
   const dashboard = computeDashboard(model, scope, {
-    national,
+    compare,
     // Members by chapter lists every chapter: admins only.
     showChapterBreakdown: isAdmin && scope.kind !== "chapter",
   });
-  const scopeLabel = options.find((o) => o.value === scopeValue(scope))?.label ?? "Whole organization";
+  const labelOf = (s: DashboardScope) => options.find((o) => o.value === scopeValue(s))?.label ?? "Whole organization";
+  const scopeLabel = labelOf(scope);
 
   return (
     <DashboardView
-      key={scopeValue(scope)}
       dashboard={dashboard}
+      versus={versus ? { dashboard: compare!, value: scopeValue(versus), label: labelOf(versus) } : null}
+      tileCompareLabel={tileScope ? labelOf(tileScope) : null}
       options={options}
       scope={scopeValue(scope)}
       scopeLabel={scopeLabel}

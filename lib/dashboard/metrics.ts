@@ -59,6 +59,9 @@ export type TrendChart = {
   /** Counts things that happen during a month, so this month (still
    * going) is left off the chart rather than shown as a drop. */
   ongoing?: boolean;
+  /** Index into the months from which values are still filling in (a
+   * 60-day window not over yet): drawn as a dashed "so far" stretch. */
+  provisionalFrom?: number;
   series: Series[];
 };
 
@@ -74,8 +77,9 @@ export type Kpi = {
   label: string;
   value: number | null;
   unit: Unit;
-  /** The whole organization's figure, shown beside a chapter's or region's. */
-  national?: number | null;
+  /** The same figure for what it's compared with (by default the whole
+   * organization, beside a chapter's or region's). */
+  compare?: number | null;
   detail?: string;
 };
 
@@ -287,7 +291,7 @@ const lastMonths = (months: string[], n: number) => ({ from: Math.max(0, months.
 export function computeDashboard(
   model: DashboardModel,
   scope: DashboardScope,
-  opts: { national: Dashboard | null; showChapterBreakdown: boolean },
+  opts: { compare: Dashboard | null; showChapterBreakdown: boolean },
 ): Dashboard {
   const { months, todayN, settings, chapterRegion } = model;
   const info: MonthInfo[] = months.map((month) => {
@@ -307,10 +311,10 @@ export function computeDashboard(
 
   const inEvents = (e: Ev) => eventIn(scope, e, chapterRegion);
   const people = model.people.filter((p) => personIn(scope, p, chapterRegion));
-  const nationalKpi = (sectionId: string, label: string) =>
-    opts.national?.sections.find((s) => s.id === sectionId)?.kpis.find((k) => k.label === label)?.value ?? null;
+  const compareKpi = (sectionId: string, label: string) =>
+    opts.compare?.sections.find((s) => s.id === sectionId)?.kpis.find((k) => k.label === label)?.value ?? null;
   const withNational = (sectionId: string, kpis: Kpi[]): Kpi[] =>
-    opts.national ? kpis.map((k) => ({ ...k, national: nationalKpi(sectionId, k.label) })) : kpis;
+    opts.compare ? kpis.map((k) => ({ ...k, compare: compareKpi(sectionId, k.label) })) : kpis;
 
   // ================= Attendance (events in scope, participants) =================
   const checkinsByMonth = zeros();
@@ -650,13 +654,21 @@ export function computeDashboard(
   const touchTypes = ["call", "text", "in_person", "email"];
   const typeNames: Record<string, string> = { call: "Calls", text: "Texts", in_person: "In person", email: "Emails" };
   const touchByType = Object.fromEntries(touchTypes.map((t) => [t, zeros()])) as Record<string, number[]>;
+  // Every attempt, its result so far (for the line) ...
   const attempts = zeros();
   const attemptsBack = zeros();
   const baseline = zeros();
   const baselineBack = zeros();
+  // ... and only those whose 60 days are up (for the headline figures).
+  const attemptsDone = zeros();
+  const attemptsDoneBack = zeros();
+  const baselineDone = zeros();
+  const baselineDoneBack = zeros();
+  let openAttempts = 0;
+  let openBack = 0;
   const awayStart = zeros();
   const awayReached = zeros();
-  const outcomeTotals = new Map<string, { n: number; back: number }>();
+  const outcomeTotals = new Map<string, { n: number; back: number; open: number }>();
   for (const p of people) {
     // Every logged outreach, by type.
     for (const t of p.touches) {
@@ -672,17 +684,26 @@ export function computeDashboard(
       const n = countUpTo(p.activity, before);
       if (n === 0 || !AWAY.has(bandOn(p.activity, before, settings)) || before - p.activity[n - 1] > RECENT) continue;
       lastAttempt = t.day;
-      if (t.day + WINDOW > todayN) continue;
       const m = monthIndex(t.day);
       if (m == null) continue;
-      const back = anyIn(p.activity, t.day, t.day + WINDOW);
+      // Still open: its 60 days aren't up, so this is the result so far.
+      const open = t.day + WINDOW > todayN;
+      const back = anyIn(p.activity, t.day, Math.min(t.day + WINDOW, todayN));
       attempts[m]++;
       if (back) attemptsBack[m]++;
-      if (t.day > todayN - 365 - WINDOW) {
+      if (open) {
+        openAttempts++;
+        if (back) openBack++;
+      } else {
+        attemptsDone[m]++;
+        if (back) attemptsDoneBack[m]++;
+      }
+      if (t.day > todayN - 365) {
         const key = t.type === "in_person" ? "reached" : (t.outcome ?? "unknown");
-        const o = outcomeTotals.get(key) ?? { n: 0, back: 0 };
+        const o = outcomeTotals.get(key) ?? { n: 0, back: 0, open: 0 };
         o.n++;
         if (back) o.back++;
+        if (open) o.open++;
         outcomeTotals.set(key, o);
       }
     }
@@ -697,34 +718,47 @@ export function computeDashboard(
       const touchedInMonth = p.touches.some((t) => t.day >= start && t.day <= info[m].end);
       if (touchedInMonth) awayReached[m]++;
       // Comparison: no outreach from 60 days before the month to 60 days into it.
-      if (start + WINDOW > todayN) continue;
+      if (start > todayN) continue;
       if (p.touches.some((t) => t.day >= start - WINDOW && t.day < start + WINDOW)) continue;
+      const back = anyIn(p.activity, before, Math.min(before + WINDOW, todayN));
       baseline[m]++;
-      if (anyIn(p.activity, before, before + WINDOW)) baselineBack[m]++;
+      if (back) baselineBack[m]++;
+      if (start + WINDOW <= todayN) {
+        baselineDone[m]++;
+        if (back) baselineDoneBack[m]++;
+      }
     }
   }
   const reengage = months.map((_, m) => pct(attemptsBack[m], attempts[m]));
   const baselineRate = months.map((_, m) => pct(baselineBack[m], baseline[m]));
   const reach = months.map((_, m) => pct(awayReached[m], awayStart[m]));
   const resolvedOutreach = lastMonths(months.slice(0, Math.max(0, months.length - 2)), 12);
+  // From the month holding the oldest outreach whose 60 days aren't up.
+  const openFrom = monthIndex(todayN - WINDOW + 1) ?? months.length - 1;
   const outcomeNames: Record<string, string> = { reached: "Reached them", message: "Left a message", no_answer: "No answer or no reply", unknown: "Not recorded" };
 
   const outreach: DashboardSection = {
     id: "outreach",
     title: "Outreach and re-engagement",
     description:
-      "Outreach logged in Members. Re-engagement looks at men who were Quiet, Dropped or One visit (and had been to something in the past year) when someone reached out, and whether they checked in within 60 days. Outreach within 60 days of an earlier one counts as the same attempt. The comparison is men in the same situation that nobody reached out to: it's a rough guide, not an experiment.",
+      "Outreach logged in Members. Re-engagement looks at men who were Quiet, Dropped or One visit (and had been to something in the past year) when someone reached out, and whether they checked in within 60 days. Outreach within 60 days of an earlier one counts as the same attempt. Recent outreach whose 60 days aren't up yet shows its result so far. The comparison is men in the same situation that nobody reached out to: it's a rough guide, not an experiment.",
     kpis: withNational("outreach", [
       { label: "Outreach logged", value: sumLast(Object.values(touchByType).reduce((a, v) => a.map((x, i) => x + v[i]), zeros())), unit: "count", detail: "Last 12 months" },
       {
         label: "Came back within 60 days of outreach",
-        value: pct(sumLast(attemptsBack, resolvedOutreach), sumLast(attempts, resolvedOutreach)),
+        value: pct(sumLast(attemptsDoneBack, resolvedOutreach), sumLast(attemptsDone, resolvedOutreach)),
         unit: "percent",
-        detail: `${sumLast(attemptsBack, resolvedOutreach)} of ${sumLast(attempts, resolvedOutreach)} men reached out to`,
+        detail: `${sumLast(attemptsDoneBack, resolvedOutreach)} of ${sumLast(attemptsDone, resolvedOutreach)} men reached out to, last 12 months (60 days up)`,
+      },
+      {
+        label: "Back so far, from the last 60 days' outreach",
+        value: pct(openBack, openAttempts),
+        unit: "percent",
+        detail: `${openBack} of ${openAttempts} men so far; their 60 days aren't up yet`,
       },
       {
         label: "Came back with no outreach",
-        value: pct(sumLast(baselineBack, resolvedOutreach), sumLast(baseline, resolvedOutreach)),
+        value: pct(sumLast(baselineDoneBack, resolvedOutreach), sumLast(baselineDone, resolvedOutreach)),
         unit: "percent",
         detail: "The comparison: men away who weren't reached out to",
       },
@@ -734,13 +768,18 @@ export function computeDashboard(
       {
         id: "by-outcome",
         title: "Came back within 60 days, by how the outreach went",
-        description: "Outreach in the last 12 months whose 60 days are up. How it went is recorded from December 2026 on.",
+        description:
+          "Outreach in the last 12 months, including recent outreach's result so far. How it went is recorded from December 2026 on.",
         unit: "percent",
         bars: ["reached", "message", "no_answer", "unknown"]
           .filter((k) => outcomeTotals.has(k))
           .map((k) => {
             const o = outcomeTotals.get(k)!;
-            return { label: outcomeNames[k], value: pct(o.back, o.n), detail: `${o.back} of ${o.n}` };
+            return {
+              label: outcomeNames[k],
+              value: pct(o.back, o.n),
+              detail: `${o.back} of ${o.n}${o.open ? ` (${o.open} still within their 60 days)` : ""}`,
+            };
           }),
       },
     ],
@@ -748,9 +787,11 @@ export function computeDashboard(
       {
         id: "reengagement",
         title: "Came back within 60 days",
-        description: "By the month of the outreach (or, for the comparison, the month they were away at the start of). The last two months fill in as the 60 days pass.",
+        description:
+          "By the month of the outreach (or, for the comparison, the month they were away at the start of). The dashed stretch is the result so far: those 60 days aren't up yet.",
         unit: "percent",
         kind: "line",
+        provisionalFrom: openFrom,
         series: [
           { key: "outreach", label: "After outreach", values: reengage },
           { key: "none", label: "No outreach", values: baselineRate },
