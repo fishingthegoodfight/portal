@@ -82,3 +82,38 @@
     color-scheme: light;
   }
 }
+
+/* Dashboard charts (components/dashboard): the categorical palette, in a
+   fixed order, validated for color vision deficiency on these surfaces
+   (light #ffffff, dark #0a0a0a). Slot order is what keeps neighbors apart:
+   never reorder or cycle it. */
+.viz-root {
+  --viz-surface: #ffffff;
+  --viz-grid: #e7e7e7;
+  --viz-axis: #c2c2c2;
+  --viz-text: #191919;
+  --viz-text-2: #666666;
+  --viz-1: #257de0;
+  --viz-2: #f47230;
+  --viz-3: #00b894;
+  --viz-4: #f2a600;
+  --viz-5: #ee7fac;
+  --viz-6: #008a17;
+  --viz-7: #6a4ce2;
+  --viz-8: #ec4647;
+}
+.dark .viz-root {
+  --viz-surface: #0a0a0a;
+  --viz-grid: #262626;
+  --viz-axis: #474747;
+  --viz-text: #efefef;
+  --viz-text-2: #9c9c9c;
+  --viz-1: #338ced;
+  --viz-2: #e76624;
+  --viz-3: #00a888;
+  --viz-4: #d28e05;
+  --viz-5: #e24d8b;
+  --viz-6: #0aac23;
+  --viz-7: #9887ef;
+  --viz-8: #eb6263;
+}

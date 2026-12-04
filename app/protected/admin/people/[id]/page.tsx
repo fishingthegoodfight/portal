@@ -103,7 +103,7 @@ async function PersonLoader({ userId }: { userId: string }) {
     supabase.rpc("members_list", { p_chapter: chapter, p_all: chapter == null }),
     supabase
       .from("member_touches")
-      .select("id, touched_on, touch_type, logged_by_name, note")
+      .select("id, touched_on, touch_type, logged_by_name, note, outcome")
       .eq("member_id", userId)
       .order("touched_on", { ascending: false })
       .order("created_at", { ascending: false }),
@@ -185,6 +185,7 @@ async function PersonLoader({ userId }: { userId: string }) {
     type: t.touch_type as string,
     by: t.logged_by_name as string,
     note: t.note as string | null,
+    outcome: (t.outcome as string | null) ?? null,
   }));
 
   const waivers = (signatures ?? []) as unknown as {

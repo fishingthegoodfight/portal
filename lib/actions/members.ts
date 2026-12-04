@@ -4,8 +4,10 @@ import { createClient } from "@/lib/supabase/server";
 import { requireAdmin } from "@/lib/admin/require-admin";
 import {
   MEMBER_SETTING_COLUMNS,
+  outcomeChoices,
   TOUCH_TYPES,
   type MemberSettings,
+  type TouchOutcome,
   type TouchType,
 } from "@/lib/members";
 import { loadOutreachCandidates, loadOutreachRecipientIds } from "@/lib/members-outreach-email";
@@ -23,9 +25,15 @@ export async function logMemberTouchAction(input: {
   type: TouchType;
   touchedOn: string;
   note: string;
+  /** How it went; the form asks for it, the quick "log this text" doesn't
+   * (null). In person is always "reached". */
+  outcome?: TouchOutcome | null;
 }): Promise<MembersActionResult> {
   const supabase = await createClient();
   if (!(TOUCH_TYPES as readonly string[]).includes(input.type)) return { ok: false, error: "Choose call, text, in person or email." };
+  const choices = outcomeChoices(input.type);
+  const outcome: TouchOutcome | null = input.type === "in_person" ? "reached" : (input.outcome ?? null);
+  if (outcome && input.type !== "in_person" && !choices.some((c) => c.value === outcome)) return { ok: false, error: "Choose how it went." };
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.touchedOn)) return { ok: false, error: "Choose a date." };
   const note = input.note.trim();
   if (note.length > 280) return { ok: false, error: "Keep the note to 280 characters." };
@@ -34,6 +42,7 @@ export async function logMemberTouchAction(input: {
     touch_type: input.type,
     touched_on: input.touchedOn,
     note: note || null,
+    outcome,
     logged_by_name: "",
   });
   if (error) {

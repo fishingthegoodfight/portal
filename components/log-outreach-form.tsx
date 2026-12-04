@@ -4,13 +4,13 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { logMemberTouchAction } from "@/lib/actions/members";
-import { TOUCH_TYPE_LABELS, TOUCH_TYPES, type TouchType } from "@/lib/members";
+import { outcomeChoices, TOUCH_TYPE_LABELS, TOUCH_TYPES, type TouchOutcome, type TouchType } from "@/lib/members";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
 /**
- * "Log outreach": how they were reached, when, and a short note. Saved as a
+ * "Log outreach": how they were reached, how it went, when, and a short note. Saved as a
  * member_touches row, which takes them off "Needs outreach". On Members and
  * the admin contact profile.
  */
@@ -25,6 +25,7 @@ export function LogOutreachForm({
 }) {
   const router = useRouter();
   const [type, setType] = useState<TouchType>("call");
+  const [outcome, setOutcome] = useState<TouchOutcome | null>(null);
   const [on, setOn] = useState(today);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -34,7 +35,7 @@ export function LogOutreachForm({
     e.preventDefault();
     setBusy(true);
     setError(null);
-    const result = await logMemberTouchAction({ memberId, type, touchedOn: on, note });
+    const result = await logMemberTouchAction({ memberId, type, touchedOn: on, note, outcome });
     setBusy(false);
     if (!result.ok) return setError(result.error);
     onDone();
@@ -48,7 +49,11 @@ export function LogOutreachForm({
           <button
             key={t}
             type="button"
-            onClick={() => setType(t)}
+            onClick={() => {
+              setType(t);
+              // "Left a message" isn't a choice for a text or email.
+              if (!outcomeChoices(t).some((c) => c.value === outcome)) setOutcome(null);
+            }}
             aria-pressed={type === t}
             className={cn(
               "rounded-full border px-3 py-1 text-sm",
@@ -59,6 +64,24 @@ export function LogOutreachForm({
           </button>
         ))}
       </div>
+      {outcomeChoices(type).length > 0 && (
+        <div role="group" aria-label="How it went" className="flex flex-wrap gap-2">
+          {outcomeChoices(type).map((c) => (
+            <button
+              key={c.value}
+              type="button"
+              onClick={() => setOutcome(c.value)}
+              aria-pressed={outcome === c.value}
+              className={cn(
+                "rounded-full border px-3 py-1 text-sm",
+                outcome === c.value ? "border-foreground bg-foreground text-background" : "hover:bg-accent",
+              )}
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <Input type="date" value={on} max={today} onChange={(e) => setOn(e.target.value)} className="w-auto" aria-label="Date" />
         <Input
@@ -70,7 +93,7 @@ export function LogOutreachForm({
         />
       </div>
       <div className="flex gap-2">
-        <Button type="submit" size="sm" disabled={busy}>
+        <Button type="submit" size="sm" disabled={busy || (outcomeChoices(type).length > 0 && !outcome)}>
           {busy ? "Saving..." : "Save"}
         </Button>
         <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={onDone}>

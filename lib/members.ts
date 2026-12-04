@@ -94,6 +94,36 @@ export const TOUCH_TYPE_LABELS: Record<TouchType, string> = {
   email: "email",
 };
 
+/** What came of an outreach (member_touches.outcome; null before it was
+ * asked). In person is always "reached". */
+export const TOUCH_OUTCOMES = ["reached", "message", "no_answer"] as const;
+export type TouchOutcome = (typeof TOUCH_OUTCOMES)[number];
+
+/** The choices the form offers for each way of reaching someone, in its words. */
+export function outcomeChoices(type: TouchType): { value: TouchOutcome; label: string }[] {
+  if (type === "in_person") return [];
+  if (type === "call") {
+    return [
+      { value: "reached", label: "Talked" },
+      { value: "message", label: "Left a message" },
+      { value: "no_answer", label: "No answer" },
+    ];
+  }
+  return [
+    { value: "reached", label: "They replied" },
+    { value: "no_answer", label: "No reply yet" },
+  ];
+}
+
+/** "talked", "left a message"...: an outcome in a history line. */
+export function outcomeLabel(type: string, outcome: string | null): string | null {
+  if (!outcome) return null;
+  if (outcome === "message") return "left a message";
+  if (outcome === "no_answer") return type === "call" ? "no answer" : "no reply";
+  if (outcome === "reached") return type === "call" ? "talked" : type === "in_person" ? null : "replied";
+  return null;
+}
+
 /** One row of members_list. */
 export type MemberStats = {
   user_id: string;

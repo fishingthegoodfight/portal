@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { agoLabel, TOUCH_TYPE_LABELS, type TouchType } from "@/lib/members";
+import { agoLabel, outcomeLabel, TOUCH_TYPE_LABELS, type TouchType } from "@/lib/members";
 import { formatCertDate } from "@/lib/certifications";
 import { LogOutreachForm } from "@/components/log-outreach-form";
 import { Button } from "@/components/ui/button";
@@ -13,6 +13,7 @@ export type OutreachEntry = {
   type: string;
   by: string;
   note: string | null;
+  outcome: string | null;
 };
 
 /** The contact profile's outreach: Log outreach, then every logged one,
@@ -45,7 +46,8 @@ export function PersonOutreach({
               <span className="font-medium">{formatCertDate(e.on)}</span>
               <span className="text-muted-foreground">
                 {" "}
-                ({agoLabel(e.on, today)}) · {TOUCH_TYPE_LABELS[e.type as TouchType] ?? e.type} · {e.by}
+                ({agoLabel(e.on, today)}) · {TOUCH_TYPE_LABELS[e.type as TouchType] ?? e.type}
+                {outcomeLabel(e.type, e.outcome) ? `, ${outcomeLabel(e.type, e.outcome)}` : ""} · {e.by}
               </span>
               {e.note && <span className="block whitespace-pre-line">{e.note}</span>}
             </li>

@@ -21368,3 +21368,123 @@ commit;
 -- ---- Check it (read-only) ---------------------------------------------------------------------
 --   select event_id, standard_key, title, audience from public.retreat_sessions
 --    where standard_key is not null order by event_id, standard_key;
+
+
+-- =============================================================================
+-- 2026-12-04 — Dashboard: outreach outcomes and the dashboard's data
+-- =============================================================================
+-- 1. member_touches.outcome: what came of a logged outreach. 'reached'
+--    (talked, or they replied), 'message' (left a voicemail or message),
+--    'no_answer' (no answer, or no reply). Null for outreach logged before
+--    this, and for Members emails. In person is always 'reached' (the app
+--    sets it). The dashboard compares how often men come back by outcome.
+--    A new column on an existing table: authenticated's table-wide insert
+--    and select grants already cover it.
+--
+-- 2. dashboard_data(): everything the dashboard (/protected/dashboard)
+--    counts, in one call, as compact arrays: people (an index, home
+--    chapter, the date their account was made), events (not cancelled),
+--    participant check-ins, the no-show counts per past event, served
+--    volunteer shifts (with hours), outreach, and retreat registrations.
+--    People appear only as a number made up for this call, never a name,
+--    email or id; nothing about health. Service role only: the page checks
+--    who's asking (admins: everything; chapter leads: national figures and
+--    their own chapters), works the numbers out on the server, and sends
+--    the browser only the totals.
+--
+-- No new tables, so no new grants. Safe to re-run. One transaction.
+
+begin;
+
+-- ---- 1. Outreach outcome ------------------------------------------------------------------
+alter table public.member_touches add column if not exists outcome text;
+
+alter table public.member_touches drop constraint if exists member_touches_outcome_check;
+alter table public.member_touches add constraint member_touches_outcome_check
+  check (outcome is null or outcome in ('reached', 'message', 'no_answer'));
+
+-- ---- 2. The dashboard's data ------------------------------------------------------------------
+create or replace function public.dashboard_data()
+returns jsonb
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  with people as (
+    select p.id,
+           p.chapter,
+           (u.created_at at time zone 'America/Denver')::date as joined_on,
+           (row_number() over (order by p.id) - 1)::int as i
+      from public.profiles p
+      join auth.users u on u.id = p.id
+     where p.access_removed_at is null
+  ),
+  ev as (
+    select e.id, e.chapter, e.region_id, e.kind, e.event_type, e.capacity, e.starts_at,
+           case when e.kind = 'retreat' then e.name end as name,
+           (e.starts_at at time zone e.timezone)::date as on_date
+      from public.events e
+     where coalesce(e.status, 'scheduled') <> 'cancelled'
+  )
+  select jsonb_build_object(
+    'people', coalesce((
+      select jsonb_agg(jsonb_build_array(pp.i, pp.chapter, pp.joined_on) order by pp.i) from people pp
+    ), '[]'::jsonb),
+    'events', coalesce((
+      select jsonb_agg(jsonb_build_array(ev.id, ev.chapter, ev.region_id, ev.kind, ev.event_type, ev.on_date, ev.name, ev.capacity))
+        from ev
+    ), '[]'::jsonb),
+    'checkins', coalesce((
+      select jsonb_agg(jsonb_build_array(pp.i, r.event_id))
+        from public.rsvps r
+        join people pp on pp.id = r.user_id
+        join ev on ev.id = r.event_id
+       where r.status = 'confirmed' and r.checked_in_at is not null and ev.starts_at <= now()
+    ), '[]'::jsonb),
+    -- Live RSVPs only: an imported one is always checked in.
+    'rsvpStats', coalesce((
+      select jsonb_agg(jsonb_build_array(x.event_id, x.confirmed, x.checked))
+        from (
+          select r.event_id,
+                 count(*)::int as confirmed,
+                 count(*) filter (where r.checked_in_at is not null)::int as checked
+            from public.rsvps r
+            join ev on ev.id = r.event_id
+           where r.status = 'confirmed' and r.imported_at is null and ev.starts_at <= now()
+           group by r.event_id
+        ) x
+    ), '[]'::jsonb),
+    'shifts', coalesce((
+      select jsonb_agg(jsonb_build_array(
+               pp.i,
+               vo.event_id,
+               case when vo.shift_end > vo.shift_start
+                    then round((extract(epoch from (vo.shift_end - vo.shift_start)) / 3600)::numeric, 2) end))
+        from public.volunteer_signups s
+        join public.volunteer_opportunities vo on vo.id = s.opportunity_id
+        join people pp on pp.id = s.user_id
+        join ev on ev.id = vo.event_id
+       where s.status = 'confirmed' and s.checked_in_at is not null and ev.starts_at <= now()
+    ), '[]'::jsonb),
+    'touches', coalesce((
+      select jsonb_agg(jsonb_build_array(pp.i, t.touched_on, t.touch_type, t.outcome))
+        from public.member_touches t
+        join people pp on pp.id = t.member_id
+    ), '[]'::jsonb),
+    'registrations', coalesce((
+      select jsonb_agg(jsonb_build_array(rr.event_id, rr.status, (rr.registered_at at time zone 'America/Denver')::date))
+        from public.retreat_registrations rr
+        join ev on ev.id = rr.event_id
+    ), '[]'::jsonb)
+  );
+$function$;
+
+revoke all on function public.dashboard_data() from public, anon, authenticated;
+grant execute on function public.dashboard_data() to service_role;
+
+commit;
+
+-- ---- Check it (read-only) ---------------------------------------------------------------------
+--   select jsonb_array_length(d -> 'people') as people, jsonb_array_length(d -> 'checkins') as checkins
+--     from (select public.dashboard_data() as d) x;

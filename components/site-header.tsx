@@ -73,7 +73,10 @@ async function HeaderContent() {
     { href: "/protected/support", label: "Support" },
     ...(volunteer ? [{ href: "/protected/volunteer", label: "Volunteer" }] : []),
     ...(profile?.role === "admin" || ((memberChapters as string[] | null) ?? []).length > 0
-      ? [{ href: "/protected/members", label: "Members" }]
+      ? [
+          { href: "/protected/members", label: "Members" },
+          { href: "/protected/dashboard", label: "Dashboard" },
+        ]
       : []),
     // Admins get the whole admin area; chapter leads and event leads get the
     // same entry point, which shows them only their own events.
