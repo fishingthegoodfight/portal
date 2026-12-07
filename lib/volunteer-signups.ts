@@ -241,6 +241,8 @@ export async function loadOpenShiftsForVolunteer(
     .is("cancelled_at", null)
     .eq("event.is_published", true)
     .eq("event.status", "scheduled")
+    // Retreat volunteers are assigned (retreat volunteer surveys), not signed up.
+    .neq("event.kind", "retreat")
     .gte("event.starts_at", new Date().toISOString());
   if (options.eventIds) query = query.in("event_id", options.eventIds);
 

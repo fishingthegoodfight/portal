@@ -1,0 +1,341 @@
+"use server";
+
+import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { requireAdmin } from "@/lib/admin/require-admin";
+import {
+  sendAssignmentEmails,
+  sendAssignmentRemovedEmail,
+  sendDeclineNotice,
+  sendSurveyEmails,
+  type SendSummary,
+} from "@/lib/retreat-volunteer-emails";
+import { COMMITMENTS, type CommitmentText } from "@/lib/retreat-volunteers";
+
+/**
+ * Retreat volunteer surveys and assignments (see lib/retreat-volunteers.ts
+ * and the 2026-12-07 "Retreat volunteers" entry in schema-changes.sql).
+ * Everything here but the last two actions is admins only; the database
+ * says so too (RLS, and the functions' own checks).
+ */
+
+export type Result<T = null> = { ok: true; data: T; notice?: string } | { ok: false; error: string };
+const fail = (error: string): { ok: false; error: string } => ({ ok: false, error });
+
+type AdminGate =
+  | { error: string }
+  | { supabase: Awaited<ReturnType<typeof createClient>>; actor: { userId: string } };
+
+async function admin(): Promise<AdminGate> {
+  const supabase = await createClient();
+  const gate = await requireAdmin(supabase);
+  if ("error" in gate) return { error: gate.error };
+  return { supabase, actor: gate.actor };
+}
+
+function summaryNotice(s: SendSummary, what: string): string {
+  const parts = [`Sent ${s.sent} ${what}${s.sent === 1 ? "" : "s"}.`];
+  if (s.skipped.length) parts.push(`No email address for ${s.skipped.join(", ")}.`);
+  if (s.failed.length) parts.push(`Couldn't send to ${s.failed.join(", ")}; try again.`);
+  return parts.join(" ");
+}
+
+// ---- Settings ---------------------------------------------------------------------------------
+
+export async function saveVolunteerGapDaysAction(days: string): Promise<Result> {
+  const g = await admin();
+  if ("error" in g) return fail(g.error);
+  const n = Number(days.trim());
+  if (!Number.isInteger(n) || n < 0 || n > 180) return fail("Days is a whole number from 0 to 180");
+  const { error } = await g.supabase
+    .from("retreat_settings")
+    .update({ volunteer_gap_days: n, updated_by: g.actor.userId, updated_at: new Date().toISOString() })
+    .eq("id", true);
+  if (error) return fail(error.message);
+  return { ok: true, data: null };
+}
+
+// ---- Surveys ----------------------------------------------------------------------------------
+
+export async function createSurveyAction(regionId: number, year: number): Promise<Result<{ id: number }>> {
+  const g = await admin();
+  if ("error" in g) return fail(g.error);
+  if (!Number.isInteger(year) || year < 2020 || year > 2100) return fail("Choose a year");
+  // Start from the latest survey's wording, if there is one.
+  const { data: previous } = await g.supabase
+    .from("retreat_volunteer_surveys")
+    .select("intro, training_text, cert_text, leadership_training_text, prep_text, post_text")
+    .order("year", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const { data, error } = await g.supabase
+    .from("retreat_volunteer_surveys")
+    .insert({ region_id: regionId, year, ...(previous ?? {}), updated_by: g.actor.userId })
+    .select("id")
+    .single();
+  if (error) {
+    if (error.code === "23505") return fail("That region already has a survey for that year");
+    return fail(error.message);
+  }
+  return { ok: true, data: { id: data.id as number } };
+}
+
+export type SurveyFields = Record<CommitmentText | "intro", string> & { answerBy: string };
+
+export async function saveSurveyAction(surveyId: number, fields: SurveyFields): Promise<Result> {
+  const g = await admin();
+  if ("error" in g) return fail(g.error);
+  if (fields.answerBy && !/^\d{4}-\d{2}-\d{2}$/.test(fields.answerBy)) return fail("Choose an answer-by date");
+  const update: Record<string, string | null> = {
+    intro: fields.intro.trim() || null,
+    answer_by: fields.answerBy || null,
+    updated_by: g.actor.userId,
+    updated_at: new Date().toISOString(),
+  };
+  for (const c of COMMITMENTS) update[c.text] = fields[c.text].trim() || null;
+  const { error } = await g.supabase.from("retreat_volunteer_surveys").update(update).eq("id", surveyId);
+  if (error) return fail(error.message);
+  return { ok: true, data: null };
+}
+
+/** Opens the survey (if it isn't) and emails everyone on its list who
+ * hasn't had it yet. */
+export async function sendSurveyAction(surveyId: number): Promise<Result> {
+  const g = await admin();
+  if ("error" in g) return fail(g.error);
+  const { data: survey } = await g.supabase
+    .from("retreat_volunteer_surveys")
+    .select("opened_at, closed_at")
+    .eq("id", surveyId)
+    .maybeSingle();
+  if (!survey) return fail("Survey not found");
+  if (survey.closed_at) return fail("This survey is closed. Reopen it first.");
+  if (!survey.opened_at) {
+    const { error } = await g.supabase
+      .from("retreat_volunteer_surveys")
+      .update({ opened_at: new Date().toISOString(), updated_by: g.actor.userId, updated_at: new Date().toISOString() })
+      .eq("id", surveyId);
+    if (error) return fail(error.message);
+  }
+  try {
+    const summary = await sendSurveyEmails(createAdminClient(), surveyId);
+    return { ok: true, data: null, notice: summaryNotice(summary, "survey email") };
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : "Sending failed");
+  }
+}
+
+export async function setSurveyClosedAction(surveyId: number, closed: boolean): Promise<Result> {
+  const g = await admin();
+  if ("error" in g) return fail(g.error);
+  const { error } = await g.supabase
+    .from("retreat_volunteer_surveys")
+    .update({ closed_at: closed ? new Date().toISOString() : null, updated_by: g.actor.userId, updated_at: new Date().toISOString() })
+    .eq("id", surveyId);
+  if (error) return fail(error.message);
+  return { ok: true, data: null };
+}
+
+/** A draft survey (never sent) can be deleted. */
+export async function deleteSurveyAction(surveyId: number): Promise<Result> {
+  const g = await admin();
+  if ("error" in g) return fail(g.error);
+  const { data, error } = await g.supabase
+    .from("retreat_volunteer_surveys")
+    .delete()
+    .eq("id", surveyId)
+    .is("opened_at", null)
+    .select("id");
+  if (error) return fail(error.message);
+  if (!data?.length) return fail("Only a survey that hasn't been sent can be deleted");
+  return { ok: true, data: null };
+}
+
+/** Puts someone on a survey's list (added by hand) or takes them off. */
+export async function setSurveyPersonAction(surveyId: number, userId: string, onList: boolean): Promise<Result> {
+  const g = await admin();
+  if ("error" in g) return fail(g.error);
+  const { data: existing } = await g.supabase
+    .from("retreat_volunteer_survey_people")
+    .select("source, invited_at")
+    .eq("survey_id", surveyId)
+    .eq("user_id", userId)
+    .maybeSingle();
+  const now = new Date().toISOString();
+  const { error } = await g.supabase.from("retreat_volunteer_survey_people").upsert(
+    {
+      survey_id: surveyId,
+      user_id: userId,
+      source: onList ? (existing?.invited_at ? "auto" : "added") : "removed",
+      invited_at: existing?.invited_at ?? null,
+      updated_at: now,
+    },
+    { onConflict: "survey_id,user_id" },
+  );
+  if (error) return fail(error.message);
+  return { ok: true, data: null };
+}
+
+// ---- Assignments ------------------------------------------------------------------------------
+
+/** Assigns someone to a retreat in a role, or changes the role of their
+ * assignment there. A changed role on an emailed assignment goes back to
+ * "not emailed yet", to be confirmed again. */
+export async function assignAction(eventId: number, userId: string, roleTypeId: number): Promise<Result> {
+  const g = await admin();
+  if ("error" in g) return fail(g.error);
+  const { data: live } = await g.supabase
+    .from("retreat_volunteer_assignments")
+    .select("id, status, role_type_id")
+    .eq("event_id", eventId)
+    .eq("user_id", userId)
+    .in("status", ["proposed", "sent", "confirmed"])
+    .maybeSingle();
+  const now = new Date().toISOString();
+  if (live) {
+    if (live.role_type_id === roleTypeId) return { ok: true, data: null };
+    if (live.status === "confirmed") {
+      return fail("They've confirmed this one. Remove it first, then assign the new role (they'll be asked to confirm again).");
+    }
+    const { error } = await g.supabase
+      .from("retreat_volunteer_assignments")
+      .update({ role_type_id: roleTypeId, status: "proposed", sent_at: null, assigned_by: g.actor.userId, assigned_at: now, updated_at: now })
+      .eq("id", live.id);
+    if (error) return fail(error.message);
+    return { ok: true, data: null };
+  }
+  const { error } = await g.supabase.from("retreat_volunteer_assignments").insert({
+    event_id: eventId,
+    user_id: userId,
+    role_type_id: roleTypeId,
+    assigned_by: g.actor.userId,
+  });
+  if (error) return fail(error.code === "23505" ? "They're already assigned to this retreat" : error.message);
+  return { ok: true, data: null };
+}
+
+/** Takes someone off a retreat. Not emailed yet: just deleted. Emailed or
+ * confirmed: marked removed (and off the roster), and they're told. */
+export async function removeAssignmentAction(assignmentId: number): Promise<Result> {
+  const g = await admin();
+  if ("error" in g) return fail(g.error);
+  const { data: a } = await g.supabase
+    .from("retreat_volunteer_assignments")
+    .select("status")
+    .eq("id", assignmentId)
+    .maybeSingle();
+  if (!a) return fail("Assignment not found");
+  if (a.status === "proposed" || a.status === "declined" || a.status === "removed") {
+    const { error } = await g.supabase.from("retreat_volunteer_assignments").delete().eq("id", assignmentId);
+    if (error) return fail(error.message);
+    return { ok: true, data: null };
+  }
+  const { error } = await g.supabase.rpc("admin_remove_retreat_assignment", { p_assignment_id: assignmentId });
+  if (error) return fail(error.message);
+  try {
+    await sendAssignmentRemovedEmail(createAdminClient(), assignmentId);
+  } catch (err) {
+    console.error(`[retreat-volunteers] assignment ${assignmentId}: removal email failed:`, err);
+    return { ok: true, data: null, notice: "Removed, but the email telling them didn't send." };
+  }
+  return { ok: true, data: null, notice: "Removed, and they've been emailed." };
+}
+
+/** Emails everyone with assignments in `year` not emailed yet. */
+export async function sendAssignmentEmailsAction(year: number): Promise<Result> {
+  const g = await admin();
+  if ("error" in g) return fail(g.error);
+  try {
+    const summary = await sendAssignmentEmails(createAdminClient(), year, "new");
+    return { ok: true, data: null, notice: summaryNotice(summary, "assignment email") };
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : "Sending failed");
+  }
+}
+
+/** A reminder to one person about their assignments still waiting. */
+export async function remindAssignmentsAction(year: number, userId: string): Promise<Result> {
+  const g = await admin();
+  if ("error" in g) return fail(g.error);
+  try {
+    const summary = await sendAssignmentEmails(createAdminClient(), year, "reminder", [userId]);
+    return { ok: true, data: null, notice: summary.sent ? "Reminder sent." : summaryNotice(summary, "reminder") };
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : "Sending failed");
+  }
+}
+
+/** Tries again to put a confirmed assignment on the roster, optionally past
+ * the registration and/or practical-check gates with a reason. */
+export async function assignmentToRosterAction(
+  assignmentId: number,
+  reasons: { registration?: string; practicalCheck?: string } = {},
+): Promise<Result> {
+  const g = await admin();
+  if ("error" in g) return fail(g.error);
+  const { data, error } = await g.supabase.rpc("admin_retreat_assignment_to_roster", {
+    p_assignment_id: assignmentId,
+    p_registration_reason: reasons.registration?.trim() || null,
+    p_practical_check_reason: reasons.practicalCheck?.trim() || null,
+  });
+  if (error) return fail(error.message);
+  if (data) return { ok: true, data: null, notice: "Still not on the roster (see the note)." };
+  return { ok: true, data: null, notice: "On the roster." };
+}
+
+// ---- The volunteer's own --------------------------------------------------------------------
+
+export type SurveyAnswerInput = {
+  surveyId: number;
+  eventIds: number[];
+  roleTypeIds: number[];
+  retreatsWanted: number;
+  training: boolean | null;
+  cert: boolean | null;
+  leadershipTraining: boolean | null;
+  prep: boolean | null;
+  post: boolean | null;
+  notes: string;
+};
+
+export async function submitSurveyAction(input: SurveyAnswerInput): Promise<Result> {
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("submit_retreat_volunteer_survey", {
+    p_survey_id: input.surveyId,
+    p_event_ids: input.eventIds,
+    p_role_type_ids: input.roleTypeIds,
+    p_retreats_wanted: input.retreatsWanted,
+    p_training_ok: input.training,
+    p_cert_ok: input.cert,
+    p_leadership_training_ok: input.leadershipTraining,
+    p_prep_ok: input.prep,
+    p_post_ok: input.post,
+    p_notes: input.notes.slice(0, 2000),
+  });
+  if (error) return fail(error.message);
+  return { ok: true, data: null };
+}
+
+export async function respondToAssignmentAction(
+  assignmentId: number,
+  confirm: boolean,
+  reason: string,
+): Promise<Result<{ status: string; rosterProblem: string | null }>> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("respond_to_retreat_assignment", {
+    p_assignment_id: assignmentId,
+    p_confirm: confirm,
+    p_reason: reason.slice(0, 1000),
+  });
+  if (error) return fail(error.message);
+  const result = data as { status: string; roster_problem: string | null };
+  if (!confirm) {
+    try {
+      await sendDeclineNotice(createAdminClient(), assignmentId);
+    } catch (err) {
+      console.error(`[retreat-volunteers] assignment ${assignmentId}: decline notice failed:`, err);
+    }
+  }
+  return { ok: true, data: { status: result.status, rosterProblem: result.roster_problem } };
+}

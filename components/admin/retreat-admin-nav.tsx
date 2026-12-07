@@ -6,6 +6,7 @@ const PAGES = [
   { key: "setup", label: "Setup", path: "" },
   { key: "registrations", label: "Registrations", path: "/registrations" },
   { key: "rooms", label: "Room requests", path: "/rooms" },
+  { key: "volunteers", label: "Volunteers", path: "/volunteers" },
   { key: "communications", label: "Communications", path: "/communications" },
 ] as const;
 const ROSTER_LABEL = "Roster and check-in";

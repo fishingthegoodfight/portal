@@ -188,10 +188,17 @@ async function VolunteerHomeLoader({
 
   // Every open shift across upcoming events in a role they're approved for —
   // empty for anyone not approved (loadOpenShiftsForVolunteer checks).
-  const [allOpenShifts, chapters] = await Promise.all([
+  // And their retreat volunteering: open surveys, assignments to answer.
+  const [allOpenShifts, chapters, { data: retreatSurveys }, { data: retreatAssignments }] = await Promise.all([
     status === "approved" ? loadOpenShiftsForVolunteer(supabase, userId) : [],
     loadChapters(supabase),
+    supabase.rpc("my_retreat_volunteer_surveys"),
+    supabase.rpc("my_retreat_assignments"),
   ]);
+  const surveysToAnswer = ((retreatSurveys ?? []) as { response: unknown }[]).filter((s) => !s.response).length;
+  const openSurveys = ((retreatSurveys ?? []) as unknown[]).length;
+  const assignmentsList = (retreatAssignments ?? []) as { status: string; event_cancelled: boolean }[];
+  const assignmentsToAnswer = assignmentsList.filter((a) => a.status === "sent" && !a.event_cancelled).length;
   // The same chapter pills as the events list: an explicit `?chapter=` wins,
   // otherwise their own chapter plus Virtual (or All with no local chapter).
   const filterOptions = chapterFilterOptions(chapters);
@@ -240,6 +247,29 @@ async function VolunteerHomeLoader({
           <div>
             <Button asChild size="sm">
               <Link href="/protected/volunteer/register">Complete your registration</Link>
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {(openSurveys > 0 || assignmentsList.length > 0) && (
+        <div
+          className={
+            surveysToAnswer + assignmentsToAnswer > 0
+              ? "flex flex-col gap-3 rounded-md border border-amber-500/50 bg-amber-500/10 p-4 text-sm"
+              : "flex flex-col gap-3 rounded-md border p-4 text-sm"
+          }
+        >
+          <p>
+            {assignmentsToAnswer > 0
+              ? `You have ${assignmentsToAnswer} retreat ${assignmentsToAnswer === 1 ? "assignment" : "assignments"} to confirm or decline.`
+              : surveysToAnswer > 0
+                ? "Tell us which retreats you can serve on this year."
+                : "Your retreat volunteering: your survey answers and assignments."}
+          </p>
+          <div>
+            <Button asChild size="sm" variant={surveysToAnswer + assignmentsToAnswer > 0 ? "default" : "outline"}>
+              <Link href="/protected/volunteer/retreats">Retreat volunteering</Link>
             </Button>
           </div>
         </div>

@@ -133,6 +133,9 @@ export default function AdminRetreatsPage({ searchParams }: { searchParams: Prom
           <h1 className="text-2xl font-bold">Retreats</h1>
           <div className="flex flex-wrap gap-2">
             <Button asChild variant="outline">
+              <Link href={`${BASE_PATH}/volunteers`}>Volunteers</Link>
+            </Button>
+            <Button asChild variant="outline">
               <Link href={`${BASE_PATH}/communications`}>Communications</Link>
             </Button>
             <Button asChild variant="outline">

@@ -21488,3 +21488,752 @@ commit;
 -- ---- Check it (read-only) ---------------------------------------------------------------------
 --   select jsonb_array_length(d -> 'people') as people, jsonb_array_length(d -> 'checkins') as checkins
 --     from (select public.dashboard_data() as d) x;
+
+-- =============================================================================
+-- 2026-12-07 — Retreat volunteers: regional surveys, assignments, confirmations
+-- =============================================================================
+-- How retreats get their volunteer teams, start to finish:
+--
+-- 1. retreat_volunteer_surveys: one survey per region per year. It asks
+--    which of that region's retreats (that year, not cancelled) the person
+--    can do, which roles they'd like (retreat roles, but not Volunteer Coach
+--    or Retreat Therapist), how many retreats they want to serve on, and a
+--    yes/no for each commitment the admin writes out: the required
+--    trainings and certifications (everyone), and for anyone choosing a
+--    leadership role, the extra leadership training, the pre-retreat prep
+--    and the post-retreat tasks. A commitment left blank isn't asked.
+--    opened_at null = a draft nobody else sees; closed_at = no more answers.
+--
+-- 2. Who gets a survey (retreat_survey_recipient_ids, the ONE rule):
+--    approved volunteers approved for at least one retreat role whose home
+--    chapter is in the survey's region; plus anyone the admin added by hand
+--    (another region, no chapter); minus anyone the admin took off; plus
+--    anyone it was already sent to (unless taken off).
+--    retreat_volunteer_survey_people holds the hand-made changes and who
+--    it was sent to when.
+--
+-- 3. retreat_volunteer_survey_responses: one answer per person per survey,
+--    changeable while the survey is open. Written only through
+--    submit_retreat_volunteer_survey, which checks everything.
+--
+-- 4. retreat_volunteer_assignments: a person, in one role, at one retreat
+--    (any region: people can be borrowed). 'proposed' (not emailed yet),
+--    'sent' (waiting for them), 'confirmed', 'declined', 'removed'. One
+--    live assignment per person per retreat.
+--    respond_to_retreat_assignment: the person confirms (firm) or declines.
+--    Confirming puts them on the retreat's roster: a volunteer sign-up in a
+--    volunteer role for that role type, made if the retreat doesn't have
+--    one yet. If the roster's own checks refuse (volunteer registration not
+--    done, no practical instruction check), the confirmation still stands
+--    and roster_problem says why; an admin adds them later
+--    (admin_retreat_assignment_to_roster, with override reasons if needed).
+--    admin_remove_retreat_assignment takes them off, roster included.
+--
+-- 5. volunteer_signups_retreat_guard: nobody signs themselves up for a
+--    retreat volunteer role any more; they're assigned. Admins adding from
+--    the roster are unaffected.
+--
+-- 6. retreat_settings.volunteer_gap_days (default 21): two assignments for
+--    one person starting within this many days of each other are flagged
+--    as back to back.
+--
+-- New tables ship with their grants (CLAUDE.md): RLS on, anon revoked.
+-- Surveys, the people list and assignments: admins only, one policy per
+-- operation, authenticated granted exactly those. Responses: select only
+-- (own, or admin); writes go through the function. Volunteers read their
+-- surveys and assignments through my_retreat_volunteer_surveys() and
+-- my_retreat_assignments() (an unpublished retreat is still shown to them).
+--
+-- Safe to re-run. One transaction.
+
+begin;
+
+-- ---- 6. Back-to-back window ----------------------------------------------------------------------
+alter table public.retreat_settings
+  add column if not exists volunteer_gap_days integer not null default 21
+    check (volunteer_gap_days between 0 and 180);
+
+-- ---- 1. Surveys -----------------------------------------------------------------------------------
+create table if not exists public.retreat_volunteer_surveys (
+  id bigserial primary key,
+  region_id bigint not null references public.regions(id) on delete restrict,
+  year integer not null check (year between 2020 and 2100),
+  intro text check (char_length(intro) <= 5000),
+  training_text text check (char_length(training_text) <= 3000),
+  cert_text text check (char_length(cert_text) <= 3000),
+  leadership_training_text text check (char_length(leadership_training_text) <= 3000),
+  prep_text text check (char_length(prep_text) <= 3000),
+  post_text text check (char_length(post_text) <= 3000),
+  -- Shown as "please answer by"; closing is done by hand.
+  answer_by date,
+  opened_at timestamptz,
+  closed_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  updated_by uuid references public.profiles(id) on delete set null,
+  constraint retreat_volunteer_surveys_one_per_region_year unique (region_id, year)
+);
+
+alter table public.retreat_volunteer_surveys enable row level security;
+
+drop policy if exists retreat_volunteer_surveys_select on public.retreat_volunteer_surveys;
+create policy retreat_volunteer_surveys_select on public.retreat_volunteer_surveys
+  for select to authenticated using (public.is_admin());
+drop policy if exists retreat_volunteer_surveys_insert on public.retreat_volunteer_surveys;
+create policy retreat_volunteer_surveys_insert on public.retreat_volunteer_surveys
+  for insert to authenticated with check (public.is_admin());
+drop policy if exists retreat_volunteer_surveys_update on public.retreat_volunteer_surveys;
+create policy retreat_volunteer_surveys_update on public.retreat_volunteer_surveys
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
+drop policy if exists retreat_volunteer_surveys_delete on public.retreat_volunteer_surveys;
+create policy retreat_volunteer_surveys_delete on public.retreat_volunteer_surveys
+  for delete to authenticated using (public.is_admin());
+
+revoke all on public.retreat_volunteer_surveys from anon;
+revoke all on public.retreat_volunteer_surveys from authenticated;
+grant select, insert, update, delete on public.retreat_volunteer_surveys to authenticated;
+grant all on public.retreat_volunteer_surveys to service_role;
+revoke all on sequence public.retreat_volunteer_surveys_id_seq from anon;
+grant usage, select on sequence public.retreat_volunteer_surveys_id_seq to authenticated, service_role;
+
+-- ---- 2. Who gets it: hand-made changes, and who it was sent to ---------------------------------------
+create table if not exists public.retreat_volunteer_survey_people (
+  survey_id bigint not null references public.retreat_volunteer_surveys(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  -- 'auto': on the list by the rule (a row only once it's been sent);
+  -- 'added': added by hand; 'removed': taken off by hand.
+  source text not null check (source in ('auto', 'added', 'removed')),
+  invited_at timestamptz,
+  updated_at timestamptz not null default now(),
+  primary key (survey_id, user_id)
+);
+
+alter table public.retreat_volunteer_survey_people enable row level security;
+
+drop policy if exists retreat_volunteer_survey_people_select on public.retreat_volunteer_survey_people;
+create policy retreat_volunteer_survey_people_select on public.retreat_volunteer_survey_people
+  for select to authenticated using (public.is_admin());
+drop policy if exists retreat_volunteer_survey_people_insert on public.retreat_volunteer_survey_people;
+create policy retreat_volunteer_survey_people_insert on public.retreat_volunteer_survey_people
+  for insert to authenticated with check (public.is_admin());
+drop policy if exists retreat_volunteer_survey_people_update on public.retreat_volunteer_survey_people;
+create policy retreat_volunteer_survey_people_update on public.retreat_volunteer_survey_people
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
+drop policy if exists retreat_volunteer_survey_people_delete on public.retreat_volunteer_survey_people;
+create policy retreat_volunteer_survey_people_delete on public.retreat_volunteer_survey_people
+  for delete to authenticated using (public.is_admin());
+
+revoke all on public.retreat_volunteer_survey_people from anon;
+revoke all on public.retreat_volunteer_survey_people from authenticated;
+grant select, insert, update, delete on public.retreat_volunteer_survey_people to authenticated;
+grant all on public.retreat_volunteer_survey_people to service_role;
+-- No sequence: the key is (survey, person).
+
+-- ---- 3. Answers ------------------------------------------------------------------------------------
+create table if not exists public.retreat_volunteer_survey_responses (
+  id bigserial primary key,
+  survey_id bigint not null references public.retreat_volunteer_surveys(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  available_event_ids bigint[] not null default '{}',
+  role_type_ids bigint[] not null default '{}',
+  retreats_wanted integer not null check (retreats_wanted between 0 and 20),
+  -- Yes/no per commitment; null = not asked (blank in the survey, or a
+  -- leadership one and no leadership role chosen).
+  training_ok boolean,
+  cert_ok boolean,
+  leadership_training_ok boolean,
+  prep_ok boolean,
+  post_ok boolean,
+  notes text check (char_length(notes) <= 2000),
+  submitted_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  constraint retreat_volunteer_survey_responses_one_each unique (survey_id, user_id)
+);
+
+create index if not exists retreat_volunteer_survey_responses_user_idx
+  on public.retreat_volunteer_survey_responses (user_id);
+
+alter table public.retreat_volunteer_survey_responses enable row level security;
+
+drop policy if exists retreat_volunteer_survey_responses_select on public.retreat_volunteer_survey_responses;
+create policy retreat_volunteer_survey_responses_select on public.retreat_volunteer_survey_responses
+  for select to authenticated using (user_id = auth.uid() or public.is_admin());
+
+revoke all on public.retreat_volunteer_survey_responses from anon;
+revoke all on public.retreat_volunteer_survey_responses from authenticated;
+grant select on public.retreat_volunteer_survey_responses to authenticated;
+grant all on public.retreat_volunteer_survey_responses to service_role;
+revoke all on sequence public.retreat_volunteer_survey_responses_id_seq from anon;
+-- Inserts come only from submit_retreat_volunteer_survey (security definer).
+grant usage, select on sequence public.retreat_volunteer_survey_responses_id_seq to service_role;
+
+-- ---- 4. Assignments --------------------------------------------------------------------------------
+create table if not exists public.retreat_volunteer_assignments (
+  id bigserial primary key,
+  event_id bigint not null references public.events(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  role_type_id bigint not null references public.volunteer_role_types(id),
+  status text not null default 'proposed'
+    check (status in ('proposed', 'sent', 'confirmed', 'declined', 'removed')),
+  decline_reason text check (char_length(decline_reason) <= 1000),
+  -- Confirmed, but the roster's checks refused: the hint
+  -- ('registration_required', 'practical_check_required') or the message.
+  roster_problem text check (char_length(roster_problem) <= 1000),
+  assigned_by uuid references public.profiles(id) on delete set null,
+  assigned_at timestamptz not null default now(),
+  sent_at timestamptz,
+  responded_at timestamptz,
+  removed_at timestamptz,
+  updated_at timestamptz not null default now()
+);
+
+create unique index if not exists retreat_volunteer_assignments_one_live
+  on public.retreat_volunteer_assignments (event_id, user_id)
+  where status in ('proposed', 'sent', 'confirmed');
+create index if not exists retreat_volunteer_assignments_user_idx
+  on public.retreat_volunteer_assignments (user_id);
+create index if not exists retreat_volunteer_assignments_event_idx
+  on public.retreat_volunteer_assignments (event_id);
+
+alter table public.retreat_volunteer_assignments enable row level security;
+
+drop policy if exists retreat_volunteer_assignments_select on public.retreat_volunteer_assignments;
+create policy retreat_volunteer_assignments_select on public.retreat_volunteer_assignments
+  for select to authenticated using (public.is_admin());
+drop policy if exists retreat_volunteer_assignments_insert on public.retreat_volunteer_assignments;
+create policy retreat_volunteer_assignments_insert on public.retreat_volunteer_assignments
+  for insert to authenticated with check (public.is_admin());
+drop policy if exists retreat_volunteer_assignments_update on public.retreat_volunteer_assignments;
+create policy retreat_volunteer_assignments_update on public.retreat_volunteer_assignments
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
+drop policy if exists retreat_volunteer_assignments_delete on public.retreat_volunteer_assignments;
+create policy retreat_volunteer_assignments_delete on public.retreat_volunteer_assignments
+  for delete to authenticated using (public.is_admin());
+
+revoke all on public.retreat_volunteer_assignments from anon;
+revoke all on public.retreat_volunteer_assignments from authenticated;
+grant select, insert, update, delete on public.retreat_volunteer_assignments to authenticated;
+grant all on public.retreat_volunteer_assignments to service_role;
+revoke all on sequence public.retreat_volunteer_assignments_id_seq from anon;
+grant usage, select on sequence public.retreat_volunteer_assignments_id_seq to authenticated, service_role;
+
+-- ---- The rules, in one place each -------------------------------------------------------------------
+-- The roles a survey offers: active retreat roles but the coach and therapist.
+create or replace function public.retreat_survey_role_type_ids()
+returns setof bigint
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select rt.id from public.volunteer_role_types rt
+   where rt.for_retreats and rt.active
+     and rt.key not in ('volunteer_coach', 'retreat_therapist');
+$function$;
+
+-- A survey's retreats: its region's, starting in its year, not cancelled.
+create or replace function public.retreat_survey_event_ids(p_survey_id bigint)
+returns setof bigint
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select e.id
+    from public.retreat_volunteer_surveys s
+    join public.events e on e.kind = 'retreat' and e.region_id = s.region_id
+   where s.id = p_survey_id
+     and extract(year from (e.starts_at at time zone e.timezone))::integer = s.year
+     and coalesce(e.status, 'scheduled') <> 'cancelled'
+   order by e.starts_at;
+$function$;
+
+-- Who a survey is for (see 2. at the top).
+create or replace function public.retreat_survey_recipient_ids(p_survey_id bigint)
+returns setof uuid
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select v.user_id
+    from public.retreat_volunteer_surveys s
+    join public.chapters c on c.region_id = s.region_id
+    join public.profiles p on p.chapter = c.name
+    join public.volunteers v on v.user_id = p.id and v.status = 'approved'
+   where s.id = p_survey_id
+     and exists (
+       select 1 from public.volunteer_role_approvals a
+         join public.volunteer_role_types rt on rt.id = a.role_type_id
+        where a.volunteer_id = v.user_id and a.revoked_at is null and rt.for_retreats
+     )
+  union
+  select sp.user_id from public.retreat_volunteer_survey_people sp
+   where sp.survey_id = p_survey_id
+     and (sp.source = 'added' or sp.invited_at is not null)
+  except
+  select sp.user_id from public.retreat_volunteer_survey_people sp
+   where sp.survey_id = p_survey_id and sp.source = 'removed';
+$function$;
+
+-- Admins: the survey's list, with who it was sent to and who answered.
+create or replace function public.retreat_survey_people(p_survey_id bigint)
+returns table (user_id uuid, source text, invited_at timestamptz, answered boolean)
+language plpgsql
+security definer
+set search_path to 'public'
+stable
+as $function$
+begin
+  if not public.is_admin() then
+    raise exception 'Admins only' using errcode = '42501';
+  end if;
+  return query
+    select r.id,
+           coalesce(sp.source, 'auto'),
+           sp.invited_at,
+           exists (select 1 from public.retreat_volunteer_survey_responses x
+                    where x.survey_id = p_survey_id and x.user_id = r.id)
+      from public.retreat_survey_recipient_ids(p_survey_id) as r(id)
+      left join public.retreat_volunteer_survey_people sp
+        on sp.survey_id = p_survey_id and sp.user_id = r.id;
+end $function$;
+
+-- ---- The volunteer's side: surveys -----------------------------------------------------------------
+-- Open surveys for the caller, each with its retreats, roles and their answer.
+create or replace function public.my_retreat_volunteer_surveys()
+returns jsonb
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select coalesce(jsonb_agg(jsonb_build_object(
+      'id', s.id,
+      'year', s.year,
+      'region', rg.name,
+      'intro', s.intro,
+      'training_text', s.training_text,
+      'cert_text', s.cert_text,
+      'leadership_training_text', s.leadership_training_text,
+      'prep_text', s.prep_text,
+      'post_text', s.post_text,
+      'answer_by', s.answer_by,
+      'retreats', coalesce((
+        select jsonb_agg(jsonb_build_object(
+                 'id', e.id, 'name', e.name, 'starts_at', e.starts_at,
+                 'ends_at', e.ends_at, 'timezone', e.timezone) order by e.starts_at)
+          from public.events e
+         where e.id in (select public.retreat_survey_event_ids(s.id))
+      ), '[]'::jsonb),
+      'roles', coalesce((
+        select jsonb_agg(jsonb_build_object(
+                 'id', rt.id, 'name', rt.name, 'leadership', rt.retreat_leadership) order by rt.sort_order)
+          from public.volunteer_role_types rt
+         where rt.id in (select public.retreat_survey_role_type_ids())
+      ), '[]'::jsonb),
+      'response', (
+        select to_jsonb(x) - 'id' - 'survey_id' - 'user_id'
+          from public.retreat_volunteer_survey_responses x
+         where x.survey_id = s.id and x.user_id = auth.uid()
+      )
+    ) order by s.year, rg.sort_order), '[]'::jsonb)
+    from public.retreat_volunteer_surveys s
+    join public.regions rg on rg.id = s.region_id
+   where auth.uid() is not null
+     and s.opened_at is not null and s.closed_at is null
+     and auth.uid() in (select public.retreat_survey_recipient_ids(s.id));
+$function$;
+
+create or replace function public.submit_retreat_volunteer_survey(
+  p_survey_id bigint,
+  p_event_ids bigint[],
+  p_role_type_ids bigint[],
+  p_retreats_wanted integer,
+  p_training_ok boolean,
+  p_cert_ok boolean,
+  p_leadership_training_ok boolean,
+  p_prep_ok boolean,
+  p_post_ok boolean,
+  p_notes text
+)
+returns void
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_uid uuid := auth.uid();
+  s public.retreat_volunteer_surveys;
+  v_leader boolean;
+  v_events bigint[] := coalesce(p_event_ids, '{}');
+  v_roles bigint[] := coalesce(p_role_type_ids, '{}');
+  -- Blank text = not asked.
+  asked_training boolean;
+  asked_cert boolean;
+  asked_lt boolean;
+  asked_prep boolean;
+  asked_post boolean;
+begin
+  if v_uid is null then
+    raise exception 'Not signed in' using errcode = '42501';
+  end if;
+  select * into s from public.retreat_volunteer_surveys where id = p_survey_id;
+  if not found or s.opened_at is null then
+    raise exception 'That survey isn''t open' using errcode = 'P0001';
+  end if;
+  if s.closed_at is not null then
+    raise exception 'This survey has closed. Contact us if your availability has changed.' using errcode = 'P0001';
+  end if;
+  if v_uid not in (select public.retreat_survey_recipient_ids(p_survey_id)) then
+    raise exception 'This survey isn''t one of yours' using errcode = '42501';
+  end if;
+  if not v_events <@ array(select public.retreat_survey_event_ids(p_survey_id)) then
+    raise exception 'Choose from this survey''s retreats' using errcode = 'P0001';
+  end if;
+  if not v_roles <@ array(select public.retreat_survey_role_type_ids()) then
+    raise exception 'Choose from the roles listed' using errcode = 'P0001';
+  end if;
+  if cardinality(v_events) > 0 and cardinality(v_roles) = 0 then
+    raise exception 'Choose at least one role you''d like' using errcode = 'P0001';
+  end if;
+  if p_retreats_wanted is null or p_retreats_wanted < 0 or p_retreats_wanted > 20 then
+    raise exception 'Say how many retreats you''d like to serve on' using errcode = 'P0001';
+  end if;
+
+  v_leader := exists (
+    select 1 from public.volunteer_role_types where id = any(v_roles) and retreat_leadership
+  );
+  asked_training := coalesce(btrim(s.training_text), '') <> '';
+  asked_cert := coalesce(btrim(s.cert_text), '') <> '';
+  asked_lt := v_leader and coalesce(btrim(s.leadership_training_text), '') <> '';
+  asked_prep := v_leader and coalesce(btrim(s.prep_text), '') <> '';
+  asked_post := v_leader and coalesce(btrim(s.post_text), '') <> '';
+  if (asked_training and p_training_ok is null) or (asked_cert and p_cert_ok is null)
+     or (asked_lt and p_leadership_training_ok is null) or (asked_prep and p_prep_ok is null)
+     or (asked_post and p_post_ok is null) then
+    raise exception 'Answer yes or no to each commitment' using errcode = 'P0001';
+  end if;
+
+  insert into public.retreat_volunteer_survey_responses as r (
+    survey_id, user_id, available_event_ids, role_type_ids, retreats_wanted,
+    training_ok, cert_ok, leadership_training_ok, prep_ok, post_ok, notes, submitted_at, updated_at
+  ) values (
+    p_survey_id, v_uid, v_events, v_roles, p_retreats_wanted,
+    case when asked_training then p_training_ok end,
+    case when asked_cert then p_cert_ok end,
+    case when asked_lt then p_leadership_training_ok end,
+    case when asked_prep then p_prep_ok end,
+    case when asked_post then p_post_ok end,
+    nullif(btrim(coalesce(p_notes, '')), ''), now(), now()
+  )
+  on conflict (survey_id, user_id) do update set
+    available_event_ids = excluded.available_event_ids,
+    role_type_ids = excluded.role_type_ids,
+    retreats_wanted = excluded.retreats_wanted,
+    training_ok = excluded.training_ok,
+    cert_ok = excluded.cert_ok,
+    leadership_training_ok = excluded.leadership_training_ok,
+    prep_ok = excluded.prep_ok,
+    post_ok = excluded.post_ok,
+    notes = excluded.notes,
+    updated_at = now();
+end $function$;
+
+-- ---- Putting a confirmed assignment on the roster -----------------------------------------------------
+-- Internal (not granted to anyone): the volunteer sign-up for an assignment,
+-- in the retreat's volunteer role for that role type (made if missing).
+-- Returns null when they're on the roster, else why not (the roster
+-- guard's hint, or its message); nothing is changed then.
+create or replace function public.retreat_assignment_put_on_roster(p_assignment_id bigint)
+returns text
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  a public.retreat_volunteer_assignments;
+  e public.events;
+  v_opp bigint;
+  v_hint text;
+  v_message text;
+begin
+  select * into a from public.retreat_volunteer_assignments where id = p_assignment_id;
+  if not found or a.status <> 'confirmed' then
+    return 'This assignment isn''t confirmed';
+  end if;
+  select * into e from public.events where id = a.event_id;
+
+  begin
+    perform set_config('ftgf.retreat_assignment', 'on', true);
+
+    select vo.id into v_opp
+      from public.volunteer_opportunities vo
+     where vo.event_id = a.event_id and vo.role_type_id = a.role_type_id and vo.cancelled_at is null
+     order by vo.id
+     limit 1;
+    if v_opp is null then
+      insert into public.volunteer_opportunities (event_id, role, role_type_id, slots, slots_taken, shift_start, shift_end)
+      select a.event_id, rt.name, rt.id, 0, 0, e.starts_at, coalesce(e.ends_at, e.starts_at)
+        from public.volunteer_role_types rt where rt.id = a.role_type_id
+      returning id into v_opp;
+    end if;
+
+    if not exists (
+      select 1 from public.volunteer_signups
+       where opportunity_id = v_opp and user_id = a.user_id and status = 'confirmed'
+    ) then
+      -- The slot is made for them: never an open spot someone else could take.
+      update public.volunteer_opportunities
+         set slots_taken = slots_taken + 1, slots = greatest(slots, slots_taken + 1)
+       where id = v_opp;
+      insert into public.volunteer_signups (opportunity_id, user_id, status, signed_up_at, cancelled_at, checked_in_at)
+      values (v_opp, a.user_id, 'confirmed', now(), null, null)
+      on conflict (opportunity_id, user_id) do update
+        set status = 'confirmed', signed_up_at = now(), cancelled_at = null, checked_in_at = null;
+    end if;
+
+    perform set_config('ftgf.retreat_assignment', '', true);
+  exception when others then
+    perform set_config('ftgf.retreat_assignment', '', true);
+    get stacked diagnostics v_hint = pg_exception_hint, v_message = message_text;
+    v_message := left(coalesce(nullif(v_hint, ''), v_message), 1000);
+    update public.retreat_volunteer_assignments
+       set roster_problem = v_message, updated_at = now()
+     where id = p_assignment_id;
+    return v_message;
+  end;
+
+  update public.retreat_volunteer_assignments
+     set roster_problem = null, updated_at = now()
+   where id = p_assignment_id;
+  return null;
+end $function$;
+
+-- Admins: try again, optionally past the registration and/or practical
+-- check gates with a recorded reason (the same overrides as the roster's
+-- Add volunteer).
+create or replace function public.admin_retreat_assignment_to_roster(
+  p_assignment_id bigint,
+  p_registration_reason text default null,
+  p_practical_check_reason text default null
+)
+returns text
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+begin
+  if not public.is_admin() then
+    raise exception 'Admins only' using errcode = '42501';
+  end if;
+  if nullif(btrim(coalesce(p_registration_reason, '')), '') is not null then
+    perform set_config('ftgf.registration_override', btrim(p_registration_reason), true);
+  end if;
+  if nullif(btrim(coalesce(p_practical_check_reason, '')), '') is not null then
+    perform set_config('ftgf.practical_check_override', btrim(p_practical_check_reason), true);
+  end if;
+  return public.retreat_assignment_put_on_roster(p_assignment_id);
+end $function$;
+
+-- Admins: take someone off a retreat. A proposed one is just deleted by the
+-- app; this is for sent and confirmed ones, and takes them off the roster.
+create or replace function public.admin_remove_retreat_assignment(p_assignment_id bigint)
+returns text
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  a public.retreat_volunteer_assignments;
+  v_opp bigint;
+begin
+  if not public.is_admin() then
+    raise exception 'Admins only' using errcode = '42501';
+  end if;
+  select * into a from public.retreat_volunteer_assignments where id = p_assignment_id for update;
+  if not found then
+    return 'not_found';
+  end if;
+  if a.status not in ('proposed', 'sent', 'confirmed') then
+    return a.status;
+  end if;
+
+  update public.retreat_volunteer_assignments
+     set status = 'removed', removed_at = now(), roster_problem = null, updated_at = now()
+   where id = p_assignment_id;
+
+  if a.status = 'confirmed' then
+    for v_opp in
+      select s.opportunity_id
+        from public.volunteer_signups s
+        join public.volunteer_opportunities vo on vo.id = s.opportunity_id
+       where vo.event_id = a.event_id and vo.role_type_id = a.role_type_id
+         and s.user_id = a.user_id and s.status = 'confirmed'
+    loop
+      update public.volunteer_signups
+         set status = 'cancelled', cancelled_at = now()
+       where opportunity_id = v_opp and user_id = a.user_id;
+      -- Its slot goes with them (it was made for them).
+      update public.volunteer_opportunities
+         set slots_taken = greatest(slots_taken - 1, 0), slots = greatest(slots - 1, 0)
+       where id = v_opp;
+    end loop;
+  end if;
+  return a.status;
+end $function$;
+
+-- ---- The volunteer's side: assignments ----------------------------------------------------------------
+-- The caller's assignments that have been sent to them, for retreats not
+-- yet over (or over within the last 30 days).
+create or replace function public.my_retreat_assignments()
+returns jsonb
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select coalesce(jsonb_agg(jsonb_build_object(
+      'id', a.id,
+      'status', a.status,
+      'role', rt.name,
+      'leadership', rt.retreat_leadership,
+      'sent_at', a.sent_at,
+      'responded_at', a.responded_at,
+      'roster_problem', a.roster_problem,
+      'event_id', e.id,
+      'event_name', e.name,
+      'starts_at', e.starts_at,
+      'ends_at', e.ends_at,
+      'timezone', e.timezone,
+      'region', rg.name,
+      'event_cancelled', coalesce(e.status, 'scheduled') = 'cancelled'
+    ) order by e.starts_at), '[]'::jsonb)
+    from public.retreat_volunteer_assignments a
+    join public.events e on e.id = a.event_id
+    join public.volunteer_role_types rt on rt.id = a.role_type_id
+    left join public.regions rg on rg.id = e.region_id
+   where auth.uid() is not null
+     and a.user_id = auth.uid()
+     and a.status in ('sent', 'confirmed', 'declined')
+     and coalesce(e.ends_at, e.starts_at) > now() - interval '30 days';
+$function$;
+
+-- Confirm (firm, and on the roster) or decline one assignment.
+create or replace function public.respond_to_retreat_assignment(
+  p_assignment_id bigint,
+  p_confirm boolean,
+  p_reason text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  a public.retreat_volunteer_assignments;
+  v_problem text;
+begin
+  if auth.uid() is null then
+    raise exception 'Not signed in' using errcode = '42501';
+  end if;
+  select * into a from public.retreat_volunteer_assignments
+   where id = p_assignment_id and user_id = auth.uid() for update;
+  if not found or a.status not in ('sent', 'confirmed', 'declined') then
+    raise exception 'That assignment isn''t waiting for you' using errcode = 'P0001';
+  end if;
+  if a.status = 'confirmed' and p_confirm then
+    return jsonb_build_object('status', 'confirmed', 'roster_problem', a.roster_problem);
+  end if;
+  if a.status = 'declined' and not p_confirm then
+    return jsonb_build_object('status', 'declined', 'roster_problem', null);
+  end if;
+  if a.status <> 'sent' then
+    raise exception 'You''ve already answered this one. To change it, reply to the email or contact us.' using errcode = 'P0001';
+  end if;
+  if exists (select 1 from public.events e where e.id = a.event_id and coalesce(e.status, 'scheduled') = 'cancelled') then
+    raise exception 'This retreat was cancelled' using errcode = 'P0001';
+  end if;
+
+  if p_confirm then
+    update public.retreat_volunteer_assignments
+       set status = 'confirmed', responded_at = now(), decline_reason = null, updated_at = now()
+     where id = p_assignment_id;
+    v_problem := public.retreat_assignment_put_on_roster(p_assignment_id);
+    return jsonb_build_object('status', 'confirmed', 'roster_problem', v_problem);
+  end if;
+
+  update public.retreat_volunteer_assignments
+     set status = 'declined', responded_at = now(),
+         decline_reason = nullif(left(btrim(coalesce(p_reason, '')), 1000), ''), updated_at = now()
+   where id = p_assignment_id;
+  return jsonb_build_object('status', 'declined', 'roster_problem', null);
+end $function$;
+
+-- ---- 5. No signing yourself up for a retreat role -------------------------------------------------------
+create or replace function public.volunteer_signups_retreat_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+begin
+  if new.status <> 'confirmed' or (tg_op = 'UPDATE' and old.status = 'confirmed') then
+    return new;
+  end if;
+  if auth.uid() is null or auth.uid() <> new.user_id or public.is_admin()
+     or coalesce(current_setting('ftgf.retreat_assignment', true), '') = 'on' then
+    return new;
+  end if;
+  if exists (
+    select 1 from public.volunteer_opportunities vo
+      join public.events e on e.id = vo.event_id
+     where vo.id = new.opportunity_id and e.kind = 'retreat'
+  ) then
+    raise exception 'Retreat volunteers are assigned by the retreat team rather than signing up. Watch for the volunteer survey.'
+      using errcode = 'P0001';
+  end if;
+  return new;
+end $function$;
+
+drop trigger if exists volunteer_signups_retreat_guard on public.volunteer_signups;
+create trigger volunteer_signups_retreat_guard
+  before insert or update of status on public.volunteer_signups
+  for each row execute function public.volunteer_signups_retreat_guard();
+
+-- ---- Function grants --------------------------------------------------------------------------------
+revoke all on function public.volunteer_signups_retreat_guard() from public, anon, authenticated;
+revoke all on function public.retreat_assignment_put_on_roster(bigint) from public, anon, authenticated;
+grant execute on function public.retreat_assignment_put_on_roster(bigint) to service_role;
+revoke all on function public.retreat_survey_recipient_ids(bigint) from public, anon, authenticated;
+grant execute on function public.retreat_survey_recipient_ids(bigint) to service_role;
+revoke all on function public.retreat_survey_event_ids(bigint) from public, anon, authenticated;
+grant execute on function public.retreat_survey_event_ids(bigint) to service_role;
+revoke all on function public.retreat_survey_role_type_ids() from public, anon, authenticated;
+grant execute on function public.retreat_survey_role_type_ids() to service_role;
+
+revoke all on function public.retreat_survey_people(bigint) from public, anon;
+grant execute on function public.retreat_survey_people(bigint) to authenticated, service_role;
+revoke all on function public.my_retreat_volunteer_surveys() from public, anon;
+grant execute on function public.my_retreat_volunteer_surveys() to authenticated;
+revoke all on function public.submit_retreat_volunteer_survey(bigint, bigint[], bigint[], integer, boolean, boolean, boolean, boolean, boolean, text) from public, anon;
+grant execute on function public.submit_retreat_volunteer_survey(bigint, bigint[], bigint[], integer, boolean, boolean, boolean, boolean, boolean, text) to authenticated;
+revoke all on function public.admin_retreat_assignment_to_roster(bigint, text, text) from public, anon;
+grant execute on function public.admin_retreat_assignment_to_roster(bigint, text, text) to authenticated;
+revoke all on function public.admin_remove_retreat_assignment(bigint) from public, anon;
+grant execute on function public.admin_remove_retreat_assignment(bigint) to authenticated;
+revoke all on function public.my_retreat_assignments() from public, anon;
+grant execute on function public.my_retreat_assignments() to authenticated;
+revoke all on function public.respond_to_retreat_assignment(bigint, boolean, text) from public, anon;
+grant execute on function public.respond_to_retreat_assignment(bigint, boolean, text) to authenticated;
+
+commit;
+
+-- ---- Check it (read-only) ---------------------------------------------------------------------------
+-- Expect authenticated: SELECT, INSERT, UPDATE, DELETE on surveys, people and
+-- assignments; SELECT only on responses; nothing for anon:
+--   select table_name, grantee, string_agg(privilege_type, ', ' order by privilege_type)
+--     from information_schema.role_table_grants
+--    where table_schema = 'public' and table_name like 'retreat_volunteer_%'
+--      and grantee in ('anon', 'authenticated')
+--    group by 1, 2 order by 1, 2;

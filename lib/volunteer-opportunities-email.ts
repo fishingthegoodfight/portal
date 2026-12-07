@@ -200,6 +200,8 @@ async function loadOpenOpportunities(admin: AdminClient, now: Date): Promise<Opp
       .is("cancelled_at", null)
       .eq("event.is_published", true)
       .eq("event.status", "scheduled")
+      // Retreat volunteers are assigned (retreat volunteer surveys), not signed up.
+      .neq("event.kind", "retreat")
       .gt("event.starts_at", now.toISOString())
       .lt("event.starts_at", windowEnd.toISOString())
       .order("id")

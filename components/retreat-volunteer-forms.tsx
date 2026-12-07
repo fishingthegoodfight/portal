@@ -1,0 +1,290 @@
+"use client";
+
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+
+import { respondToAssignmentAction, submitSurveyAction } from "@/lib/actions/retreat-volunteers";
+import {
+  COMMITMENTS,
+  FIRM_COMMITMENT_TEXT,
+  retreatDateLabel,
+  rosterProblemText,
+  type CommitmentAnswer,
+  type CommitmentText,
+  type SurveyAnswers,
+} from "@/lib/retreat-volunteers";
+import { formatCertDate } from "@/lib/certifications";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+
+export type MySurvey = Record<CommitmentText, string | null> & {
+  id: number;
+  year: number;
+  region: string;
+  intro: string | null;
+  answer_by: string | null;
+  retreats: { id: number; name: string; starts_at: string; ends_at: string | null; timezone: string }[];
+  roles: { id: number; name: string; leadership: boolean }[];
+  response: SurveyAnswers | null;
+};
+
+type YesNo = boolean | null;
+
+/** The yearly regional survey: retreats, roles, how many, commitments. */
+export function RetreatSurveyForm({ survey }: { survey: MySurvey }) {
+  const router = useRouter();
+  const r = survey.response;
+  const [eventIds, setEventIds] = useState<number[]>(r?.available_event_ids.map(Number) ?? []);
+  const [roleIds, setRoleIds] = useState<number[]>(r?.role_type_ids.map(Number) ?? []);
+  const [wanted, setWanted] = useState(r ? String(r.retreats_wanted) : "");
+  const [answers, setAnswers] = useState<Record<CommitmentAnswer, YesNo>>({
+    training_ok: r?.training_ok ?? null,
+    cert_ok: r?.cert_ok ?? null,
+    leadership_training_ok: r?.leadership_training_ok ?? null,
+    prep_ok: r?.prep_ok ?? null,
+    post_ok: r?.post_ok ?? null,
+  });
+  const [notes, setNotes] = useState(r?.notes ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  const leader = survey.roles.some((x) => x.leadership && roleIds.includes(x.id));
+  const asked = COMMITMENTS.filter((c) => (survey[c.text] ?? "").trim() && (!c.leadership || leader));
+  const toggle = (list: number[], id: number) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSaved(false);
+    const n = Number(wanted);
+    if (wanted.trim() === "" || !Number.isInteger(n) || n < 0 || n > 20) {
+      setError("Say how many retreats you'd like to serve on this year (0 is fine).");
+      return;
+    }
+    if (eventIds.length > 0 && roleIds.length === 0) {
+      setError("Choose at least one role you'd like.");
+      return;
+    }
+    if (asked.some((c) => answers[c.answer] == null)) {
+      setError("Answer yes or no to each commitment.");
+      return;
+    }
+    const on = (key: CommitmentAnswer) => (asked.some((c) => c.answer === key) ? answers[key] : null);
+    setBusy(true);
+    const result = await submitSurveyAction({
+      surveyId: survey.id,
+      eventIds,
+      roleTypeIds: roleIds,
+      retreatsWanted: n,
+      training: on("training_ok"),
+      cert: on("cert_ok"),
+      leadershipTraining: on("leadership_training_ok"),
+      prep: on("prep_ok"),
+      post: on("post_ok"),
+      notes,
+    });
+    setBusy(false);
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    setSaved(true);
+    router.refresh();
+  };
+
+  return (
+    <form className="flex flex-col gap-5" onSubmit={submit}>
+      {survey.intro && <p className="whitespace-pre-line text-sm">{survey.intro}</p>}
+      {survey.answer_by && <p className="text-sm text-muted-foreground">Please answer by {formatCertDate(survey.answer_by)}.</p>}
+
+      <fieldset className="flex flex-col gap-2">
+        <legend className="mb-1 text-sm font-medium">Which retreats are you available for?</legend>
+        {survey.retreats.length === 0 && <p className="text-sm text-muted-foreground">No retreats are listed yet.</p>}
+        {survey.retreats.map((x) => (
+          <label key={x.id} className="flex items-center gap-2 text-sm">
+            <Checkbox checked={eventIds.includes(x.id)} onCheckedChange={() => setEventIds((l) => toggle(l, x.id))} />
+            <span>
+              <span className="font-medium">{x.name}</span>{" "}
+              <span className="text-muted-foreground">{retreatDateLabel(x.starts_at, x.ends_at, x.timezone)}</span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+
+      <fieldset className="flex flex-col gap-2">
+        <legend className="mb-1 text-sm font-medium">Which roles are you interested in?</legend>
+        {survey.roles.map((x) => (
+          <label key={x.id} className="flex items-center gap-2 text-sm">
+            <Checkbox checked={roleIds.includes(x.id)} onCheckedChange={() => setRoleIds((l) => toggle(l, x.id))} />
+            <span>
+              {x.name}
+              {x.leadership && <span className="text-muted-foreground"> (leadership)</span>}
+            </span>
+          </label>
+        ))}
+      </fieldset>
+
+      <div className="grid gap-1.5">
+        <Label htmlFor="wanted">How many retreats would you like to serve on in {survey.year}?</Label>
+        <Input id="wanted" inputMode="numeric" className="w-24" value={wanted} onChange={(e) => setWanted(e.target.value)} />
+      </div>
+
+      {asked.length > 0 && (
+        <div className="flex flex-col gap-4">
+          {leader && (
+            <p className="rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm">
+              Leadership roles are a big commitment: on top of the retreat itself, there&apos;s extra training, prep work before
+              the retreat, and tasks after it.
+            </p>
+          )}
+          {asked.map((c) => (
+            <fieldset key={c.key} className="flex flex-col gap-2">
+              <legend className="text-sm font-medium">{c.label}</legend>
+              <p className="whitespace-pre-line text-sm text-muted-foreground">{survey[c.text]}</p>
+              <div className="flex gap-4 text-sm">
+                {[
+                  { v: true, label: "Yes, I can commit to this" },
+                  { v: false, label: "No" },
+                ].map((o) => (
+                  <label key={String(o.v)} className="flex items-center gap-2">
+                    <input
+                      type="radio"
+                      name={c.key}
+                      checked={answers[c.answer] === o.v}
+                      onChange={() => setAnswers((a) => ({ ...a, [c.answer]: o.v }))}
+                    />
+                    {o.label}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          ))}
+        </div>
+      )}
+
+      <div className="grid gap-1.5">
+        <Label htmlFor="notes">Anything we should know? (optional)</Label>
+        <Textarea id="notes" rows={3} maxLength={2000} value={notes} onChange={(e) => setNotes(e.target.value)} />
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="submit" disabled={busy}>
+          {busy ? "Saving..." : r ? "Update my answers" : "Send my answers"}
+        </Button>
+        {saved && <span className="text-sm text-muted-foreground">Thanks, your answers are saved. You can change them until the survey closes.</span>}
+        {error && <span className="text-sm text-red-500">{error}</span>}
+      </div>
+    </form>
+  );
+}
+
+export type MyAssignment = {
+  id: number;
+  status: "sent" | "confirmed" | "declined";
+  role: string;
+  leadership: boolean;
+  roster_problem: string | null;
+  event_name: string;
+  starts_at: string;
+  ends_at: string | null;
+  timezone: string;
+  region: string | null;
+  event_cancelled: boolean;
+};
+
+/** One assignment: confirm (firm) or "I can't commit". */
+export function AssignmentCard({ a }: { a: MyAssignment }) {
+  const router = useRouter();
+  const [understood, setUnderstood] = useState(false);
+  const [declining, setDeclining] = useState(false);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const respond = async (confirm: boolean) => {
+    setBusy(true);
+    setError(null);
+    const result = await respondToAssignmentAction(a.id, confirm, reason);
+    setBusy(false);
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    router.refresh();
+  };
+
+  const problem = rosterProblemText(a.roster_problem, "volunteer");
+  return (
+    <li className="flex flex-col gap-3 rounded-md border p-4 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-col gap-0.5">
+          <span className="font-medium">{a.event_name}</span>
+          <span className="text-muted-foreground">
+            {retreatDateLabel(a.starts_at, a.ends_at, a.timezone)}
+            {a.region ? ` · ${a.region}` : ""}
+          </span>
+          <span>
+            Your role: <span className="font-medium">{a.role}</span>
+          </span>
+        </div>
+        {a.event_cancelled ? (
+          <Badge variant="destructive">Retreat cancelled</Badge>
+        ) : a.status === "confirmed" ? (
+          <Badge>Confirmed</Badge>
+        ) : a.status === "declined" ? (
+          <Badge variant="outline">You declined</Badge>
+        ) : (
+          <Badge variant="outline">Waiting for your answer</Badge>
+        )}
+      </div>
+
+      {a.status === "confirmed" && problem && (
+        <p className="rounded-md border border-amber-500/50 bg-amber-500/10 p-3">{problem}</p>
+      )}
+      {a.status === "confirmed" && a.leadership && (
+        <p className="text-muted-foreground">Thank you for taking on a leadership role. We&apos;ll be in touch about the prep work.</p>
+      )}
+
+      {a.status === "sent" && !a.event_cancelled && (
+        <div className="flex flex-col gap-3">
+          <p className="rounded-md border border-amber-500/50 bg-amber-500/10 p-3">{FIRM_COMMITMENT_TEXT}</p>
+          {!declining ? (
+            <>
+              <label className="flex items-start gap-2">
+                <Checkbox className="mt-0.5" checked={understood} onCheckedChange={(v) => setUnderstood(v === true)} />
+                <span>I understand this is a firm commitment, and I&apos;m fully committed to serving at this retreat.</span>
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <Button disabled={busy || !understood} onClick={() => respond(true)}>
+                  {busy ? "Saving..." : "Confirm (100% firm)"}
+                </Button>
+                <Button variant="outline" disabled={busy} onClick={() => setDeclining(true)}>
+                  I can&apos;t commit
+                </Button>
+              </div>
+            </>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <Label htmlFor={`reason_${a.id}`}>Anything you&apos;d like us to know? (optional)</Label>
+              <Textarea id={`reason_${a.id}`} rows={2} maxLength={1000} value={reason} onChange={(e) => setReason(e.target.value)} />
+              <div className="flex flex-wrap gap-2">
+                <Button variant="destructive" disabled={busy} onClick={() => respond(false)}>
+                  {busy ? "Saving..." : "Decline this assignment"}
+                </Button>
+                <Button variant="outline" disabled={busy} onClick={() => setDeclining(false)}>
+                  Back
+                </Button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+      {error && <p className="text-red-500">{error}</p>}
+    </li>
+  );
+}

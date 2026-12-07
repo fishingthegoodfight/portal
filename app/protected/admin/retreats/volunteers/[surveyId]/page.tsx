@@ -1,0 +1,276 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { Suspense } from "react";
+
+import { createClient } from "@/lib/supabase/server";
+import { requireAdmin } from "@/lib/admin/require-admin";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { loadRegionsAndChapters } from "@/lib/chapters";
+import { formatCertDate } from "@/lib/certifications";
+import {
+  commitmentsDeclined,
+  retreatDateLabel,
+  retreatYear,
+  SURVEY_EXCLUDED_ROLE_KEYS,
+  type SurveyAnswers,
+} from "@/lib/retreat-volunteers";
+import {
+  loadApprovals,
+  loadApprovedVolunteers,
+  loadProfiles,
+  loadRetreatRoles,
+  personName,
+} from "@/lib/retreat-volunteer-data";
+import {
+  RemovedPeople,
+  SurveyEditor,
+  SurveyPeopleList,
+  SurveySendControls,
+  type SurveyPerson,
+  type VolunteerOption,
+} from "@/components/admin/retreat-volunteer-surveys";
+
+type SurveyRow = {
+  id: number;
+  region_id: number;
+  year: number;
+  intro: string | null;
+  training_text: string | null;
+  cert_text: string | null;
+  leadership_training_text: string | null;
+  prep_text: string | null;
+  post_text: string | null;
+  answer_by: string | null;
+  opened_at: string | null;
+  closed_at: string | null;
+};
+
+async function SurveyLoader({ params }: { params: Promise<{ surveyId: string }> }) {
+  const { surveyId: raw } = await params;
+  const surveyId = Number(raw);
+  if (!Number.isInteger(surveyId)) notFound();
+  const supabase = await createClient();
+  const gate = await requireAdmin(supabase);
+  if ("error" in gate) notFound();
+
+  const { data: survey } = await supabase.from("retreat_volunteer_surveys").select("*").eq("id", surveyId).maybeSingle();
+  if (!survey) notFound();
+  const s = survey as SurveyRow;
+
+  const [{ regions, chapters }, { data: events }, { data: peopleRows }, { data: removedRows }, { data: responses }, roles, approvals, approved] =
+    await Promise.all([
+      loadRegionsAndChapters(supabase),
+      supabase
+        .from("events")
+        .select("id, name, starts_at, ends_at, timezone, status")
+        .eq("kind", "retreat")
+        .eq("region_id", s.region_id)
+        .gte("starts_at", `${s.year - 1}-12-01`)
+        .lt("starts_at", `${s.year + 1}-02-01`)
+        .order("starts_at"),
+      supabase.rpc("retreat_survey_people", { p_survey_id: surveyId }),
+      supabase.from("retreat_volunteer_survey_people").select("user_id").eq("survey_id", surveyId).eq("source", "removed"),
+      supabase.from("retreat_volunteer_survey_responses").select("*").eq("survey_id", surveyId),
+      loadRetreatRoles(supabase),
+      loadApprovals(supabase),
+      loadApprovedVolunteers(supabase),
+    ]);
+
+  const region = regions.find((r) => r.id === s.region_id)?.name ?? "";
+  const regionChapters = new Set(chapters.filter((c) => c.region_id === s.region_id).map((c) => c.name));
+  const retreats = ((events ?? []) as { id: number; name: string; starts_at: string; ends_at: string | null; timezone: string; status: string }[]).filter(
+    (e) => e.status !== "cancelled" && retreatYear(e.starts_at, e.timezone) === s.year,
+  );
+  const people = (peopleRows ?? []) as { user_id: string; source: "auto" | "added"; invited_at: string | null; answered: boolean }[];
+  const answers = (responses ?? []) as (SurveyAnswers & { user_id: string })[];
+  const removedIds = ((removedRows ?? []) as { user_id: string }[]).map((r) => r.user_id);
+  const profiles = await loadProfiles(supabase, [...people.map((p) => p.user_id), ...removedIds, ...approved.ids, ...answers.map((a) => a.user_id)]);
+  const retreatRoleIds = new Set(roles.map((r) => r.id));
+  const roleName = new Map(roles.map((r) => [r.id, r.name]));
+  const surveyRoles = roles.filter((r) => !(SURVEY_EXCLUDED_ROLE_KEYS as readonly string[]).includes(r.key));
+
+  const listed: SurveyPerson[] = people
+    .map((p) => {
+      const prof = profiles.get(p.user_id);
+      return {
+        id: p.user_id,
+        name: personName(prof),
+        chapter: prof?.chapter ?? null,
+        inRegion: Boolean(prof?.chapter && regionChapters.has(prof.chapter)),
+        source: p.source,
+        invitedAt: p.invited_at,
+        answered: p.answered,
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const options: VolunteerOption[] = approved.ids
+    .map((id) => {
+      const prof = profiles.get(id);
+      return {
+        id,
+        name: personName(prof),
+        chapter: prof?.chapter ?? null,
+        email: prof?.email ?? null,
+        retreatApproved: [...(approvals.get(id)?.keys() ?? [])].some((rid) => retreatRoleIds.has(rid)),
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const unsent = people.filter((p) => !p.invited_at).length;
+
+  const sortedAnswers = [...answers].sort((a, b) => personName(profiles.get(a.user_id)).localeCompare(personName(profiles.get(b.user_id))));
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-2">
+        <Link href="/protected/admin/retreats/volunteers" className="text-sm text-muted-foreground underline-offset-4 hover:underline">
+          ← Retreat volunteers
+        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-2xl font-bold">
+            {s.year} {region} volunteer survey
+          </h1>
+          {s.closed_at ? <Badge variant="outline">Closed</Badge> : s.opened_at ? <Badge>Open</Badge> : <Badge variant="outline">Draft</Badge>}
+        </div>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Sending</CardTitle>
+          <CardDescription>
+            {people.length} on the list · {people.length - unsent} sent · {answers.length} answered
+            {s.answer_by ? ` · answer by ${formatCertDate(s.answer_by)}` : ""}
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <SurveySendControls surveyId={s.id} opened={Boolean(s.opened_at)} closed={Boolean(s.closed_at)} unsent={unsent} />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>What it asks</CardTitle>
+          <CardDescription>
+            Which of these retreats they can do:{" "}
+            {retreats.length === 0
+              ? "none yet. Create the region's retreats for this year first."
+              : retreats.map((r) => `${r.name} (${retreatDateLabel(r.starts_at, r.ends_at, r.timezone)})`).join("; ")}
+            . The roles they&apos;d like: {surveyRoles.map((r) => r.name).join(", ")}. How many retreats they&apos;d like to
+            serve on this year. Then the commitments below.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <SurveyEditor
+            surveyId={s.id}
+            initial={{
+              intro: s.intro ?? "",
+              training_text: s.training_text ?? "",
+              cert_text: s.cert_text ?? "",
+              leadership_training_text: s.leadership_training_text ?? "",
+              prep_text: s.prep_text ?? "",
+              post_text: s.post_text ?? "",
+              answerBy: s.answer_by ?? "",
+            }}
+          />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Who gets it ({people.length})</CardTitle>
+          <CardDescription>
+            Approved volunteers with a retreat role whose home chapter is in {region}, plus anyone you add. Approve people for
+            retreat roles on their page, or when adding them here.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3">
+          <SurveyPeopleList
+            surveyId={s.id}
+            people={listed}
+            options={options}
+            retreatRoles={roles.map((r) => ({ id: r.id, name: r.name }))}
+          />
+          <RemovedPeople surveyId={s.id} people={removedIds.map((id) => ({ id, name: personName(profiles.get(id)) }))} />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Answers ({answers.length})</CardTitle>
+          <CardDescription>
+            Assign from each retreat&apos;s page:{" "}
+            {retreats.map((r, i) => (
+              <span key={r.id}>
+                {i > 0 && " · "}
+                <Link href={`/protected/admin/retreats/${r.id}/volunteers`} className="underline underline-offset-4">
+                  {r.name}
+                </Link>
+              </span>
+            ))}
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {answers.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No answers yet.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="text-xs text-muted-foreground">
+                  <tr>
+                    <th className="py-1 pr-3 font-medium">Name</th>
+                    <th className="py-1 pr-3 font-medium">Available</th>
+                    <th className="py-1 pr-3 font-medium">Roles wanted</th>
+                    <th className="py-1 pr-3 font-medium">Wants</th>
+                    <th className="py-1 font-medium">Said no to</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sortedAnswers.map((a) => {
+                    const no = commitmentsDeclined(a);
+                    return (
+                      <tr key={a.user_id} className="border-t align-top">
+                        <td className="py-2 pr-3">
+                          <Link href={`/protected/admin/people/${a.user_id}`} className="font-medium underline-offset-4 hover:underline">
+                            {personName(profiles.get(a.user_id))}
+                          </Link>
+                          {a.notes && <p className="mt-1 text-xs text-muted-foreground">“{a.notes}”</p>}
+                        </td>
+                        <td className="py-2 pr-3">
+                          {a.available_event_ids.length === 0
+                            ? "None"
+                            : retreats
+                                .filter((r) => a.available_event_ids.includes(r.id))
+                                .map((r) => retreatDateLabel(r.starts_at, r.ends_at, r.timezone))
+                                .join("; ")}
+                        </td>
+                        <td className="py-2 pr-3">{a.role_type_ids.map((id) => roleName.get(id) ?? "?").join(", ") || "—"}</td>
+                        <td className="py-2 pr-3">{a.retreats_wanted}</td>
+                        <td className="py-2">
+                          {no.length === 0 ? (
+                            <span className="text-muted-foreground">—</span>
+                          ) : (
+                            <span className="text-amber-700 dark:text-amber-400">{no.join(", ")}</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+export default function RetreatVolunteerSurveyPage({ params }: { params: Promise<{ surveyId: string }> }) {
+  return (
+    <div className="flex w-full max-w-4xl flex-col gap-6">
+      <Suspense fallback={<p className="text-sm text-muted-foreground">Loading...</p>}>
+        <SurveyLoader params={params} />
+      </Suspense>
+    </div>
+  );
+}
