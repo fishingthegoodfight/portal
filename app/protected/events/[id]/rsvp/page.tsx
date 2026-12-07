@@ -1,4 +1,6 @@
 import { notFound, redirect } from "next/navigation";
+import { PhotoPrompt } from "@/components/photo-prompt";
+import { initialsOf } from "@/lib/profile-photos";
 import { Suspense } from "react";
 import Link from "next/link";
 
@@ -279,6 +281,16 @@ async function RsvpLoader({
       volunteerShifts={volunteerShifts}
       chapters={chapters}
     />
+    {activeRsvp?.status === "confirmed" && !profile?.photo_path && !profile?.photo_prompt_dismissed_at && (
+      <PhotoPrompt
+        where="rsvp"
+        userId={userId}
+        name={[profile?.first_name, profile?.last_name].filter(Boolean).join(" ")}
+        initials={initialsOf(profile?.first_name, profile?.last_name, profile?.email ?? "")}
+        photoUrl={null}
+        dismissible
+      />
+    )}
     {volunteerSection}
     {!activeRsvp && healthPrompt}
     </div>

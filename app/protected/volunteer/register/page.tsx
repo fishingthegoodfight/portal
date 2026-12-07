@@ -1,4 +1,6 @@
 import { redirect } from "next/navigation";
+import { PhotoPrompt } from "@/components/photo-prompt";
+import { initialsOf, loadPhotoUrls } from "@/lib/profile-photos";
 import { Suspense } from "react";
 
 import { createClient } from "@/lib/supabase/server";
@@ -51,6 +53,7 @@ async function RegisterLoader() {
 
   const prefill = await loadPrefill(supabase, volunteer.registered_at as string | null, chapters);
 
+  const photoUrl = profile?.photo_path ? ((await loadPhotoUrls(supabase, [userId])).get(userId) ?? null) : null;
   return (
     <>
       <div>
@@ -59,6 +62,13 @@ async function RegisterLoader() {
           A few questions, a waiver to sign, and you&apos;re set.
         </p>
       </div>
+      <PhotoPrompt
+        where="volunteer"
+        userId={userId}
+        name={[profile?.first_name, profile?.last_name].filter(Boolean).join(" ")}
+        initials={initialsOf(profile?.first_name, profile?.last_name)}
+        photoUrl={photoUrl}
+      />
       <VolunteerRegistrationForm
         userId={userId}
         // Not status: a backfilled or imported volunteer is already

@@ -19,6 +19,12 @@ const NOT_ASKED = new Set([
   "access_removed_at",
   "lead_events_checked_at",
   "is_admin",
+  // The photo lives in the person's own folder and can't move to another
+  // profile; the kept profile keeps its own.
+  "photo_path",
+  "photo_updated_at",
+  "photo_added_by",
+  "photo_prompt_dismissed_at",
 ]);
 
 /** Columns that only make sense together, asked as one choice. `send` is

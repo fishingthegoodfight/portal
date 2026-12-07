@@ -1,5 +1,6 @@
 "use client";
 
+import { RosterPhoto } from "@/components/admin/roster-photo";
 import { Fragment, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -934,7 +935,8 @@ function RosterRow({
   return (
     <li className="flex flex-col gap-3 border-b py-3 last:border-b-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
       <div className="flex min-w-0 flex-1 flex-col gap-0.5 [overflow-wrap:anywhere]">
-        <span className="font-medium">
+        <span className="flex flex-wrap items-center gap-2 font-medium">
+          <RosterPhoto userId={person.userId} firstName={person.firstName} lastName={person.lastName} photoUrl={person.photoUrl} />
           {personDisplayName(person)}
           {person.imported && (
             <span className="ml-2 inline-flex rounded border px-1.5 py-0.5 align-middle text-xs font-medium text-muted-foreground">
@@ -1106,7 +1108,8 @@ function VolunteerRosterRow({
   return (
     <li className="flex flex-col gap-1 border-b py-3 last:border-b-0 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
       <div className="flex min-w-0 flex-1 flex-col gap-0.5 [overflow-wrap:anywhere]">
-        <span className="font-medium">
+        <span className="flex flex-wrap items-center gap-2 font-medium">
+          <RosterPhoto userId={person.userId} firstName={person.firstName} lastName={person.lastName} photoUrl={person.photoUrl} />
           {personDisplayName(person)} · {person.role}
           {person.imported && (
             <span className="ml-2 inline-flex rounded border px-1.5 py-0.5 align-middle text-xs font-medium text-muted-foreground">

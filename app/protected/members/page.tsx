@@ -1,4 +1,5 @@
 import { notFound, redirect } from "next/navigation";
+import { loadPhotoUrls } from "@/lib/profile-photos";
 import { Suspense } from "react";
 
 import { createClient } from "@/lib/supabase/server";
@@ -95,6 +96,7 @@ async function MembersLoader({ searchParams }: { searchParams: Promise<MembersSe
   const settings = memberSettingsFrom(settingsRow as Record<string, unknown> | null);
   const today = todayInZone("America/Denver");
   const members = ((data ?? []) as MemberStats[]).map((row) => describeMember(row, settings, today));
+  const photos = Object.fromEntries(await loadPhotoUrls(supabase, members.map((m) => m.user_id)));
 
   return (
     <div className="flex flex-col gap-6">
@@ -103,6 +105,7 @@ async function MembersLoader({ searchParams }: { searchParams: Promise<MembersSe
         // A different chapter starts a fresh selection.
         key={selected}
         members={members}
+        photos={photos}
         today={today}
         view={view}
         chapterOptions={isAdmin ? [ALL, ...allChapterNames] : visible}

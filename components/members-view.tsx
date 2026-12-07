@@ -1,5 +1,7 @@
 "use client";
 
+import { PersonAvatar } from "@/components/person-avatar";
+import { initialsOf } from "@/lib/profile-photos";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -88,7 +90,10 @@ export function MembersView({
   tags,
   roleTypeNames,
   team,
+  photos,
 }: {
+  /** Signed photo links by user id (only people the viewer may see). */
+  photos: Record<string, string>;
   members: Member[];
   today: string;
   view: MemberView;
@@ -160,6 +165,7 @@ export function MembersView({
       showChapter={showAll}
       isAdmin={isAdmin}
       tags={tags?.[m.user_id]}
+      photoUrl={photos[m.user_id] ?? null}
       chapterNames={chapterNames}
       picked={picked.has(m.user_id)}
       onTogglePicked={() => togglePicked(m.user_id)}
@@ -355,7 +361,9 @@ function MemberRow({
   picked,
   onTogglePicked,
   onEmail,
+  photoUrl,
 }: {
+  photoUrl: string | null;
   member: Member;
   today: string;
   showChapter: boolean;
@@ -386,6 +394,7 @@ function MemberRow({
   return (
     <li id={`member-${m.user_id}`} className="flex scroll-mt-24 gap-3 p-3 text-sm">
       <Checkbox checked={picked} onCheckedChange={onTogglePicked} aria-label={`Select ${m.name}`} className="mt-0.5" />
+      <PersonAvatar url={photoUrl} initials={initialsOf(m.first_name, m.last_name, m.name)} size={36} />
       <div className="flex min-w-0 flex-1 flex-col gap-2">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex min-w-0 flex-col gap-0.5 [overflow-wrap:anywhere]">

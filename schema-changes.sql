@@ -22237,3 +22237,172 @@ commit;
 --    where table_schema = 'public' and table_name like 'retreat_volunteer_%'
 --      and grantee in ('anon', 'authenticated')
 --    group by 1, 2 order by 1, 2;
+
+-- =============================================================================
+-- 2026-12-07 — Profile photos (optional, private)
+-- =============================================================================
+-- A member can add a photo of themselves; leaders can add one for them with
+-- their OK (at check-in, on their page). Never required. Only the person
+-- and the people who already look after them see it: never public.
+--
+-- 1. profiles.photo_path: the photo in the profile-photos bucket,
+--    "<their id>/<random>.jpg", or null. photo_updated_at and photo_added_by
+--    record when and by whom. The check keeps the path inside their own
+--    folder, so the column (which they can update on their own row) can
+--    never point at someone else's file.
+--
+-- 2. can_view_profile_photo(person), THE rule for seeing, adding and
+--    removing someone's photo: the person themselves, admins, anyone who
+--    manages an event they're on (can_view_person: chapter leads, event and
+--    retreat leads), and the chapter leadership who see them in Members
+--    (their home chapter is in my_member_chapters()). Members don't see
+--    each other's.
+--
+-- 3. Bucket profile-photos: PRIVATE. Images only, up to 5 MB (the app
+--    shrinks them to a small square JPEG first). Storage policies use the
+--    rule in 2 on the folder (the person's id) for select, insert and
+--    delete; the app shows photos through short-lived signed links.
+--
+-- 4. set_profile_photo(person, path): sets or clears it (null) after the
+--    same check, and that the file is really in their folder. Returns the
+--    old path so the app can delete the old file.
+--    profile_photo_paths(people): the paths the caller may see, for lists
+--    (rosters, Members), where profiles themselves may not be readable.
+--
+-- No new tables, so no new table grants. Safe to re-run. One transaction.
+
+begin;
+
+-- ---- 1. Columns -----------------------------------------------------------------------------
+alter table public.profiles
+  add column if not exists photo_path text,
+  add column if not exists photo_updated_at timestamptz,
+  add column if not exists photo_added_by uuid references public.profiles(id) on delete set null,
+  -- "No thanks" on the RSVP page's photo prompt: not asked there again.
+  add column if not exists photo_prompt_dismissed_at timestamptz;
+
+alter table public.profiles drop constraint if exists profiles_photo_path_own_folder;
+alter table public.profiles add constraint profiles_photo_path_own_folder check (
+  photo_path is null
+  or photo_path ~ ('^' || id::text || '/[A-Za-z0-9_-]{1,80}\.jpg$')
+);
+
+-- ---- 2. The rule ------------------------------------------------------------------------------
+create or replace function public.can_view_profile_photo(p_user_id uuid)
+returns boolean
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select auth.uid() is not null and (
+    p_user_id = auth.uid()
+    or public.is_admin()
+    or public.can_view_person(p_user_id)
+    or exists (
+      select 1 from public.profiles p
+       where p.id = p_user_id and p.chapter is not null
+         and p.chapter = any(public.my_member_chapters())
+    )
+  );
+$function$;
+
+-- The folder must be a person's id; anything else is refused before the cast.
+create or replace function public.can_view_profile_photo_path(p_name text)
+returns boolean
+language sql
+stable
+set search_path to 'public'
+as $function$
+  select case
+    when (storage.foldername(p_name))[1] ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      then public.can_view_profile_photo(((storage.foldername(p_name))[1])::uuid)
+    else false
+  end;
+$function$;
+
+-- ---- 3. Bucket and storage policies ---------------------------------------------------------------
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('profile-photos', 'profile-photos', false, 5242880, array['image/jpeg'])
+on conflict (id) do update
+  set public = excluded.public,
+      file_size_limit = excluded.file_size_limit,
+      allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists profile_photos_insert on storage.objects;
+create policy profile_photos_insert on storage.objects
+  for insert to authenticated
+  with check (bucket_id = 'profile-photos' and public.can_view_profile_photo_path(name));
+
+drop policy if exists profile_photos_select on storage.objects;
+create policy profile_photos_select on storage.objects
+  for select to authenticated
+  using (bucket_id = 'profile-photos' and public.can_view_profile_photo_path(name));
+
+drop policy if exists profile_photos_delete on storage.objects;
+create policy profile_photos_delete on storage.objects
+  for delete to authenticated
+  using (bucket_id = 'profile-photos' and public.can_view_profile_photo_path(name));
+
+-- ---- 4. Setting it, and reading paths for lists -------------------------------------------------------
+create or replace function public.set_profile_photo(p_user_id uuid, p_path text)
+returns text
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_old text;
+begin
+  if not public.can_view_profile_photo(p_user_id) then
+    raise exception 'You can''t change this person''s photo' using errcode = '42501';
+  end if;
+  if p_path is not null then
+    if p_path !~ ('^' || p_user_id::text || '/[A-Za-z0-9_-]{1,80}\.jpg$') then
+      raise exception 'That isn''t a photo for this person' using errcode = 'P0001';
+    end if;
+    if not exists (select 1 from storage.objects where bucket_id = 'profile-photos' and name = p_path) then
+      raise exception 'The photo didn''t upload. Try again.' using errcode = 'P0001';
+    end if;
+  end if;
+  select photo_path into v_old from public.profiles where id = p_user_id for update;
+  if not found then
+    raise exception 'Person not found' using errcode = 'P0001';
+  end if;
+  update public.profiles
+     set photo_path = p_path,
+         photo_updated_at = case when p_path is null then null else now() end,
+         photo_added_by = case when p_path is null then null else auth.uid() end
+   where id = p_user_id;
+  return v_old;
+end $function$;
+
+create or replace function public.profile_photo_paths(p_user_ids uuid[])
+returns table (user_id uuid, photo_path text)
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select p.id, p.photo_path
+    from public.profiles p
+   where p.id = any(p_user_ids)
+     and p.photo_path is not null
+     and public.can_view_profile_photo(p.id);
+$function$;
+
+-- ---- Function grants ---------------------------------------------------------------------------------
+revoke all on function public.can_view_profile_photo(uuid) from public, anon;
+grant execute on function public.can_view_profile_photo(uuid) to authenticated, service_role;
+revoke all on function public.can_view_profile_photo_path(text) from public, anon;
+grant execute on function public.can_view_profile_photo_path(text) to authenticated, service_role;
+revoke all on function public.set_profile_photo(uuid, text) from public, anon;
+grant execute on function public.set_profile_photo(uuid, text) to authenticated;
+revoke all on function public.profile_photo_paths(uuid[]) from public, anon;
+grant execute on function public.profile_photo_paths(uuid[]) to authenticated;
+
+commit;
+
+-- ---- Check it (read-only) ---------------------------------------------------------------------------
+-- Expect the bucket, private:
+--   select id, public, file_size_limit, allowed_mime_types from storage.buckets where id = 'profile-photos';

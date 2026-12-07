@@ -4,6 +4,8 @@ import { Suspense } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { homeChapterOption, loadChapters } from "@/lib/chapters";
 import { ProfileForm } from "@/components/profile-form";
+import { ProfilePhotoEditor } from "@/components/profile-photo-editor";
+import { initialsOf, loadPhotoUrls } from "@/lib/profile-photos";
 import { formatPhoneNumber } from "@/lib/phone";
 import {
   profileValueFromColumn,
@@ -48,6 +50,8 @@ async function ProfileFormLoader({
   // Every registration field's current value, keyed by its profile column —
   // formatted (e.g. the phone mask) in case a stored value predates that
   // formatting, same as the RSVP page does for its own initial values.
+  const photoUrl = profile?.photo_path ? ((await loadPhotoUrls(supabase, [userId])).get(userId) ?? null) : null;
+
   const registrationFields: Record<string, string> = {};
   for (const section of REGISTRATION_SECTIONS) {
     for (const field of section.fields) {
@@ -56,6 +60,21 @@ async function ProfileFormLoader({
   }
 
   return (
+    <>
+    <section className="flex flex-col gap-2 rounded-md border p-4">
+      <h2 className="font-semibold">Your photo (optional)</h2>
+      <p className="text-sm text-muted-foreground">
+        Helps your chapter leaders put a name to your face. Only leaders who look after events you come to see it, never
+        the public. You can remove it any time.
+      </p>
+      <ProfilePhotoEditor
+        userId={userId}
+        name={[profile?.first_name, profile?.last_name].filter(Boolean).join(" ")}
+        initials={initialsOf(profile?.first_name, profile?.last_name, userEmail ?? "")}
+        photoUrl={photoUrl}
+        mode="self"
+      />
+    </section>
     <ProfileForm
       userId={userId}
       loginEmail={profile?.email ?? userEmail ?? ""}
@@ -84,6 +103,7 @@ async function ProfileFormLoader({
         volunteer?.status === "approved" ? profile?.volunteer_opportunities_email !== false : null
       }
     />
+    </>
   );
 }
 

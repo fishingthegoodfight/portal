@@ -3,6 +3,7 @@ import { formatDateInZone, formatEventDateRange, formatEventInstant } from "@/li
 import { resolveEventWaiver, waiverHeading } from "@/lib/waivers";
 import { profileValueFromColumn, REGISTRATION_SECTIONS } from "@/lib/registration-sections";
 import { PRACTICAL_CHECK_ROLE_KEYS } from "@/lib/practical-checks";
+import { loadPhotoUrls } from "@/lib/profile-photos";
 
 export type AdminEventSummary = {
   id: number;
@@ -78,6 +79,8 @@ export type RosterPerson = {
    * the event's other sections (sizing, …) are shown from here, same as for
    * volunteers. Dietary keeps using dietaryNotes above. */
   profileFields: Record<string, string>;
+  /** Signed link to their photo, when they have one the viewer may see. */
+  photoUrl: string | null;
 };
 
 export type WaitlistPerson = {
@@ -142,6 +145,8 @@ export type VolunteerRosterPerson = {
    * per-signup copy like rsvps.dietary_notes. */
   profileFields: Record<string, string>;
   checkedInAt: string | null;
+  /** Signed link to their photo, when they have one the viewer may see. */
+  photoUrl: string | null;
   /** General volunteer notes (volunteer_notes) — "" when none, or when the
    * viewer can't read them: RLS allows admins and chapter leads for the
    * volunteer's home chapter only. */
@@ -349,6 +354,7 @@ export async function loadEventRoster(
         noWaiverRecord: noWaiverByRsvp.get(r.id as number) ?? null,
         imported: r.imported_at != null,
         profileFields: profileFieldsOf(profile),
+        photoUrl: null,
       };
     });
 
@@ -468,6 +474,7 @@ export async function loadEventRoster(
         profileFields,
         checkedInAt: s.checked_in_at,
         imported: s.imported_at != null,
+        photoUrl: null,
         notes: "",
       };
     });
@@ -490,6 +497,10 @@ export async function loadEventRoster(
         }),
     );
   }
+
+  const photos = await loadPhotoUrls(supabase, [...roster.map((p) => p.userId), ...volunteerRoster.map((v) => v.userId)]);
+  for (const p of roster) p.photoUrl = photos.get(p.userId) ?? null;
+  for (const v of volunteerRoster) v.photoUrl = photos.get(v.userId) ?? null;
 
   return {
     event: event as AdminEventSummary,

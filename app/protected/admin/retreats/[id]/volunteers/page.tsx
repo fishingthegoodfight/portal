@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { loadPhotoUrls } from "@/lib/profile-photos";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 
@@ -108,9 +109,10 @@ async function AssignLoader({ params }: { params: Promise<{ id: string }> }) {
   const ids = [
     ...new Set([...approved.ids, ...responses.map((x) => x.user_id), ...assignments.filter((a) => a.event_id === eventId).map((a) => a.user_id)]),
   ];
-  const [profiles, { data: certRows }] = await Promise.all([
+  const [profiles, { data: certRows }, photos] = await Promise.all([
     loadProfiles(supabase, ids),
     supabase.from("volunteer_certifications").select("volunteer_id, expires_on").eq("kind", "first_aid_cpr_aed"),
+    loadPhotoUrls(supabase, ids),
   ]);
   const certCurrent = new Set(
     ((certRows ?? []) as { volunteer_id: string; expires_on: string | null }[]).filter((c) => certIsCurrent(c)).map((c) => c.volunteer_id),
@@ -198,6 +200,7 @@ async function AssignLoader({ params }: { params: Promise<{ id: string }> }) {
           : null,
         registered: approved.registered.get(userId) ?? false,
         certCurrent: certCurrent.has(userId),
+        photoUrl: photos.get(userId) ?? null,
       };
     })
     .sort((a, b) => a.name.localeCompare(b.name));

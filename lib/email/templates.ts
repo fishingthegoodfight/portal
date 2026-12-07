@@ -787,6 +787,8 @@ export function personInviteEmail({
   const greetingText = recipientName ? `Hi ${recipientName},` : "Hi,";
   const intro =
     "You've been given an account on the Fishing the Good Fight portal. Click below to set your password and check your contact details.";
+  const photo =
+    "While you're there, you can add a photo on your Profile page so your chapter leaders can greet you by name. It's optional, and only leaders see it.";
   const buttonLabel = "Set up your account";
 
   const html = wrapHtml(
@@ -796,6 +798,7 @@ export function personInviteEmail({
       `<p style="margin:0 0 16px;">${intro}</p>`,
       `<p style="margin:24px 0 8px;"><a href="${actionUrl}" style="${BUTTON_STYLE}">${buttonLabel}</a></p>`,
       `<p style="margin:0 0 8px;font-size:13px;color:#57534e;">${escapeHtml(CODE_ON_REQUEST_NOTE)}</p>`,
+      `<p style="margin:16px 0 0;">${escapeHtml(photo)}</p>`,
       `<p style="margin:16px 0 0;font-size:13px;color:#57534e;">Questions? Just reply to this email.</p>`,
     ].join("\n"),
   );
@@ -810,6 +813,8 @@ export function personInviteEmail({
     `${buttonLabel}: ${actionUrl}`,
     "",
     CODE_ON_REQUEST_NOTE,
+    "",
+    photo,
     "",
     "Questions? Just reply to this email.",
   ].join("\n");
@@ -900,6 +905,8 @@ export function walkupWelcomeEmail({
   const buttonLabel = "See what's coming up";
   const rsvp =
     "When you want to RSVP to something, sign in and use Forgot password: we'll email you a code to set your password.";
+  const photo =
+    "Once you're signed in, you can add a photo on your Profile page so your chapter leaders can greet you by name. It's optional, and only leaders see it.";
   const closing = "Hope to see you at the next one,";
   const signature = [
     leadName?.trim() || null,
@@ -913,6 +920,7 @@ export function walkupWelcomeEmail({
       `<p style="margin:0 0 16px;">${escapeHtml(why)}</p>`,
       `<p style="margin:16px 0 16px;"><a href="${eventsUrl}" style="${BUTTON_STYLE}">${buttonLabel}</a></p>`,
       `<p style="margin:0 0 16px;">${escapeHtml(rsvp)}</p>`,
+      `<p style="margin:0 0 16px;">${escapeHtml(photo)}</p>`,
       `<p style="margin:16px 0 0;">${escapeHtml(closing)}<br>${signature.map(escapeHtml).join("<br>")}</p>`,
     ].join("\n"),
   );
@@ -927,6 +935,8 @@ export function walkupWelcomeEmail({
     `${buttonLabel}: ${eventsUrl}`,
     "",
     rsvp,
+    "",
+    photo,
     "",
     closing,
     ...signature,

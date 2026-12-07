@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { loadPhotoUrls } from "@/lib/profile-photos";
 import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
 
@@ -136,6 +137,7 @@ async function RegisterLoader({ params, searchParams }: { params: Promise<{ id: 
   const latest = forms[0] ?? null;
   // eslint-disable-next-line react-hooks/purity -- Server Component: renders once per request.
   const current = latest != null && healthFormCoversUntil(latest.signedAt).getTime() > Date.now();
+  const photoUrl = profile?.photo_path ? ((await loadPhotoUrls(supabase, [userId])).get(userId) ?? null) : null;
   const here = `/protected/retreats/${eventId}/register${price ? `?price=${encodeURIComponent(price)}` : ""}`;
 
   return (
@@ -172,6 +174,7 @@ async function RegisterLoader({ params, searchParams }: { params: Promise<{ id: 
           href: `/protected/profile/medical/new?next=${encodeURIComponent(here)}`,
         }}
         full={typeof spotsLeft === "number" && spotsLeft <= 0}
+        photoUrl={photoUrl}
         payment={{
           enabled: isStripeConfigured(),
           depositCents: (retreat.deposit_cents as number | null) ?? null,

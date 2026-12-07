@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { PhotoPrompt } from "@/components/photo-prompt";
+import { initialsOf, loadPhotoUrls } from "@/lib/profile-photos";
 import { notFound, redirect } from "next/navigation";
 import { Suspense } from "react";
 import { ExternalLink, MapPin } from "lucide-react";
@@ -169,6 +171,19 @@ async function RetreatLoader({
     new Date(retreat.starts_at as string).getTime() > Date.now();
   const check = precheck as MyPrecheck | null;
   const today = todayInZone(timezone);
+  // Once the pre-check is open: the photo prompt (or "on file", with a
+  // way to replace it).
+  let photoPrompt: { name: string; initials: string; url: string | null } | null = null;
+  if (check && today >= check.opens_on) {
+    const { data: me } = await supabase.from("profiles").select("first_name, last_name, photo_path").eq("id", userId).maybeSingle();
+    if (me) {
+      photoPrompt = {
+        name: [me.first_name, me.last_name].filter(Boolean).join(" "),
+        initials: initialsOf(me.first_name as string | null, me.last_name as string | null),
+        url: me.photo_path ? ((await loadPhotoUrls(supabase, [userId])).get(userId) ?? null) : null,
+      };
+    }
+  }
   const here = `/protected/retreats/${eventId}`;
   const fishingMap = d ? fishingMapUrl(d) : null;
   const lodgingMap = d ? lodgingMapUrl(d) : null;
@@ -329,6 +344,10 @@ async function RetreatLoader({
           formSignedLabel={check.form_signed_at ? formatHealthDate(check.form_signed_at) : null}
           newFormHref={`/protected/profile/medical/new?next=${encodeURIComponent(here)}`}
         />
+      )}
+
+      {photoPrompt && (
+        <PhotoPrompt where="precheck" userId={userId} name={photoPrompt.name} initials={photoPrompt.initials} photoUrl={photoPrompt.url} />
       )}
 
       {!onRetreat ? (

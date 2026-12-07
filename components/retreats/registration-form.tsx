@@ -1,5 +1,7 @@
 "use client";
 
+import { PhotoPrompt } from "@/components/photo-prompt";
+import { initialsOf } from "@/lib/profile-photos";
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -78,7 +80,10 @@ export function RetreatRegistrationForm({
   health,
   full,
   payment,
+  photoUrl,
 }: {
+  /** Their photo, if they have one (signed link). */
+  photoUrl: string | null;
   userId: string;
   eventId: number;
   retreatName: string;
@@ -263,6 +268,13 @@ export function RetreatRegistrationForm({
             onStopEditing={() => {}}
           />
         ))}
+        <PhotoPrompt
+          where="retreat"
+          userId={userId}
+          name={`${details.first_name || profile.first_name} ${details.last_name || profile.last_name}`.trim()}
+          initials={initialsOf(profile.first_name, profile.last_name)}
+          photoUrl={photoUrl}
+        />
       </Step>
 
       <Step n={++n} title={asksWaiver ? "Health form and waiver" : "Health form"}>

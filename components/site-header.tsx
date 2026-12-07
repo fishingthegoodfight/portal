@@ -1,4 +1,6 @@
 import Image from "next/image";
+import { PersonAvatar } from "@/components/person-avatar";
+import { initialsOf, loadPhotoUrls } from "@/lib/profile-photos";
 import Link from "next/link";
 import { Suspense } from "react";
 
@@ -60,7 +62,7 @@ async function HeaderContent() {
 
   const userId = claims.sub as string;
   const [{ data: profile }, { data: volunteer }, { data: hasEventAdminAccess }, { data: memberChapters }] = await Promise.all([
-    supabase.from("profiles").select("role, first_name").eq("id", userId).maybeSingle(),
+    supabase.from("profiles").select("role, first_name, last_name, photo_path").eq("id", userId).maybeSingle(),
     supabase.from("volunteers").select("user_id").eq("user_id", userId).maybeSingle(),
     supabase.rpc("has_event_admin_access"),
     // Members: admins, chapter leads, and the chapter leadership team.
@@ -86,6 +88,7 @@ async function HeaderContent() {
         ? [{ href: "/protected/admin", label: "Manage events" }]
         : []),
   ];
+  const photoUrl = profile?.photo_path ? ((await loadPhotoUrls(supabase, [userId])).get(userId) ?? null) : null;
   // First name when there is one; the email only if none is on file.
   const greeting = `Hey, ${(profile?.first_name as string | null)?.trim() || (claims.email as string)}!`;
 
@@ -102,6 +105,13 @@ async function HeaderContent() {
         ))}
       </div>
       <div className="hidden md:flex items-center gap-4">
+        <Link href="/protected/profile" aria-label="Your profile" className="rounded-full">
+          <PersonAvatar
+            url={photoUrl}
+            initials={initialsOf(profile?.first_name as string | null, profile?.last_name as string | null, (claims.email as string) ?? "")}
+            size={32}
+          />
+        </Link>
         <span className="hidden lg:inline">{greeting}</span>
         <LogoutButton />
       </div>

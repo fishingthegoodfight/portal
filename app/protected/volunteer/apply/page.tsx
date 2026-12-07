@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { PhotoPrompt } from "@/components/photo-prompt";
+import { initialsOf, loadPhotoUrls } from "@/lib/profile-photos";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 
@@ -59,7 +61,7 @@ async function ApplyLoader() {
 
   const [{ data: profile }, { data: interestAreas }, { data: attendedRows }, { data: total }, { data: settings }, chapters] =
     await Promise.all([
-      supabase.from("profiles").select("first_name, last_name, email, phone").eq("id", userId).maybeSingle(),
+      supabase.from("profiles").select("first_name, last_name, email, phone, photo_path").eq("id", userId).maybeSingle(),
       supabase
         .from("volunteer_interest_areas")
         .select("id, kind, label, description")
@@ -89,6 +91,8 @@ async function ApplyLoader() {
     email: (profile?.email as string | null) ?? (data.claims.email as string | undefined) ?? "",
     phone: formatPhoneNumber((profile?.phone as string | null) ?? ""),
   };
+
+  const photoUrl = profile?.photo_path ? ((await loadPhotoUrls(supabase, [userId])).get(userId) ?? null) : null;
 
   return (
     <div className="flex flex-col gap-6">
@@ -123,6 +127,14 @@ async function ApplyLoader() {
           </p>
         </CardContent>
       </Card>
+
+      <PhotoPrompt
+        where="volunteer"
+        userId={userId}
+        name={contact.fullName}
+        initials={initialsOf(profile?.first_name as string | null, profile?.last_name as string | null, contact.fullName)}
+        photoUrl={photoUrl}
+      />
 
       <VolunteerApplicationForm
         // The App Router keeps a visited page's form state alive; keyed on

@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { PersonAvatar } from "@/components/person-avatar";
+import { initialsOf, loadPhotoUrls } from "@/lib/profile-photos";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
 
@@ -135,6 +137,7 @@ async function RegistrationsLoader({ params }: { params: Promise<{ id: string }>
       });
     }
   }
+  const photos = await loadPhotoUrls(supabase, ids);
   const healthBy = new Map(
     ((health ?? []) as ({ user_id: string } & Health)[]).map((h) => [h.user_id, { has_form: h.has_form, precheck: h.precheck }]),
   );
@@ -311,12 +314,19 @@ async function RegistrationsLoader({ params }: { params: Promise<{ id: string }>
                           <tr key={r.id} className="border-b align-top last:border-0">
                             {section.status[0] === "waitlisted" && <td className="py-2 pr-3">{i + 1}</td>}
                             <td className="py-2 pr-3">
-                              <Link
-                                href={`/protected/admin/retreats/${eventId}/registrations/${r.id}`}
-                                className="font-medium underline-offset-4 hover:underline"
-                              >
-                                {person?.name ?? "Account removed"}
-                              </Link>
+                              <span className="flex items-center gap-2">
+                                <PersonAvatar
+                                  url={r.user_id ? photos.get(r.user_id) : null}
+                                  initials={initialsOf(null, null, person?.name ?? "?")}
+                                  size={32}
+                                />
+                                <Link
+                                  href={`/protected/admin/retreats/${eventId}/registrations/${r.id}`}
+                                  className="font-medium underline-offset-4 hover:underline"
+                                >
+                                  {person?.name ?? "Account removed"}
+                                </Link>
+                              </span>
                               {person?.email && <div className="text-xs text-muted-foreground">{person.email}</div>}
                               <div className="text-xs text-muted-foreground">
                                 {section.status.length > 1 && `${STATUS_LABELS[r.status]} · `}

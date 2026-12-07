@@ -1,3 +1,5 @@
+import { ProfilePhotoEditor } from "@/components/profile-photo-editor";
+import { initialsOf, loadPhotoUrls } from "@/lib/profile-photos";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
@@ -137,6 +139,7 @@ async function PersonLoader({ userId }: { userId: string }) {
   const phone = formatPhoneNumber((profile.phone as string | null) ?? "");
   const role = profile.role as Role;
   const timeZone = timezoneForChapter(chapter, chapters);
+  const photoUrl = (await loadPhotoUrls(supabase, [userId])).get(userId) ?? null;
 
   // ---- Participation history, newest first ------------------------------------
   const now = new Date().toISOString();
@@ -204,6 +207,14 @@ async function PersonLoader({ userId }: { userId: string }) {
 
   return (
     <div className="flex flex-col gap-6">
+      <ProfilePhotoEditor
+        userId={userId}
+        name={name}
+        initials={initialsOf(profile.first_name as string | null, profile.last_name as string | null, name)}
+        photoUrl={photoUrl}
+        mode="leader"
+        size={80}
+      />
       <div className="flex flex-col gap-1">
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-2xl font-bold">{name}</h1>

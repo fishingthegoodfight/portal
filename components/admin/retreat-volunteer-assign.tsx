@@ -1,5 +1,7 @@
 "use client";
 
+import { PersonAvatar } from "@/components/person-avatar";
+import { initialsOf } from "@/lib/profile-photos";
 import { useMemo, useState } from "react";
 
 import {
@@ -59,6 +61,7 @@ export type BoardPerson = {
   } | null;
   registered: boolean;
   certCurrent: boolean;
+  photoUrl: string | null;
 };
 
 export function AssignmentBoard({
@@ -226,6 +229,7 @@ function PersonRow({
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="flex min-w-0 flex-col gap-1">
           <span className="flex flex-wrap items-center gap-2">
+            <PersonAvatar url={p.photoUrl} initials={initialsOf(null, null, p.name)} size={36} />
             <a href={`/protected/admin/people/${p.id}`} className="font-medium underline-offset-4 hover:underline">
               {p.name}
             </a>
