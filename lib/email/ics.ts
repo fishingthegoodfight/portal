@@ -35,7 +35,7 @@ function pad(n: number, len = 2): string {
   return String(n).padStart(len, "0");
 }
 
-function formatIcsDateTimeUTC(date: Date): string {
+export function formatIcsDateTimeUTC(date: Date): string {
   return (
     date.getUTCFullYear().toString() +
     pad(date.getUTCMonth() + 1) +
@@ -50,7 +50,7 @@ function formatIcsDateTimeUTC(date: Date): string {
 
 /** A date's wall-clock time in `timeZone`, formatted for a DTSTART/DTEND
  * that carries `TZID=<timeZone>` (no trailing Z — local, not UTC). */
-function formatIcsDateTimeInZone(date: Date, timeZone: string): string {
+export function formatIcsDateTimeInZone(date: Date, timeZone: string): string {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone,
     year: "numeric",
@@ -73,7 +73,7 @@ function formatIcsOffset(minutes: number): string {
   return `${sign}${pad(Math.floor(abs / 60))}${pad(abs % 60)}`;
 }
 
-function buildVTimezone(timeZone: string, referenceYear: number): string {
+export function buildVTimezone(timeZone: string, referenceYear: number): string {
   const winterOffset = getTimeZoneOffsetMinutes(
     new Date(Date.UTC(referenceYear, 0, 15, 12)),
     timeZone,
@@ -118,7 +118,7 @@ function buildVTimezone(timeZone: string, referenceYear: number): string {
   ].join("\r\n");
 }
 
-function escapeIcsText(value: string): string {
+export function escapeIcsText(value: string): string {
   return value
     .replace(/\\/g, "\\\\")
     .replace(/;/g, "\\;")
@@ -128,7 +128,7 @@ function escapeIcsText(value: string): string {
 
 /** RFC 5545 folds lines at 75 octets; long SUMMARY/LOCATION values can
  * exceed that. */
-function foldIcsLine(line: string): string {
+export function foldIcsLine(line: string): string {
   if (line.length <= 75) return line;
   let result = "";
   let rest = line;

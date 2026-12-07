@@ -101,6 +101,9 @@ export async function updateSession(request: NextRequest) {
     request.nextUrl.pathname !== "/volunteer" &&
     // The SMS program's public opt-in page (app/sms): static, no data.
     request.nextUrl.pathname !== "/sms" &&
+    // Calendar feeds (app/calendar/[feed]): published events only, read
+    // as anon, the same as the public pages.
+    !request.nextUrl.pathname.startsWith("/calendar/") &&
     // Reference forms: the link's one-use token is the only key, checked
     // server-side with the service role (lib/reference-form.ts).
     !request.nextUrl.pathname.startsWith("/reference/") &&

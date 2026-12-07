@@ -12,6 +12,9 @@ import { todayInZone } from "@/lib/format-date";
 import { loadPublicRegionsAndChapters, loadUpcomingPublicEvents } from "@/lib/public-events";
 import { eventFilterChapters, regionName } from "@/lib/retreats";
 import { cn } from "@/lib/utils";
+import { ALL_FEED, feedPath, googleSubscribeUrl, regionFeedSlug } from "@/lib/calendar-feed";
+import { getSiteUrl } from "@/lib/site-url";
+import { CalendarSubscribe } from "@/components/calendar-subscribe";
 
 export const metadata: Metadata = {
   title: "Upcoming events · Fishing the Good Fight",
@@ -131,6 +134,22 @@ async function PublicCalendar({
   );
 }
 
+/** The calendar feeds: everything, and each region's. */
+async function CalendarFeeds() {
+  const { regions, chapters } = await loadPublicRegionsAndChapters();
+  const site = getSiteUrl();
+  const link = (label: string, slug: string) => {
+    const url = `${site}${feedPath(slug)}`;
+    return { label, url, googleUrl: googleSubscribeUrl(url) };
+  };
+  const used = regions.filter((r) => r.active && chapters.some((c) => c.active && c.region_id === r.id));
+  return (
+    <CalendarSubscribe
+      feeds={[link("All events", ALL_FEED), ...used.map((r) => link(`${r.name} events`, regionFeedSlug(r.name)))]}
+    />
+  );
+}
+
 /**
  * The public list of upcoming events: what the walk-up welcome email's
  * "See what's coming up" opens, readable without signing in. Each row links
@@ -148,6 +167,9 @@ export default function UpcomingEventsPage({ searchParams }: { searchParams: Pro
       </div>
       <Suspense fallback={<p className="text-sm text-muted-foreground">Loading...</p>}>
         <EventList searchParams={searchParams} />
+      </Suspense>
+      <Suspense fallback={null}>
+        <CalendarFeeds />
       </Suspense>
     </main>
   );

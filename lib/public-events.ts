@@ -169,3 +169,29 @@ export const loadPublicRegionsAndChapters = cache(async (): Promise<{ regions: R
     return { regions: [], chapters: [] };
   }
 });
+
+/**
+ * Published, scheduled events from `since` on, soonest first, for the
+ * calendar feeds (app/calendar/[feed]/route.ts): the same anon client and
+ * column list as the public pages, so a feed can't carry anything they
+ * don't show.
+ */
+export async function loadPublicFeedEvents(since: Date): Promise<PublicEvent[]> {
+  const supabase = createAnonClient();
+  const rows: PublicEvent[] = [];
+  const PAGE = 500;
+  for (let from = 0; from < 5000; from += PAGE) {
+    const { data, error } = await supabase
+      .from("events")
+      .select(PUBLIC_EVENT_COLUMNS)
+      .eq("status", "scheduled")
+      .gte("starts_at", since.toISOString())
+      .order("starts_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error) throw new Error(error.message);
+    rows.push(...((data ?? []) as PublicEvent[]));
+    if ((data ?? []).length < PAGE) break;
+  }
+  return rows;
+}
