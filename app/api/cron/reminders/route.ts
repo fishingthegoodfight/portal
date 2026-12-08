@@ -210,7 +210,7 @@ export async function GET(request: NextRequest) {
           }
 
           try {
-            await sendReminderEmail({ event, toEmail: email, kind });
+            await sendReminderEmail({ event, toEmail: email, kind, daysOut });
           } catch (sendErr) {
             await supabase.from("rsvps").update({ [column]: null }).eq("id", rsvpId);
             throw sendErr;
@@ -314,7 +314,7 @@ export async function GET(request: NextRequest) {
             };
 
             try {
-              await sendVolunteerReminderEmail({ ctx, toEmail: email, kind });
+              await sendVolunteerReminderEmail({ ctx, toEmail: email, kind, daysOut });
             } catch (sendErr) {
               await supabase.from("volunteer_signups").update({ [vColumn]: null }).eq("id", signupId);
               throw sendErr;

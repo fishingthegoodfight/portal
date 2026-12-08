@@ -530,12 +530,15 @@ export async function sendReminderEmail({
   event,
   toEmail,
   kind,
+  daysOut,
 }: {
   event: RsvpEmailEvent;
   toEmail: string;
   kind: ReminderKind;
+  /** Calendar days from today to the event, in the event's timezone. */
+  daysOut: number;
 }): Promise<void> {
-  const { subject, html, text } = reminderEmail(buildEventInfo(event, true), kind);
+  const { subject, html, text } = reminderEmail(buildEventInfo(event, true), kind, daysOut);
 
   await deliverEmail({
     to: toEmail,
@@ -871,13 +874,16 @@ export async function sendVolunteerReminderEmail({
   ctx,
   toEmail,
   kind,
+  daysOut,
 }: {
   ctx: VolunteerShiftEmailContext;
   toEmail: string;
   kind: ReminderKind;
+  /** Calendar days from today to the event, in the event's timezone. */
+  daysOut: number;
 }): Promise<void> {
   const info = buildVolunteerShiftInfo(ctx);
-  const { subject, html, text } = volunteerReminderEmail(info, kind);
+  const { subject, html, text } = volunteerReminderEmail(info, kind, daysOut);
   await deliverEmail({ to: toEmail, subject, html, text });
 }
 

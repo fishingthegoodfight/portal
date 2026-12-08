@@ -541,15 +541,42 @@ export function adminNewApplicationEmail({
 export type ReminderKind = "1week" | "1day";
 
 /**
+ * How far off the event is, in words, from the calendar days between today
+ * and the event in its own timezone. The cron's windows are 6–7 days for
+ * "1week" and 0–1 for "1day" (a catch-up: someone who RSVPs after the
+ * day-before run still gets one the morning of), so the wording follows the
+ * actual day count rather than the kind.
+ */
+function reminderWhen(kind: ReminderKind, daysOut: number): {
+  /** "is ___" / "volunteering ... ___" */
+  phrase: string;
+  /** Subject prefix, capitalised. */
+  label: string;
+} {
+  if (kind === "1day") {
+    return daysOut <= 0
+      ? { phrase: "today", label: "Today" }
+      : { phrase: "tomorrow", label: "Tomorrow" };
+  }
+  return daysOut === 7
+    ? { phrase: "one week from now", label: "One week away" }
+    : { phrase: `in ${daysOut} days`, label: `${daysOut} days away` };
+}
+
+/**
  * Pre-event reminder, sent a week out and again the day before. No .ics — the
  * confirmation email already carried it.
  */
-export function reminderEmail(info: RsvpEmailEventInfo, kind: ReminderKind): RenderedEmail {
+export function reminderEmail(
+  info: RsvpEmailEventInfo,
+  kind: ReminderKind,
+  daysOut: number,
+): RenderedEmail {
   const name = escapeHtml(info.name);
-  const when = kind === "1week" ? "one week from now" : "tomorrow";
-  const subject =
-    kind === "1week" ? `One week away: ${info.name}` : `Tomorrow: ${info.name}`;
-  const heading = kind === "1week" ? "See you in a week!" : "See you tomorrow!";
+  const { phrase: when, label } = reminderWhen(kind, daysOut);
+  const subject = `${label}: ${info.name}`;
+  const heading =
+    kind === "1week" ? "See you in a week!" : daysOut <= 0 ? "See you today!" : "See you tomorrow!";
 
   const html = wrapHtml(
     [
@@ -1305,13 +1332,12 @@ export function volunteerEventRestoredEmail(info: VolunteerShiftEmailInfo): Rend
 export function volunteerReminderEmail(
   info: VolunteerShiftEmailInfo,
   kind: ReminderKind,
+  daysOut: number,
 ): RenderedEmail {
-  const when = kind === "1week" ? "one week from now" : "tomorrow";
-  const subject =
-    kind === "1week"
-      ? `Volunteering in one week: ${info.role} — ${info.eventName}`
-      : `Volunteering tomorrow: ${info.role} — ${info.eventName}`;
-  const heading = kind === "1week" ? "Your volunteer shift is in a week" : "Your volunteer shift is tomorrow";
+  const { phrase: when } = reminderWhen(kind, daysOut);
+  const subject = `Volunteering ${kind === "1week" && daysOut === 7 ? "in one week" : when}: ${info.role} — ${info.eventName}`;
+  const heading =
+    kind === "1week" ? "Your volunteer shift is in a week" : `Your volunteer shift is ${when}`;
 
   const html = wrapHtml(
     [
