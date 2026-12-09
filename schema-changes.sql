@@ -22521,3 +22521,24 @@ commit;
 -- ---- Check it (read-only) -----------------------------------------------------------------------
 -- Expect 0:
 --   select count(*) from public.events where kind = 'retreat' and not ('dietary' = any(registration_sections));
+
+-- =====================================================================================================
+-- 2026-12-09  Standard retreat meetings: their usual Zoom links
+-- =====================================================================================================
+-- retreat_settings gets the usual link for each of the three standard
+-- meetings (leadership team briefing, all-team briefing, post-retreat
+-- group), filled in below. The retreat builder puts them, with the usual
+-- dates and times, into new retreats; admins change them on the Retreats
+-- page. No new tables. Safe to re-run. One transaction.
+
+begin;
+
+alter table public.retreat_settings
+  add column if not exists leadership_briefing_url text check (char_length(leadership_briefing_url) <= 500),
+  add column if not exists team_briefing_url text check (char_length(team_briefing_url) <= 500),
+  add column if not exists post_retreat_group_url text check (char_length(post_retreat_group_url) <= 500);
+
+-- The links themselves were set by hand in the SQL editor: this repository is
+-- public, and the links carry their meeting passwords.
+
+commit;

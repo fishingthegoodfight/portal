@@ -10,6 +10,7 @@ import {
 } from "@/lib/actions/retreats";
 import { AUDIENCE_LABELS, centsToInput, RETREAT_AUDIENCES, type PriceOption, type RetreatAudience } from "@/lib/retreats";
 import {
+  fillStandardSessions,
   timezoneLabel,
   US_TIMEZONES,
   type BuilderAddress,
@@ -17,6 +18,7 @@ import {
   type BuilderSession,
   type RetreatBuilderInput,
   type SavedLocation,
+  type StandardLinks,
 } from "@/lib/retreat-builder";
 import { US_STATE_NAMES, US_STATES } from "@/lib/us-states";
 import { Button } from "@/components/ui/button";
@@ -161,7 +163,10 @@ export function RetreatBuilder({
   savedLocations,
   activeWaivers,
   otherRetreats,
+  standardLinks,
 }: {
+  /** The usual link for each standard meeting (retreat settings). */
+  standardLinks: StandardLinks;
   /** null = create. */
   eventId: number | null;
   initial: RetreatBuilderInput;
@@ -176,7 +181,17 @@ export function RetreatBuilder({
 }) {
   const router = useRouter();
   const [form, setForm] = useState<RetreatBuilderInput>(initial);
-  const [sessions, setSessions] = useState<Keyed<BuilderSession>[]>(() => keyed(initial.sessions));
+  // The standard meetings start from their usual dates, times and links.
+  const [sessions, setSessions] = useState<Keyed<BuilderSession>[]>(() =>
+    keyed(fillStandardSessions(initial.sessions, initial, standardLinks)),
+  );
+  // A new start or end date moves the standard meetings still on their usual dates.
+  const setDate = (key: "startDate" | "endDate", value: string) => {
+    const previous = { startDate: form.startDate, endDate: form.endDate };
+    const dates = { ...previous, [key]: value };
+    set(key, value);
+    setSessions((ss) => fillStandardSessions(ss, dates, standardLinks, previous));
+  };
   const [prices, setPrices] = useState<Keyed<BuilderPrice>[]>(() => keyed(initial.prices));
   const [copyFrom, setCopyFrom] = useState("");
   const [copyError, setCopyError] = useState<string | null>(null);
@@ -357,13 +372,13 @@ export function RetreatBuilder({
         <div className="grid gap-4 sm:grid-cols-2">
           <Field id="retreat_start_date" label="Starts">
             <div className="flex gap-2">
-              <Input id="retreat_start_date" type="date" value={form.startDate} onChange={(e) => set("startDate", e.target.value)} required />
+              <Input id="retreat_start_date" type="date" value={form.startDate} onChange={(e) => setDate("startDate", e.target.value)} required />
               <Input aria-label="Start time" type="time" className="w-32" value={form.startTime} onChange={(e) => set("startTime", e.target.value)} required />
             </div>
           </Field>
           <Field id="retreat_end_date" label="Ends">
             <div className="flex gap-2">
-              <Input id="retreat_end_date" type="date" value={form.endDate} onChange={(e) => set("endDate", e.target.value)} required />
+              <Input id="retreat_end_date" type="date" value={form.endDate} onChange={(e) => setDate("endDate", e.target.value)} required />
               <Input aria-label="End time" type="time" className="w-32" value={form.endTime} onChange={(e) => set("endTime", e.target.value)} required />
             </div>
           </Field>

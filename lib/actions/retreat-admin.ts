@@ -2,7 +2,7 @@
 
 import { createClient } from "@/lib/supabase/server";
 import { requireAdmin, requireEventManager } from "@/lib/admin/require-admin";
-import { parseDollars } from "@/lib/retreats";
+import { parseDollars, STANDARD_SESSIONS, type StandardSessionKey } from "@/lib/retreats";
 import { emailOffer, emailRoomDecision } from "@/lib/retreat-emails";
 import type { RoomStatus } from "@/lib/retreat-registration";
 
@@ -105,6 +105,35 @@ export async function saveRetreatSettingsAction(offerHours: string): Promise<Ret
   const { error } = await supabase
     .from("retreat_settings")
     .update({ offer_hours: hours, updated_by: gate.actor.userId, updated_at: new Date().toISOString() })
+    .eq("id", true);
+  if (error) return fail(error.message);
+  return { ok: true, data: null };
+}
+
+/** The usual meeting link for each standard meeting: the builder fills
+ * them into new retreats. Blank clears one. */
+export async function saveStandardMeetingLinksAction(links: Record<StandardSessionKey, string>): Promise<RetreatAdminResult> {
+  const supabase = await createClient();
+  const gate = await requireAdmin(supabase);
+  if ("error" in gate) return fail(gate.error);
+  const update: Record<string, string | null> = {};
+  for (const std of STANDARD_SESSIONS) {
+    const value = (links[std.key] ?? "").trim();
+    if (value) {
+      let url: URL;
+      try {
+        url = new URL(value);
+      } catch {
+        return fail(`The ${std.title.toLowerCase()} link isn't a web address`);
+      }
+      if (url.protocol !== "https:") return fail(`The ${std.title.toLowerCase()} link has to start with https://`);
+      if (value.length > 500) return fail(`The ${std.title.toLowerCase()} link is too long`);
+    }
+    update[`${std.key}_url`] = value || null;
+  }
+  const { error } = await supabase
+    .from("retreat_settings")
+    .update({ ...update, updated_by: gate.actor.userId, updated_at: new Date().toISOString() })
     .eq("id", true);
   if (error) return fail(error.message);
   return { ok: true, data: null };

@@ -143,10 +143,71 @@ export const RETREAT_SESSION_COLUMNS = "id, title, starts_at, ends_at, meeting_u
  * constraint lists the same keys.
  */
 export const STANDARD_SESSIONS = [
-  { key: "leadership_briefing", title: "Leadership team briefing", audience: "leadership", showPublicly: false },
-  { key: "team_briefing", title: "All-team briefing", audience: "volunteers", showPublicly: false },
-  { key: "post_retreat_group", title: "Post-retreat group", audience: "participants", showPublicly: true },
-] as const satisfies readonly { key: string; title: string; audience: RetreatAudience; showPublicly: boolean }[];
+  {
+    key: "leadership_briefing",
+    title: "Leadership team briefing",
+    audience: "leadership",
+    showPublicly: false,
+    when: "monday_before",
+    startTime: "17:00",
+    endTime: "17:30",
+  },
+  {
+    key: "team_briefing",
+    title: "All-team briefing",
+    audience: "volunteers",
+    showPublicly: false,
+    when: "monday_before",
+    startTime: "17:30",
+    endTime: "18:30",
+  },
+  {
+    key: "post_retreat_group",
+    title: "Post-retreat group",
+    audience: "participants",
+    showPublicly: true,
+    when: "tuesday_after",
+    startTime: "19:00",
+    endTime: "20:00",
+  },
+] as const satisfies readonly {
+  key: string;
+  title: string;
+  audience: RetreatAudience;
+  showPublicly: boolean;
+  /** When it usually is, in the retreat's own time zone (the builder fills
+   * it in from the retreat's dates; it can be changed per retreat). */
+  when: "monday_before" | "tuesday_after";
+  startTime: string;
+  endTime: string;
+}[];
+
+/**
+ * A standard meeting's usual date ("YYYY-MM-DD"), from the retreat's start
+ * and end dates: the briefings on the last Monday before it starts, the
+ * post-retreat group on the first Tuesday after it ends. Null without the date it needs.
+ */
+export function standardSessionDate(
+  when: (typeof STANDARD_SESSIONS)[number]["when"],
+  startDate: string,
+  endDate: string,
+): string | null {
+  const parse = (d: string) => (/^\d{4}-\d{2}-\d{2}$/.test(d) ? new Date(`${d}T12:00:00Z`) : null);
+  const iso = (d: Date) => d.toISOString().slice(0, 10);
+  if (when === "monday_before") {
+    const start = parse(startDate);
+    if (!start) return null;
+    // The last Monday before the start: Friday March 5 → Monday March 1.
+    const back = (start.getUTCDay() - 1 + 7) % 7 || 7;
+    start.setUTCDate(start.getUTCDate() - back);
+    return iso(start);
+  }
+  const end = parse(endDate || startDate);
+  if (!end) return null;
+  const toTuesday = (2 - end.getUTCDay() + 7) % 7 || 7;
+  end.setUTCDate(end.getUTCDate() + toTuesday);
+  return iso(end);
+}
 
 export type StandardSessionKey = (typeof STANDARD_SESSIONS)[number]["key"];
 

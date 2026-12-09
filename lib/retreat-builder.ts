@@ -1,5 +1,11 @@
 import type { Chapter } from "@/lib/chapters";
-import { STANDARD_SESSIONS, type RetreatAudience, type StandardSessionKey } from "@/lib/retreats";
+import {
+  STANDARD_SESSIONS,
+  standardSession,
+  standardSessionDate,
+  type RetreatAudience,
+  type StandardSessionKey,
+} from "@/lib/retreats";
 
 /**
  * The retreat builder: everything about a retreat on one page, saved with
@@ -52,6 +58,38 @@ export function withStandardSessions(sessions: BuilderSession[]): BuilderSession
       },
   );
   return [...standard, ...sessions.filter((s) => !s.standardKey)];
+}
+
+/** The usual meeting link for each standard meeting (retreat_settings). */
+export type StandardLinks = Partial<Record<StandardSessionKey, string>>;
+
+/**
+ * The standard meetings filled in from the retreat's dates, their usual
+ * times and the usual links: a blank date gets the usual one, and so does a
+ * date still on the usual one for the retreat's previous dates (so moving
+ * the retreat moves it); blank times and a blank link get the usual ones.
+ * Anything set by hand is left alone.
+ */
+export function fillStandardSessions<T extends BuilderSession>(
+  sessions: T[],
+  dates: { startDate: string; endDate: string },
+  links: StandardLinks,
+  previous?: { startDate: string; endDate: string },
+): T[] {
+  return sessions.map((s) => {
+    const std = standardSession(s.standardKey);
+    if (!std) return s;
+    const usual = standardSessionDate(std.when, dates.startDate, dates.endDate);
+    const before = previous ? standardSessionDate(std.when, previous.startDate, previous.endDate) : null;
+    const moveDate = usual && (!s.date || (before != null && s.date === before));
+    return {
+      ...s,
+      date: moveDate ? usual : s.date,
+      startTime: s.startTime || (s.date || moveDate ? std.startTime : ""),
+      endTime: s.endTime || (s.date || moveDate ? std.endTime : ""),
+      meetingUrl: s.meetingUrl || links[std.key] || "",
+    };
+  });
 }
 
 export type BuilderPrice = {

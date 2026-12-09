@@ -10,10 +10,12 @@ import {
   returnToWaitlistAction,
   revokeCustomPriceAction,
   saveRetreatSettingsAction,
+  saveStandardMeetingLinksAction,
   setRoomRequestStatusAction,
 } from "@/lib/actions/retreat-admin";
 import { clearPaymentProblemAction, refundRetreatPaymentAction } from "@/lib/actions/retreat-payments";
 import { Textarea } from "@/components/ui/textarea";
+import { STANDARD_SESSIONS, type StandardSessionKey } from "@/lib/retreats";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -300,6 +302,44 @@ export function RetreatSettingsForm({ offerHours }: { offerHours: number }) {
       </Button>
       {notice && <span className="text-muted-foreground">{notice}</span>}
       {error && <span className="text-red-500">{error}</span>}
+    </form>
+  );
+}
+
+/** The usual Zoom link for each standard meeting, filled into new retreats. */
+export function StandardMeetingLinksForm({ links }: { links: Record<StandardSessionKey, string> }) {
+  const { busy, error, notice, run } = useRun();
+  const [values, setValues] = useState(links);
+  return (
+    <form
+      className="flex flex-col gap-3 text-sm"
+      onSubmit={(e) => {
+        e.preventDefault();
+        run(async () => {
+          const r = await saveStandardMeetingLinksAction(values);
+          return r.ok ? { ok: true, notice: "Saved. New retreats get these links." } : r;
+        });
+      }}
+    >
+      {STANDARD_SESSIONS.map((std) => (
+        <div key={std.key} className="grid gap-1.5">
+          <Label htmlFor={`std_link_${std.key}`}>{std.title}</Label>
+          <Input
+            id={`std_link_${std.key}`}
+            type="url"
+            placeholder="https://zoom.us/j/…"
+            value={values[std.key]}
+            onChange={(e) => setValues((v) => ({ ...v, [std.key]: e.target.value }))}
+          />
+        </div>
+      ))}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="submit" variant="outline" disabled={busy}>
+          {busy ? "Saving..." : "Save links"}
+        </Button>
+        {notice && <span className="text-muted-foreground">{notice}</span>}
+        {error && <span className="text-red-500">{error}</span>}
+      </div>
     </form>
   );
 }

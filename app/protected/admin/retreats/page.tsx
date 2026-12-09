@@ -10,7 +10,7 @@ import { RegionTag } from "@/components/region-tag";
 import { loadRegionsAndChapters } from "@/lib/chapters";
 import { formatEventDateRange } from "@/lib/format-date";
 import { regionName } from "@/lib/retreats";
-import { RetreatSettingsForm } from "@/components/admin/retreat-registrations";
+import { RetreatSettingsForm, StandardMeetingLinksForm } from "@/components/admin/retreat-registrations";
 
 const BASE_PATH = "/protected/admin/retreats";
 
@@ -39,7 +39,10 @@ async function RetreatsLoader({ searchParams }: { searchParams: Promise<{ region
       .select("id, name, region_id, starts_at, ends_at, timezone, capacity, spots_taken, status, is_published")
       .eq("kind", "retreat")
       .order("starts_at", { ascending: true }),
-    supabase.from("retreat_settings").select("offer_hours").maybeSingle(),
+    supabase
+      .from("retreat_settings")
+      .select("offer_hours, leadership_briefing_url, team_briefing_url, post_retreat_group_url")
+      .maybeSingle(),
   ]);
   if (error) return <p className="text-sm text-red-500">Couldn&apos;t load retreats: {error.message}</p>;
 
@@ -120,6 +123,21 @@ async function RetreatsLoader({ searchParams }: { searchParams: Promise<{ region
           offer lapses, you&apos;re emailed, and you choose who to offer it to next.
         </p>
         <RetreatSettingsForm offerHours={(settings?.offer_hours as number | undefined) ?? 72} />
+      </section>
+      <section className="flex flex-col gap-2 border-t pt-4">
+        <h2 className="text-lg font-semibold">Standard meeting links</h2>
+        <p className="text-sm text-muted-foreground">
+          The builder fills these into every new retreat, with the usual days and times: both briefings on the Monday
+          before the retreat (leadership 5–5:30 PM, all-team 5:30–6:30 PM), the post-retreat group on the Tuesday after
+          (7–8 PM), in the retreat&apos;s own time. Each retreat can still change its own.
+        </p>
+        <StandardMeetingLinksForm
+          links={{
+            leadership_briefing: (settings?.leadership_briefing_url as string | null) ?? "",
+            team_briefing: (settings?.team_briefing_url as string | null) ?? "",
+            post_retreat_group: (settings?.post_retreat_group_url as string | null) ?? "",
+          }}
+        />
       </section>
     </div>
   );
