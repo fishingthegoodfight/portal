@@ -20,7 +20,7 @@ type SearchParams = { price?: string; cancelled?: string; step?: string };
 
 async function RegisterLoader({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<SearchParams> }) {
   const { id } = await params;
-  const { price, cancelled, step } = await searchParams;
+  const { price, cancelled } = await searchParams;
   const eventId = Number(id);
   if (!Number.isInteger(eventId)) notFound();
 
@@ -140,9 +140,8 @@ async function RegisterLoader({ params, searchParams }: { params: Promise<{ id: 
   // eslint-disable-next-line react-hooks/purity -- Server Component: renders once per request.
   const current = latest != null && healthFormCoversUntil(latest.signedAt).getTime() > Date.now();
   const photoUrl = profile?.photo_path ? ((await loadPhotoUrls(supabase, [userId])).get(userId) ?? null) : null;
-  // The health form comes back here with step=details: the price is chosen
-  // by then, so the form opens on what's left.
-  const returnQuery = new URLSearchParams({ step: "details" });
+  // The health form comes back to its own page of the registration.
+  const returnQuery = new URLSearchParams({ step: "health" });
   if (price) returnQuery.set("price", price);
   const here = `/protected/retreats/${eventId}/register?${returnQuery.toString()}`;
 
@@ -182,7 +181,6 @@ async function RegisterLoader({ params, searchParams }: { params: Promise<{ id: 
         full={typeof spotsLeft === "number" && spotsLeft <= 0}
         photoUrl={photoUrl}
         cancelled={cancelled === "1"}
-        returning={step === "details" && cancelled !== "1"}
         previous={
           // Their unfinished registration (they left the checkout): start from it.
           existing && existing.status === "pending_payment" && !price
