@@ -84,7 +84,11 @@ export function RetreatRegistrationForm({
   photoUrl,
   previous,
   cancelled,
+  returning,
 }: {
+  /** Back from the health form: the price was chosen before it, so it's
+   * shown as a summary and the form opens on what's left. */
+  returning: boolean;
   /** Their unfinished registration's answers (they left Stripe's checkout
    * to change something): the form starts from them. */
   previous: {
@@ -146,7 +150,9 @@ export function RetreatRegistrationForm({
   );
   // Back from the health form with a price chosen: shown as a summary, with
   // a way to change it, rather than the whole list again.
-  const [priceCollapsed, setPriceCollapsed] = useState(false);
+  const [priceCollapsed, setPriceCollapsed] = useState(
+    () => returning && health.current && (custom != null || previous?.priceOptionId != null),
+  );
   // The price, donation and plan are chosen before the health form, which is
   // its own page: kept in this browser until they're back and registered.
   const choiceKey = `retreat-register-choice-${eventId}`;
@@ -157,11 +163,12 @@ export function RetreatRegistrationForm({
         donation?: unknown;
         planKey?: unknown;
       } | null;
-      if (!saved || previous) return;
+      // What they just chose wins over an older unfinished registration.
+      if (!saved) return;
       /* eslint-disable react-hooks/set-state-in-effect -- restoring a saved choice once, after hydration */
       if (!custom && typeof saved.priceId === "number" && priceOptions.some((o) => o.id === saved.priceId)) {
         setPriceId(saved.priceId);
-        if (health.current) setPriceCollapsed(true);
+        if (health.current && (returning || !previous)) setPriceCollapsed(true);
       }
       if (typeof saved.donation === "string") setDonation(saved.donation);
       if (typeof saved.planKey === "string") setPlanKey(saved.planKey as PlanKey);
@@ -504,6 +511,12 @@ export function RetreatRegistrationForm({
         <p role="status" className="rounded-md bg-accent p-3 text-sm">
           You left the checkout, so nothing was charged and you&apos;re not registered yet. Change anything you like
           below, then continue to payment.
+        </p>
+      )}
+      {returning && !cancelled && (
+        <p role="status" className="rounded-md border border-green-600/40 bg-green-600/5 p-3 text-sm">
+          <span className="font-medium">Your health form is saved.</span> Last part: a few details about you
+          {asksWaiver ? " and the waiver" : ""}, then payment.
         </p>
       )}
       {fullNotice}
