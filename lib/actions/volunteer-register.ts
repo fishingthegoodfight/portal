@@ -87,8 +87,8 @@ export async function submitVolunteerRegistrationAction(
   const city = input.city.trim();
   const state = input.state.trim();
   const postalCode = formatPostalCode(input.postalCode);
-  // The profile's two emergency contacts, required in full here as on the
-  // health form (which saves to the same columns).
+  // The profile's emergency contacts, as on the health form (which saves to
+  // the same columns): the first required, the second optional but whole.
   const contacts = {
     name: input.emergencyContactName.trim(),
     phone: formatPhoneNumber(input.emergencyContactPhone),
@@ -110,8 +110,9 @@ export async function submitVolunteerRegistrationAction(
   if (!contacts.name || !contacts.phone || !contacts.relationship) {
     return { ok: false, error: "Emergency contact needs a name, phone and relationship" };
   }
-  if (!contacts.name2 || !contacts.phone2 || !contacts.relationship2) {
-    return { ok: false, error: "Second emergency contact needs a name, phone and relationship" };
+  const second = [contacts.name2, contacts.phone2, contacts.relationship2];
+  if (second.some(Boolean) && !second.every(Boolean)) {
+    return { ok: false, error: "Second emergency contact needs a name, phone and relationship, or leave it all blank" };
   }
   const chapters = await loadChapters(supabase);
   if (!isChapterName(chapters, homeChapter) && homeChapter !== NOT_LOCAL_CHAPTER) {
@@ -180,9 +181,9 @@ export async function submitVolunteerRegistrationAction(
       emergency_contact: contacts.name,
       emergency_phone: contacts.phone,
       emergency_contact_relationship: contacts.relationship,
-      emergency_contact_2: contacts.name2,
-      emergency_phone_2: contacts.phone2,
-      emergency_contact_2_relationship: contacts.relationship2,
+      emergency_contact_2: contacts.name2 || null,
+      emergency_phone_2: contacts.phone2 || null,
+      emergency_contact_2_relationship: contacts.relationship2 || null,
       chapter: homeChapter,
       tshirt_size: tshirtSize,
       favorite_snack: favoriteSnack,

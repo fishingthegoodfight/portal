@@ -22475,3 +22475,49 @@ commit;
 -- ---- Check it (read-only) -----------------------------------------------------------------------
 -- Expect 0:
 --   select count(*) from public.retreat_sessions where show_publicly and audience <> 'participants';
+
+-- =====================================================================================================
+-- 2026-12-09  Health form: optional second emergency contact, medications yes/no; retreats ask dietary
+-- =====================================================================================================
+-- 1. health_histories: the second emergency contact is optional. Its three
+--    columns may now be null, all together or not at all. (The old
+--    non-blank checks pass on null, so they stay.) Forms already on file
+--    are unchanged.
+-- 2. health_histories.has_medications: the yes/no before the medication
+--    list. Null on earlier forms. "No" saves medications as 'None', the
+--    way allergies already work.
+-- 3. Retreats ask "Any dietary restrictions?" at registration: added to
+--    every retreat's registration sections (new retreats get it from the
+--    app).
+--
+-- No new tables. Safe to re-run. One transaction.
+
+begin;
+
+-- ---- 1. Optional second emergency contact ------------------------------------------------------
+alter table public.health_histories
+  alter column emergency_contact_2_name drop not null,
+  alter column emergency_contact_2_phone drop not null,
+  alter column emergency_contact_2_relationship drop not null;
+
+alter table public.health_histories drop constraint if exists health_histories_second_contact_whole;
+alter table public.health_histories add constraint health_histories_second_contact_whole check (
+  (emergency_contact_2_name is null) = (emergency_contact_2_phone is null)
+  and (emergency_contact_2_name is null) = (emergency_contact_2_relationship is null)
+);
+
+-- ---- 2. Medications yes/no ----------------------------------------------------------------------
+alter table public.health_histories
+  add column if not exists has_medications boolean;
+
+-- ---- 3. Dietary restrictions on retreats --------------------------------------------------------
+update public.events
+   set registration_sections = array_append(registration_sections, 'dietary')
+ where kind = 'retreat'
+   and not ('dietary' = any(registration_sections));
+
+commit;
+
+-- ---- Check it (read-only) -----------------------------------------------------------------------
+-- Expect 0:
+--   select count(*) from public.events where kind = 'retreat' and not ('dietary' = any(registration_sections));

@@ -19,9 +19,9 @@ export type PaymentActionResult<T = null> = { ok: true; data: T } | { ok: false;
 const fail = (error: string): { ok: false; error: string } => ({ ok: false, error });
 
 const REG_COLUMNS =
-  "id, event_id, user_id, status, price_cents, true_cost_cents, donation_cents, stripe_customer_id, payment_processing_at";
+  "id, event_id, user_id, status, price_cents, true_cost_cents, donation_cents, stripe_customer_id, payment_processing_at, price_option_id";
 
-type Reg = CheckoutRegistration & { status: string; payment_processing_at: string | null };
+type Reg = CheckoutRegistration & { status: string; payment_processing_at: string | null; price_option_id: number | null };
 
 async function signedIn() {
   const supabase = await createClient();
@@ -84,6 +84,9 @@ export async function startRetreatCheckoutAction(
       schedule: plan.schedule,
       scheduledChargeId: null,
       saveForLater: plan.schedule.length > 0,
+      // Not registered yet: back from Stripe means back to the form, to
+      // change anything. A waitlist offer has no form, so its pay page.
+      cancelTo: r.status === "pending_payment" && r.price_option_id != null ? "register" : "pay",
     });
     return { ok: true, data: { url } };
   } catch (err) {

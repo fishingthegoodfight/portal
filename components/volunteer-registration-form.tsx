@@ -332,9 +332,8 @@ export function VolunteerRegistrationForm({
             onRelationship={updateField("emergency_contact_relationship")}
           />
           <EmergencyContactFields
-            title="Second emergency contact"
+            title="Second emergency contact (optional, but helpful in case we can't reach your first)"
             idPrefix="v_ec2"
-            required
             name={profile.emergency_contact_2}
             phone={profile.emergency_phone_2}
             relationship={profile.emergency_contact_2_relationship}

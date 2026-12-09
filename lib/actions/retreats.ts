@@ -296,7 +296,7 @@ export async function saveRetreatBuilderAction(
         chapter: null,
         event_type: await retreatEventTypeName(supabase),
         spots_taken: 0,
-        registration_sections: ["emergency_contact", "fly_fishing_sizing", "waiver"],
+        registration_sections: ["emergency_contact", "dietary", "fly_fishing_sizing", "waiver"],
         requires_health_history: true,
         is_published: false,
         status: "scheduled",

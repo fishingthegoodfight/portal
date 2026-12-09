@@ -121,6 +121,9 @@ export async function createCheckout(params: {
   schedule: { due_on: string; amount_cents: number }[];
   scheduledChargeId: number | null;
   saveForLater: boolean;
+  /** Where Stripe's back link goes: the registration form (to change
+   * anything, the price included) or the pay page (the default). */
+  cancelTo?: "register" | "pay";
 }): Promise<string> {
   const admin = createAdminClient();
   const stripe = getStripe();
@@ -172,7 +175,10 @@ export async function createCheckout(params: {
       ...(params.saveForLater ? { setup_future_usage: "off_session" as const } : {}),
     },
     success_url: `${back}?checkout={CHECKOUT_SESSION_ID}`,
-    cancel_url: `${back}/pay?cancelled=1${params.scheduledChargeId ? `&charge=${params.scheduledChargeId}` : ""}`,
+    cancel_url:
+      params.cancelTo === "register"
+        ? `${back}/register?cancelled=1`
+        : `${back}/pay?cancelled=1${params.scheduledChargeId ? `&charge=${params.scheduledChargeId}` : ""}`,
     expires_at: Math.floor(Date.now() / 1000) + CHECKOUT_MINUTES * 60,
   });
   if (!session.url) throw new Error("Stripe didn't return a checkout link");

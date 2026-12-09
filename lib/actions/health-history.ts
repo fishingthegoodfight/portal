@@ -48,6 +48,7 @@ export async function submitHealthHistoryAction(input: HealthHistoryInput): Prom
   const epipen = input.carriesEpipen === "true";
   const inhaler = input.carriesInhaler === "true";
   const allergies = input.hasMedicalAllergies === "true";
+  const meds = input.hasMedications === "true";
   const storage = input.medicationStorageNeeded === "true";
   const aid = input.mobilityAidOrFall === "true";
 
@@ -68,9 +69,9 @@ export async function submitHealthHistoryAction(input: HealthHistoryInput): Prom
     emergency_contact_name: contacts.name,
     emergency_contact_phone: contacts.phone,
     emergency_contact_relationship: contacts.relationship,
-    emergency_contact_2_name: contacts.name2,
-    emergency_contact_2_phone: contacts.phone2,
-    emergency_contact_2_relationship: contacts.relationship2,
+    emergency_contact_2_name: contacts.name2 || null,
+    emergency_contact_2_phone: contacts.name2 ? contacts.phone2 : null,
+    emergency_contact_2_relationship: contacts.name2 ? contacts.relationship2 : null,
     insurance_carrier: input.insuranceCarrier.trim(),
     insurance_policy_number: input.insurancePolicyNumber.trim(),
     conditions,
@@ -85,7 +86,9 @@ export async function submitHealthHistoryAction(input: HealthHistoryInput): Prom
     surgery_physician_cleared: followUps.has("surgery") ? bool(input.surgeryPhysicianCleared) : null,
     sleep_apnea_travels_with_cpap: followUps.has("sleep_apnea") ? bool(input.sleepApneaTravelsWithCpap) : null,
     conditions_explanation: explain ? text(input.conditionsExplanation) : null,
-    medications: input.medications.trim(),
+    has_medications: meds,
+    // Still filled in for older readers: the list, or "None".
+    medications: meds ? input.medications.trim() : "None",
     on_blood_thinners: input.onBloodThinners === "true",
     carries_epipen: epipen,
     will_bring_epipen: epipen ? bool(input.willBringEpipen) : null,
@@ -127,9 +130,9 @@ export async function submitHealthHistoryAction(input: HealthHistoryInput): Prom
       emergency_contact: contacts.name,
       emergency_phone: contacts.phone,
       emergency_contact_relationship: contacts.relationship,
-      emergency_contact_2: contacts.name2,
-      emergency_phone_2: contacts.phone2,
-      emergency_contact_2_relationship: contacts.relationship2,
+      emergency_contact_2: contacts.name2 || null,
+      emergency_phone_2: contacts.phone2 || null,
+      emergency_contact_2_relationship: contacts.relationship2 || null,
     })
     .eq("id", userId);
   if (profileError) {

@@ -123,7 +123,7 @@ export function HealthHistoryForm({
             onRelationship={onText("emergencyContactRelationship")}
           />
           <EmergencyContactFields
-            title="Second emergency contact"
+            title="Second emergency contact (optional, but helpful in case we can't reach your first)"
             idPrefix="hh_ec2"
             name={form.emergencyContact2Name}
             phone={form.emergencyContact2Phone}
@@ -288,12 +288,15 @@ export function HealthHistoryForm({
           <CardTitle>5. Medications and critical items</CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
-          <TextArea
-            id="hh_meds"
-            label="List all medications and dosages, or N/A"
-            value={form.medications}
-            onChange={onText("medications")}
+          <YesNoField
+            name="hh_has_meds"
+            label="Do you take any medications, prescription or over-the-counter?"
+            value={form.hasMedications}
+            onChange={set("hasMedications")}
           />
+          {form.hasMedications === "true" && (
+            <TextArea id="hh_meds" label="List them, with dosages" value={form.medications} onChange={onText("medications")} />
+          )}
           <YesNoField name="hh_thinners" label="Are you on blood thinners?" value={form.onBloodThinners} onChange={set("onBloodThinners")} />
           <YesNoField name="hh_epi" label="Do you carry an EpiPen?" value={form.carriesEpipen} onChange={set("carriesEpipen")} />
           {form.carriesEpipen === "true" && (

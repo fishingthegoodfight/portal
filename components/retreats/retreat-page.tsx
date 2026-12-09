@@ -395,7 +395,7 @@ export async function RetreatPage({
               </Button>
             )}
             <Button asChild variant="outline">
-              <Link href={registerPath}>Start over</Link>
+              <Link href={registerPath}>Change your registration</Link>
             </Button>
           </CardContent>
         </Card>

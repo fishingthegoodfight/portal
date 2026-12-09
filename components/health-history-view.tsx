@@ -63,7 +63,9 @@ export function HealthHistoryView({
 
       <Section title="Emergency contacts" print={print}>
         <Row label={`1. ${record.emergency_contact_name}`} value={`${record.emergency_contact_phone} · ${record.emergency_contact_relationship}`} print={print} />
-        <Row label={`2. ${record.emergency_contact_2_name}`} value={`${record.emergency_contact_2_phone} · ${record.emergency_contact_2_relationship}`} print={print} />
+        {record.emergency_contact_2_name && (
+          <Row label={`2. ${record.emergency_contact_2_name}`} value={`${record.emergency_contact_2_phone} · ${record.emergency_contact_2_relationship}`} print={print} />
+        )}
       </Section>
 
       <Section title="Critical" print={print} emphasis>

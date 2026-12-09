@@ -82,7 +82,21 @@ export function RetreatRegistrationForm({
   full,
   payment,
   photoUrl,
+  previous,
+  cancelled,
 }: {
+  /** Their unfinished registration's answers (they left Stripe's checkout
+   * to change something): the form starts from them. */
+  previous: {
+    priceOptionId: number | null;
+    donationCents: number;
+    roomRequest: boolean;
+    roomReason: string;
+    shareContact: boolean;
+    plan: "full" | "deposit" | "installments" | null;
+  } | null;
+  /** Back from Stripe's checkout without paying. */
+  cancelled: boolean;
   /** Their photo, if they have one (signed link). */
   photoUrl: string | null;
   userId: string;
@@ -104,19 +118,35 @@ export function RetreatRegistrationForm({
   payment: { enabled: boolean; depositCents: number | null; balanceDueOn: string; today: string };
 }) {
   const router = useRouter();
-  const sections = sectionsForEvent(registrationSections).filter((s) => s.kind !== "waiver");
+  // The health form, always done first, collects the emergency contacts.
+  const sections = sectionsForEvent(registrationSections).filter(
+    (s) => s.kind !== "waiver" && s.id !== "emergency_contact",
+  );
   const asksWaiver = sectionsForEvent(registrationSections).some((s) => s.kind === "waiver");
   const [fieldValues, setFieldValues] = useState<Record<string, string>>(profileFields);
   const [missingDetails] = useState(() => missingDetailsFields(profile));
   const [details, setDetails] = useState<Record<DetailsCardKey, string>>(() => ({ ...profile }));
   const [smsConsent, setSmsConsent] = useState(false);
   const [waiverSign, setWaiverSign] = useState<WaiverSignState>(EMPTY_WAIVER_SIGN);
-  const [priceId, setPriceId] = useState<number | null>(priceOptions.length === 1 ? priceOptions[0].id : null);
-  const [donation, setDonation] = useState("");
-  const [roomRequest, setRoomRequest] = useState(false);
-  const [roomReason, setRoomReason] = useState("");
-  const [shareContact, setShareContact] = useState(false);
-  const [planKey, setPlanKey] = useState<PlanKey>("full");
+  const [priceId, setPriceId] = useState<number | null>(() =>
+    previous?.priceOptionId != null && priceOptions.some((o) => o.id === previous.priceOptionId)
+      ? previous.priceOptionId
+      : priceOptions.length === 1
+        ? priceOptions[0].id
+        : null,
+  );
+  const [donation, setDonation] = useState(() =>
+    previous && previous.donationCents > 0 ? String(previous.donationCents / 100) : "",
+  );
+  const [roomRequest, setRoomRequest] = useState(previous?.roomRequest ?? false);
+  const [roomReason, setRoomReason] = useState(previous?.roomReason ?? "");
+  const [shareContact, setShareContact] = useState(previous?.shareContact ?? false);
+  const [planKey, setPlanKey] = useState<PlanKey>(() =>
+    previous?.plan === "deposit" ? "deposit" : previous?.plan === "installments" ? "installments_3" : "full",
+  );
+  // Back from the health form with a price chosen: shown as a summary, with
+  // a way to change it, rather than the whole list again.
+  const [priceCollapsed, setPriceCollapsed] = useState(false);
   // The price, donation and plan are chosen before the health form, which is
   // its own page: kept in this browser until they're back and registered.
   const choiceKey = `retreat-register-choice-${eventId}`;
@@ -127,10 +157,11 @@ export function RetreatRegistrationForm({
         donation?: unknown;
         planKey?: unknown;
       } | null;
-      if (!saved) return;
+      if (!saved || previous) return;
       /* eslint-disable react-hooks/set-state-in-effect -- restoring a saved choice once, after hydration */
       if (!custom && typeof saved.priceId === "number" && priceOptions.some((o) => o.id === saved.priceId)) {
         setPriceId(saved.priceId);
+        if (health.current) setPriceCollapsed(true);
       }
       if (typeof saved.donation === "string") setDonation(saved.donation);
       if (typeof saved.planKey === "string") setPlanKey(saved.planKey as PlanKey);
@@ -172,7 +203,13 @@ export function RetreatRegistrationForm({
           today: payment.today,
         })
       : [];
-  const plan = plans.find((p) => p.key === planKey) ?? plans[0] ?? null;
+  // A plan that isn't offered for this total falls back to the nearest kind
+  // (the most monthly payments there are), then to paying in full.
+  const plan =
+    plans.find((p) => p.key === planKey) ??
+    (planKey.startsWith("installments") ? plans.filter((p) => p.plan === "installments").at(-1) : undefined) ??
+    plans[0] ??
+    null;
   const paying = !full && totalCents != null && totalCents > 0;
   const problems = [
     detailsProblem,
@@ -399,6 +436,38 @@ export function RetreatRegistrationForm({
     </p>
   ) : null;
 
+  const priceSummary = priceCollapsed && priceChosen && totalCents != null && (
+    <Card>
+      <CardHeader className="flex flex-row items-start justify-between gap-3 space-y-0">
+        <div className="flex flex-col gap-1.5">
+          <CardTitle className="text-lg">
+            <span className="mr-2 text-muted-foreground">1.</span>
+            Price and payment
+          </CardTitle>
+          <CardDescription>
+            {custom
+              ? "Your price"
+              : (priceOptions.find((o) => o.id === priceId)?.label ?? "Your price")}
+            {" · "}
+            {totalCents === 0 ? "no charge" : money(totalCents)}
+            {donationCentsValue != null && donationCentsValue > 0 ? ` (with a ${money(donationCentsValue)} donation)` : ""}
+            {!full && plan && totalCents > 0 && (
+              <>
+                <br />
+                {plan.label}: {money(plan.todayCents)} today
+                {plan.schedule.length > 0 && `, then ${plan.schedule.map((x) => `${money(x.amount_cents)} on ${formatDueDate(x.due_on)}`).join(", ")}`}
+              </>
+            )}
+          </CardDescription>
+        </div>
+        <Button type="button" variant="outline" size="sm" onClick={() => setPriceCollapsed(false)}>
+          Change
+        </Button>
+      </CardHeader>
+    </Card>
+  );
+  if (priceSummary) n = 1;
+
   // No current health form: the price and payment first, then off to the
   // health form (it collects the emergency contacts too, and the rest of
   // this form starts from them). The choice is kept for when they're back.
@@ -431,9 +500,19 @@ export function RetreatRegistrationForm({
   return (
     <form onSubmit={submit} className="flex flex-col gap-6">
       {progress}
+      {cancelled && (
+        <p role="status" className="rounded-md bg-accent p-3 text-sm">
+          You left the checkout, so nothing was charged and you&apos;re not registered yet. Change anything you like
+          below, then continue to payment.
+        </p>
+      )}
       {fullNotice}
-      {priceStep}
-      {payStep}
+      {priceSummary || (
+        <>
+          {priceStep}
+          {payStep}
+        </>
+      )}
 
       <Step n={++n} title="About you">
         {missingDetails.length > 0 && (
@@ -467,20 +546,11 @@ export function RetreatRegistrationForm({
         />
       </Step>
 
-      <Step n={++n} title={asksWaiver ? "Health form and waiver" : "Health form"}>
-        <div className="flex flex-col gap-2 rounded-md border border-green-600/40 bg-green-600/5 p-3 text-sm">
-          <p>
-            <span className="font-medium">Health form: done.</span> Yours was signed {health.signedLabel}. About three
-            weeks before the retreat we&apos;ll ask you to check it&apos;s still right.
-          </p>
-        </div>
-        {asksWaiver && (
-          <div className="grid gap-1 rounded-md border p-3">
-            <span className="text-sm font-medium">Waiver</span>
-            <WaiverSigning info={waiver} value={waiverSign} onChange={setWaiverSign} idPrefix="retreat" />
-          </div>
-        )}
-      </Step>
+      {asksWaiver && (
+        <Step n={++n} title="Waiver">
+          <WaiverSigning info={waiver} value={waiverSign} onChange={setWaiverSign} idPrefix="retreat" />
+        </Step>
+      )}
 
       <Step n={++n} title="A couple of preferences" description="Both optional.">
         <div className="flex flex-col gap-2">

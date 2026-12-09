@@ -210,9 +210,15 @@ async function PayLoader({
               </li>
             )}
           </ul>
-          <Button asChild variant="ghost" size="sm" className="w-fit">
-            <Link href={here}>Back to your registration</Link>
-          </Button>
+          {reg.status === "pending_payment" && reg.price_option_id != null ? (
+            <Button asChild variant="outline" size="sm" className="w-fit">
+              <Link href={`${here}/register`}>Change your price or registration</Link>
+            </Button>
+          ) : (
+            <Button asChild variant="ghost" size="sm" className="w-fit">
+              <Link href={here}>Back to the retreat</Link>
+            </Button>
+          )}
         </CardContent>
       </Card>
     </div>

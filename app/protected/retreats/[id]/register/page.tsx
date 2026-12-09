@@ -16,11 +16,11 @@ import { waiverInfoForUser } from "@/lib/waivers";
 import { RetreatRegistrationForm } from "@/components/retreats/registration-form";
 import { Button } from "@/components/ui/button";
 
-type SearchParams = { price?: string };
+type SearchParams = { price?: string; cancelled?: string };
 
 async function RegisterLoader({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<SearchParams> }) {
   const { id } = await params;
-  const { price } = await searchParams;
+  const { price, cancelled } = await searchParams;
   const eventId = Number(id);
   if (!Number.isInteger(eventId)) notFound();
 
@@ -57,7 +57,9 @@ async function RegisterLoader({ params, searchParams }: { params: Promise<{ id: 
 
   const { data: existing } = await supabase
     .from("retreat_registrations")
-    .select("status, payment_processing_at")
+    .select(
+      "status, payment_processing_at, price_option_id, donation_cents, room_request, room_request_reason, share_contact, payment_plan",
+    )
     .eq("event_id", eventId)
     .eq("user_id", userId)
     .maybeSingle();
@@ -175,6 +177,20 @@ async function RegisterLoader({ params, searchParams }: { params: Promise<{ id: 
         }}
         full={typeof spotsLeft === "number" && spotsLeft <= 0}
         photoUrl={photoUrl}
+        cancelled={cancelled === "1"}
+        previous={
+          // Their unfinished registration (they left the checkout): start from it.
+          existing && existing.status === "pending_payment" && !price
+            ? {
+                priceOptionId: (existing.price_option_id as number | null) ?? null,
+                donationCents: Number(existing.donation_cents ?? 0),
+                roomRequest: Boolean(existing.room_request),
+                roomReason: (existing.room_request_reason as string | null) ?? "",
+                shareContact: Boolean(existing.share_contact),
+                plan: (existing.payment_plan as "full" | "deposit" | "installments" | null) ?? null,
+              }
+            : null
+        }
         payment={{
           enabled: isStripeConfigured(),
           depositCents: (retreat.deposit_cents as number | null) ?? null,

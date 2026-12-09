@@ -160,6 +160,7 @@ export type HealthHistoryInput = {
   surgeryPhysicianCleared: YesNo;
   sleepApneaTravelsWithCpap: YesNo;
   conditionsExplanation: string;
+  hasMedications: YesNo;
   medications: string;
   onBloodThinners: YesNo;
   carriesEpipen: YesNo;
@@ -204,6 +205,7 @@ export const EMPTY_HEALTH_HISTORY: HealthHistoryInput = {
   surgeryPhysicianCleared: "",
   sleepApneaTravelsWithCpap: "",
   conditionsExplanation: "",
+  hasMedications: "",
   medications: "",
   onBloodThinners: "",
   carriesEpipen: "",
@@ -239,8 +241,10 @@ export function healthHistoryErrors(input: HealthHistoryInput, todayIso: string)
   if (blank(input.emergencyContactName) || blank(input.emergencyContactPhone) || blank(input.emergencyContactRelationship)) {
     errors.push("Emergency contact needs a name, phone and relationship");
   }
-  if (blank(input.emergencyContact2Name) || blank(input.emergencyContact2Phone) || blank(input.emergencyContact2Relationship)) {
-    errors.push("Second emergency contact needs a name, phone and relationship");
+  // The second contact is optional, but all of it or none of it.
+  const second = [input.emergencyContact2Name, input.emergencyContact2Phone, input.emergencyContact2Relationship];
+  if (second.some((v) => !blank(v)) && second.some(blank)) {
+    errors.push("Second emergency contact needs a name, phone and relationship, or leave it all blank");
   }
   if (blank(input.insuranceCarrier)) errors.push("Health insurance carrier is required (write None if uninsured)");
   if (blank(input.insurancePolicyNumber)) errors.push("Policy number is required (write N/A if uninsured)");
@@ -276,7 +280,8 @@ export function healthHistoryErrors(input: HealthHistoryInput, todayIso: string)
     errors.push("Please explain the conditions you checked");
   }
 
-  if (blank(input.medications)) errors.push("List your medications and dosages, or write N/A");
+  if (unanswered(input.hasMedications)) errors.push("Answer whether you take any medications");
+  if (input.hasMedications === "true" && blank(input.medications)) errors.push("List your medications and dosages");
   if (unanswered(input.onBloodThinners)) errors.push("Answer whether you're on blood thinners");
   if (unanswered(input.carriesEpipen)) errors.push("Answer whether you carry an EpiPen");
   if (input.carriesEpipen === "true" && unanswered(input.willBringEpipen)) {
@@ -325,9 +330,10 @@ export type HealthHistoryRecord = {
   emergency_contact_name: string;
   emergency_contact_phone: string;
   emergency_contact_relationship: string;
-  emergency_contact_2_name: string;
-  emergency_contact_2_phone: string;
-  emergency_contact_2_relationship: string;
+  /** The second contact is optional (2026-12-09): all three null, or all set. */
+  emergency_contact_2_name: string | null;
+  emergency_contact_2_phone: string | null;
+  emergency_contact_2_relationship: string | null;
   insurance_carrier: string;
   insurance_policy_number: string;
   conditions: string[];
@@ -342,6 +348,8 @@ export type HealthHistoryRecord = {
   surgery_physician_cleared: boolean | null;
   sleep_apnea_travels_with_cpap: boolean | null;
   conditions_explanation: string | null;
+  /** null on forms from before the yes/no question (2026-12-09). */
+  has_medications: boolean | null;
   medications: string;
   on_blood_thinners: boolean;
   carries_epipen_or_inhaler: boolean;
