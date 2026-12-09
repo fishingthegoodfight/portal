@@ -2,7 +2,7 @@
 
 import { PhotoPrompt } from "@/components/photo-prompt";
 import { initialsOf } from "@/lib/profile-photos";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
@@ -56,15 +56,16 @@ function errorMessage(err: unknown): string {
 }
 
 /**
- * The retreat registration form. The health form comes first, on its own
- * page (it also fills in the emergency contacts here), and nothing else is
- * shown until it's done, so nothing is typed twice. Then the person's
- * details and the profile sections the retreat asks for (experience and
- * gear), the waiver, the price, an optional donation, a room request and
- * how to pay. Profile answers and the waiver are saved first, the same way
- * as on the RSVP form; registerForRetreatAction then checks everything again
- * in the database and goes straight on to Stripe's checkout. It isn't a
- * registration until that payment goes through.
+ * The retreat registration form. The price and how to pay come first: it's
+ * what people most want to know. Without a health form from the last 12
+ * months, that's followed by the health form, on its own page (it also
+ * fills in the emergency contacts), and the choice is kept in the browser
+ * until they're back. Then the person's details and the profile sections
+ * the retreat asks for (experience and gear), the waiver, and the room and
+ * contact-sharing preferences. Profile answers and the waiver are saved
+ * first, the same way as on the RSVP form; registerForRetreatAction then
+ * checks everything again in the database and goes straight on to Stripe's
+ * checkout. It isn't a registration until that payment goes through.
  */
 export function RetreatRegistrationForm({
   userId,
@@ -116,6 +117,36 @@ export function RetreatRegistrationForm({
   const [roomReason, setRoomReason] = useState("");
   const [shareContact, setShareContact] = useState(false);
   const [planKey, setPlanKey] = useState<PlanKey>("full");
+  // The price, donation and plan are chosen before the health form, which is
+  // its own page: kept in this browser until they're back and registered.
+  const choiceKey = `retreat-register-choice-${eventId}`;
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(choiceKey) ?? "null") as {
+        priceId?: unknown;
+        donation?: unknown;
+        planKey?: unknown;
+      } | null;
+      if (!saved) return;
+      /* eslint-disable react-hooks/set-state-in-effect -- restoring a saved choice once, after hydration */
+      if (!custom && typeof saved.priceId === "number" && priceOptions.some((o) => o.id === saved.priceId)) {
+        setPriceId(saved.priceId);
+      }
+      if (typeof saved.donation === "string") setDonation(saved.donation);
+      if (typeof saved.planKey === "string") setPlanKey(saved.planKey as PlanKey);
+      /* eslint-enable react-hooks/set-state-in-effect */
+    } catch {
+      // Nothing saved, or unreadable: start fresh.
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on arrival
+  }, []);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(choiceKey, JSON.stringify({ priceId, donation, planKey }));
+    } catch {
+      // Storage off (private browsing): they choose again after the health form.
+    }
+  }, [choiceKey, priceId, donation, planKey]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -195,6 +226,11 @@ export function RetreatRegistrationForm({
         plan?.key ?? "full",
       );
       if (!result.ok) throw new Error(result.error);
+      try {
+        window.localStorage.removeItem(choiceKey);
+      } catch {
+        // Nothing to clear.
+      }
       // Something to pay: straight on to Stripe's checkout page.
       if (result.checkoutUrl) {
         window.location.assign(result.checkoutUrl);
@@ -207,7 +243,34 @@ export function RetreatRegistrationForm({
     }
   };
 
-  let n = 0;
+  const priceChosen = custom != null || priceId != null;
+  const progress = (
+    <ol aria-label="Registration steps" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+      {[
+        { label: "Price and payment", done: priceChosen },
+        { label: "Health form", done: health.current },
+        { label: asksWaiver ? "Your details and waiver" : "Your details", done: false },
+      ].map((part, i, all) => (
+        <li key={part.label} className="flex items-center gap-2">
+          <span
+            className={cn(
+              "flex size-6 items-center justify-center rounded-full border text-xs font-semibold",
+              part.done ? "border-green-700 bg-green-700 text-white" : "text-muted-foreground",
+            )}
+            aria-hidden
+          >
+            {part.done ? "✓" : i + 1}
+          </span>
+          <span className={part.done ? "text-foreground" : "text-muted-foreground"}>
+            {part.label}
+            {part.done && <span className="sr-only"> (done)</span>}
+          </span>
+          {i < all.length - 1 && <span className="text-muted-foreground" aria-hidden>→</span>}
+        </li>
+      ))}
+    </ol>
+  );
+
   const fullNotice = full && (
     <p className="rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-300">
       {retreatName} is full right now. Fill this in to join the waitlist: you won&apos;t be charged anything, and
@@ -215,16 +278,145 @@ export function RetreatRegistrationForm({
     </p>
   );
 
-  // The health form first, and on its own: it collects the emergency
-  // contacts too, and the rest of this form then starts from them.
+  let n = 0;
+  const priceStep = (
+    <Step
+      n={++n}
+      title="Price"
+      description={custom ? undefined : "Choose what you'll pay. Every option gets the same retreat."}
+    >
+      {!custom && <PriceOptionsIntro />}
+      {custom ? (
+        <p className="rounded-md border p-3 text-sm">
+          Your price for this retreat:{" "}
+          <span className="font-medium">{custom.amountCents === 0 ? "no charge" : formatPrice(custom.amountCents)}</span>
+        </p>
+      ) : (
+        <div role="radiogroup" aria-label="Price option" className="flex flex-col gap-2">
+          {priceOptions.map((option) => (
+            <label
+              key={option.id}
+              className={cn(
+                "flex cursor-pointer items-start gap-3 rounded-md border p-3 text-sm",
+                priceId === option.id && "border-green-700 bg-green-600/5",
+              )}
+            >
+              <input
+                type="radio"
+                name="price_option"
+                className="mt-1"
+                checked={priceId === option.id}
+                onChange={() => setPriceId(option.id)}
+              />
+              <span className="flex flex-1 flex-col gap-0.5">
+                <span className="flex items-baseline justify-between gap-3">
+                  <span className="font-medium">{option.label}</span>
+                  <span className="tabular-nums">{option.amount_cents === 0 ? "Free" : formatPrice(option.amount_cents)}</span>
+                </span>
+                {option.description && <span className="text-muted-foreground">{option.description}</span>}
+              </span>
+            </label>
+          ))}
+        </div>
+      )}
+      <div className="grid gap-1.5 sm:max-w-xs">
+        <Label htmlFor="retreat_donation">Additional donation (optional, $)</Label>
+        <Input
+          id="retreat_donation"
+          inputMode="decimal"
+          placeholder="0"
+          value={donation}
+          onChange={(e) => setDonation(e.target.value)}
+        />
+        <p className="text-xs text-muted-foreground">On top of your price, to help someone else come.</p>
+      </div>
+      {totalCents != null && (
+        <div className="flex items-baseline justify-between gap-3 rounded-md bg-muted/60 p-3 text-sm">
+          <span>
+            <span className="font-semibold">Your total</span>
+            {donationCentsValue != null && donationCentsValue > 0 && priceCents != null && (
+              <span className="text-muted-foreground">
+                {" "}
+                ({money(priceCents)} + {money(donationCentsValue)} donation)
+              </span>
+            )}
+          </span>
+          <span className="text-base font-semibold tabular-nums">{totalCents === 0 ? "No charge" : money(totalCents)}</span>
+        </div>
+      )}
+    </Step>
+  );
+
+  const payStep = full ? null : paying && payment.enabled && plan ? (
+    <Step
+      n={++n}
+      title="How to pay"
+      description="By card or bank account. Your registration is complete once the first payment goes through."
+    >
+      <div role="radiogroup" aria-label="How to pay" className="flex flex-col gap-2">
+        {plans.map((p) => (
+          <label
+            key={p.key}
+            className={cn(
+              "flex cursor-pointer items-start gap-3 rounded-md border p-3 text-sm",
+              plan.key === p.key && "border-green-700 bg-green-600/5",
+            )}
+          >
+            <input type="radio" name="plan" className="mt-1" checked={plan.key === p.key} onChange={() => setPlanKey(p.key)} />
+            <span className="flex flex-col gap-1">
+              <span className="font-medium">{p.label}</span>
+              <span>Today: {money(p.todayCents)}</span>
+              {p.schedule.length > 0 && (
+                <span className="text-muted-foreground">
+                  Then charged automatically: {p.schedule.map((s) => `${formatDueDate(s.due_on)} · ${money(s.amount_cents)}`).join("; ")}
+                </span>
+              )}
+            </span>
+          </label>
+        ))}
+      </div>
+      <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
+        <li>You pay at the end, after the rest of the form. Your spot is held for 30 minutes while you pay, and spots go to whoever pays first.</li>
+        <li>A bank payment takes a few business days to clear; your spot is held meanwhile.</li>
+        {plans.length > 1 && (
+          <li>
+            Later payments are charged automatically to the card or bank account you use now. We email you 5 days before
+            each one, and you can pay early.
+          </li>
+        )}
+      </ul>
+    </Step>
+  ) : payment.enabled && totalCents == null ? (
+    <Step n={++n} title="How to pay" description="Choose a price above to see your options.">
+      <p className="text-sm text-muted-foreground">
+        You can pay in full, and depending on the price and how far off the retreat is, with a deposit or in monthly
+        payments. By card or bank account.
+      </p>
+    </Step>
+  ) : paying && !payment.enabled ? (
+    <p className="rounded-md border bg-muted/50 p-3 text-sm">
+      Online payment isn&apos;t switched on yet, so registration can&apos;t be completed here. Please check back soon.
+    </p>
+  ) : null;
+
+  // No current health form: the price and payment first, then off to the
+  // health form (it collects the emergency contacts too, and the rest of
+  // this form starts from them). The choice is kept for when they're back.
   if (!health.current) {
     return (
       <div className="flex flex-col gap-6">
+        {progress}
         {fullNotice}
-        <Step n={1} title="Your health form" description="Needed to register. It takes about ten minutes, and only trained staff see it.">
+        {priceStep}
+        {payStep}
+        <Step
+          n={++n}
+          title="Your health form"
+          description="Needed to register. It takes about ten minutes, and only trained staff see it."
+        >
           <p className="text-sm text-muted-foreground">
-            It also asks for your emergency contacts, so you won&apos;t be asked for them again. You&apos;ll come straight
-            back here afterwards for the rest: your details, the waiver, the price and payment.
+            It also asks for your emergency contacts, so you won&apos;t be asked for them again. Your price choice is kept,
+            and you&apos;ll come straight back here for the last part: your details{asksWaiver ? " and the waiver" : ""}.
           </p>
           <div>
             <Button asChild>
@@ -238,12 +430,10 @@ export function RetreatRegistrationForm({
 
   return (
     <form onSubmit={submit} className="flex flex-col gap-6">
-      {full && (
-        <p className="rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-300">
-          {retreatName} is full right now. Fill this in to join the waitlist: you won&apos;t be charged anything, and
-          we&apos;ll email you if a spot opens up.
-        </p>
-      )}
+      {progress}
+      {fullNotice}
+      {priceStep}
+      {payStep}
 
       <Step n={++n} title="About you">
         {missingDetails.length > 0 && (
@@ -292,141 +482,42 @@ export function RetreatRegistrationForm({
         )}
       </Step>
 
-      <Step
-        n={++n}
-        title="Price"
-        description={custom ? undefined : "Choose what you'll pay. Every option gets the same retreat."}
-      >
-        {!custom && <PriceOptionsIntro />}
-        {custom ? (
-          <p className="rounded-md border p-3 text-sm">
-            Your price for this retreat:{" "}
-            <span className="font-medium">{custom.amountCents === 0 ? "no charge" : formatPrice(custom.amountCents)}</span>
-          </p>
-        ) : (
-          <div role="radiogroup" aria-label="Price option" className="flex flex-col gap-2">
-            {priceOptions.map((option) => (
-              <label
-                key={option.id}
-                className={cn(
-                  "flex cursor-pointer items-start gap-3 rounded-md border p-3 text-sm",
-                  priceId === option.id && "border-green-700 bg-green-600/5",
-                )}
-              >
-                <input
-                  type="radio"
-                  name="price_option"
-                  className="mt-1"
-                  checked={priceId === option.id}
-                  onChange={() => setPriceId(option.id)}
-                />
-                <span className="flex flex-1 flex-col gap-0.5">
-                  <span className="flex items-baseline justify-between gap-3">
-                    <span className="font-medium">{option.label}</span>
-                    <span className="tabular-nums">{option.amount_cents === 0 ? "Free" : formatPrice(option.amount_cents)}</span>
-                  </span>
-                  {option.description && <span className="text-muted-foreground">{option.description}</span>}
-                </span>
-              </label>
-            ))}
-          </div>
-        )}
-        <div className="grid gap-1.5 sm:max-w-xs">
-          <Label htmlFor="retreat_donation">Additional donation (optional, $)</Label>
-          <Input
-            id="retreat_donation"
-            inputMode="decimal"
-            placeholder="0"
-            value={donation}
-            onChange={(e) => setDonation(e.target.value)}
-          />
-          <p className="text-xs text-muted-foreground">On top of your price, to help someone else come.</p>
+      <Step n={++n} title="A couple of preferences" description="Both optional.">
+        <div className="flex flex-col gap-2">
+          <p className="text-sm font-medium">Room</p>
+          <p className="text-sm text-muted-foreground">{ROOM_REQUEST_INTRO}</p>
+          <label htmlFor="room_request" className="flex items-start gap-2 text-sm">
+            <Checkbox
+              id="room_request"
+              className="mt-0.5"
+              checked={roomRequest}
+              onCheckedChange={(checked) => setRoomRequest(checked === true)}
+            />
+            <span>I&apos;m asking for my own room</span>
+          </label>
+          {roomRequest && (
+            <div className="grid gap-1.5">
+              <Label htmlFor="room_reason">Why do you need your own room?</Label>
+              <Textarea id="room_reason" rows={3} value={roomReason} onChange={(e) => setRoomReason(e.target.value)} />
+              <p className="text-xs text-muted-foreground">Seen only by the retreat staff and admins.</p>
+            </div>
+          )}
+        </div>
+        <div className="flex flex-col gap-2 border-t pt-4">
+          <p className="text-sm font-medium">Staying in touch</p>
+          <p className="text-sm text-muted-foreground">{CONTACT_SHARING_INTRO}</p>
+          <label htmlFor="share_contact" className="flex items-start gap-2 text-sm">
+            <Checkbox
+              id="share_contact"
+              className="mt-0.5"
+              checked={shareContact}
+              onCheckedChange={(checked) => setShareContact(checked === true)}
+            />
+            <span>{CONTACT_SHARING_LABEL}</span>
+          </label>
+          <p className="text-xs text-muted-foreground">You can change this on your retreat page any time before the retreat ends.</p>
         </div>
       </Step>
-
-      <Step n={++n} title="Room" description={ROOM_REQUEST_INTRO}>
-        <label htmlFor="room_request" className="flex items-start gap-2 text-sm">
-          <Checkbox
-            id="room_request"
-            className="mt-0.5"
-            checked={roomRequest}
-            onCheckedChange={(checked) => setRoomRequest(checked === true)}
-          />
-          <span>I&apos;m asking for my own room</span>
-        </label>
-        {roomRequest && (
-          <div className="grid gap-1.5">
-            <Label htmlFor="room_reason">Why do you need your own room?</Label>
-            <Textarea id="room_reason" rows={3} value={roomReason} onChange={(e) => setRoomReason(e.target.value)} />
-            <p className="text-xs text-muted-foreground">Seen only by the retreat staff and admins.</p>
-          </div>
-        )}
-      </Step>
-
-      <Step n={++n} title="Staying in touch" description={CONTACT_SHARING_INTRO}>
-        <label htmlFor="share_contact" className="flex items-start gap-2 text-sm">
-          <Checkbox
-            id="share_contact"
-            className="mt-0.5"
-            checked={shareContact}
-            onCheckedChange={(checked) => setShareContact(checked === true)}
-          />
-          <span>{CONTACT_SHARING_LABEL}</span>
-        </label>
-        <p className="text-xs text-muted-foreground">Optional. You can change this on your retreat page any time before the retreat ends.</p>
-      </Step>
-
-      {paying && payment.enabled && plan && (
-        <Step
-          n={++n}
-          title="How to pay"
-          description={`${money(totalCents!)} in all, by card or bank account. Your registration is complete once this first payment goes through.`}
-        >
-          <div role="radiogroup" aria-label="How to pay" className="flex flex-col gap-2">
-            {plans.map((p) => (
-              <label
-                key={p.key}
-                className={cn(
-                  "flex cursor-pointer items-start gap-3 rounded-md border p-3 text-sm",
-                  plan.key === p.key && "border-green-700 bg-green-600/5",
-                )}
-              >
-                <input
-                  type="radio"
-                  name="plan"
-                  className="mt-1"
-                  checked={plan.key === p.key}
-                  onChange={() => setPlanKey(p.key)}
-                />
-                <span className="flex flex-col gap-1">
-                  <span className="font-medium">{p.label}</span>
-                  <span>Today: {money(p.todayCents)}</span>
-                  {p.schedule.length > 0 && (
-                    <span className="text-muted-foreground">
-                      Then charged automatically: {p.schedule.map((s) => `${formatDueDate(s.due_on)} · ${money(s.amount_cents)}`).join("; ")}
-                    </span>
-                  )}
-                </span>
-              </label>
-            ))}
-          </div>
-          <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
-            <li>Your spot is held for 30 minutes while you pay. Spots go to whoever pays first.</li>
-            <li>A bank payment takes a few business days to clear; your spot is held meanwhile.</li>
-            {plans.length > 1 && (
-              <li>
-                Later payments are charged automatically to the card or bank account you use now. We email you 5 days
-                before each one, and you can pay early.
-              </li>
-            )}
-          </ul>
-        </Step>
-      )}
-      {paying && !payment.enabled && (
-        <p className="rounded-md border bg-muted/50 p-3 text-sm">
-          Online payment isn&apos;t switched on yet, so registration can&apos;t be completed here. Please check back soon.
-        </p>
-      )}
 
       <div className="flex flex-col gap-2">
         {error && (
@@ -434,8 +525,23 @@ export function RetreatRegistrationForm({
             {error}
           </p>
         )}
-        {!error && problems.length > 0 && <p className="text-sm text-muted-foreground">Still to do: {problems.join(" ")}</p>}
-        <Button type="submit" className="w-fit" disabled={busy}>
+        {!error && problems.length > 0 && (
+          <div className="text-sm text-muted-foreground">
+            <p>Still to do:</p>
+            <ul className="list-disc pl-5">
+              {problems.map((p) => (
+                <li key={p}>{p}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {paying && plan && !error && problems.length === 0 && (
+          <p className="text-sm">
+            You&apos;ll pay <span className="font-semibold">{money(plan.todayCents)}</span> now on Stripe&apos;s secure
+            checkout page.
+          </p>
+        )}
+        <Button type="submit" size="lg" className="w-fit" disabled={busy}>
           {busy ? (paying ? "Opening checkout..." : "Registering...") : full ? "Join the waitlist" : paying ? "Continue to payment" : "Register"}
         </Button>
       </div>

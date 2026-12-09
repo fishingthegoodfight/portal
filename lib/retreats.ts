@@ -49,10 +49,12 @@ export type RetreatDetails = {
   fishing_latitude: number | null;
   fishing_longitude: number | null;
   photos_url: string | null;
+  /** One public line for the retreat tiles and the top of its page. */
+  summary: string | null;
 };
 
 export const RETREAT_DETAILS_COLUMNS =
-  "lodging_name, lodging_street, lodging_city, lodging_state, lodging_postal_code, lodging_address, fishing_name, fishing_street, fishing_city, fishing_state, fishing_postal_code, fishing_address, fishing_latitude, fishing_longitude, photos_url";
+  "summary, lodging_name, lodging_street, lodging_city, lodging_state, lodging_postal_code, lodging_address, fishing_name, fishing_street, fishing_city, fishing_state, fishing_postal_code, fishing_address, fishing_latitude, fishing_longitude, photos_url";
 
 /** "123 Main St, Salida, CO 81201" from the parts given; null if none. */
 export function joinAddress(parts: {
@@ -89,12 +91,17 @@ export function townLabel(city: string | null | undefined, state: string | null 
 
 /** What anyone can see of a published retreat (retreat_public_info). */
 export type RetreatPublicInfo = {
+  summary: string | null;
   lodging_name: string | null;
   lodging_city: string | null;
   lodging_state: string | null;
   fishing_name: string | null;
   fishing_city: string | null;
   fishing_state: string | null;
+  /** For whether payment plans are offered (lib/retreat-payments.ts paymentPlans). */
+  deposit_cents: number | null;
+  balance_due_date: string | null;
+  /** Participant sessions marked public: title and time, never the link. */
   sessions: { title: string; starts_at: string; ends_at: string | null }[];
 };
 

@@ -22406,3 +22406,72 @@ commit;
 -- ---- Check it (read-only) ---------------------------------------------------------------------------
 -- Expect the bucket, private:
 --   select id, public, file_size_limit, allowed_mime_types from storage.buckets where id = 'profile-photos';
+
+-- =====================================================================================================
+-- 2026-12-09  Retreat pages: a one-line summary, participant-only public sessions, payment-plan info
+-- =====================================================================================================
+-- 1. retreat_details.summary: one line (up to 160 characters) for the retreat
+--    tiles and the top of the retreat page. Public.
+-- 2. Only participant sessions can be shown on the public page. Any other
+--    session ticked "Public" (the all-team briefing was) is unticked, and a
+--    check constraint keeps it that way.
+-- 3. retreat_public_info also returns the summary, and the deposit and
+--    balance due date, so the public page can say whether payment plans
+--    are offered. Its sessions are participant sessions only.
+--
+-- No new tables. Safe to re-run. One transaction.
+
+begin;
+
+-- ---- 1. One-line summary ------------------------------------------------------------------------
+alter table public.retreat_details
+  add column if not exists summary text check (char_length(summary) <= 160);
+
+-- ---- 2. Public sessions are participant sessions ------------------------------------------------
+update public.retreat_sessions
+   set show_publicly = false
+ where show_publicly and audience <> 'participants';
+
+alter table public.retreat_sessions drop constraint if exists retreat_sessions_public_only_participants;
+alter table public.retreat_sessions
+  add constraint retreat_sessions_public_only_participants check (not show_publicly or audience = 'participants');
+
+-- ---- 3. What anyone can see of a published retreat ----------------------------------------------
+create or replace function public.retreat_public_info(p_event_id bigint)
+returns jsonb
+language sql
+stable
+security definer
+set search_path to 'public'
+as $function$
+  select jsonb_build_object(
+    'summary', d.summary,
+    'lodging_name', d.lodging_name,
+    'lodging_city', d.lodging_city,
+    'lodging_state', d.lodging_state,
+    'fishing_name', d.fishing_name,
+    'fishing_city', d.fishing_city,
+    'fishing_state', d.fishing_state,
+    'deposit_cents', e.deposit_cents,
+    'balance_due_date', e.balance_due_date,
+    'sessions', coalesce((
+      select jsonb_agg(jsonb_build_object('title', s.title, 'starts_at', s.starts_at, 'ends_at', s.ends_at)
+                       order by s.starts_at)
+        from public.retreat_sessions s
+       where s.event_id = e.id and s.show_publicly and s.audience = 'participants'
+    ), '[]'::jsonb)
+  )
+    from public.events e
+    left join public.retreat_details d on d.event_id = e.id
+   where e.id = p_event_id and e.kind = 'retreat'
+     and (coalesce(e.is_published, false) or public.can_manage_event(e.id));
+$function$;
+
+revoke all on function public.retreat_public_info(bigint) from public;
+grant execute on function public.retreat_public_info(bigint) to anon, authenticated, service_role;
+
+commit;
+
+-- ---- Check it (read-only) -----------------------------------------------------------------------
+-- Expect 0:
+--   select count(*) from public.retreat_sessions where show_publicly and audience <> 'participants';

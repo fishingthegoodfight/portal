@@ -166,6 +166,7 @@ async function RetreatSetupLoader({
           fishingLongitude: d?.fishing_longitude == null ? "" : String(d.fishing_longitude),
           saveFishing: false,
           photosUrl: d?.photos_url ?? "",
+          summary: d?.summary ?? "",
           sessions: withStandardSessions(((sessions ?? []) as RetreatSession[]).map((s) => {
             const at = toZonedDateTimeInputs(new Date(s.starts_at), r.timezone);
             return {

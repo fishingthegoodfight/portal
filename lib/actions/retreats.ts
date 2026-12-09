@@ -93,6 +93,8 @@ async function parseBuilder(supabase: Supabase, input: RetreatBuilderInput) {
   }
   const description = input.description.trim();
   if (description.length > 10000) return fail("The description is too long");
+  const summary = input.summary.trim().replace(/\s+/g, " ");
+  if (summary.length > 160) return fail("Keep the summary to one line (160 characters at most)");
 
   // ---- Where ----
   const lodging = cleanAddress(input.lodging, "lodging");
@@ -158,7 +160,8 @@ async function parseBuilder(supabase: Supabase, input: RetreatBuilderInput) {
       ends_at: sEnd?.toISOString() ?? null,
       meeting_url: meeting.url,
       audience,
-      show_publicly: s.showPublicly,
+      // Only participant sessions ever go on the public page.
+      show_publicly: s.showPublicly && audience === "participants",
       standard_key: std?.key ?? null,
     });
   }
@@ -226,6 +229,7 @@ async function parseBuilder(supabase: Supabase, input: RetreatBuilderInput) {
       fishing_latitude: latitude,
       fishing_longitude: longitude,
       photos_url: photos.url,
+      summary: summary || null,
     },
     lodging: lodging.value,
     fishing: { ...fishing.value, latitude, longitude },

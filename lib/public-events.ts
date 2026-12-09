@@ -12,7 +12,7 @@ import { spotsLeft as computeSpotsLeft } from "@/lib/event-capacity";
  * meeting link above all — fails with "permission denied" rather than
  * leaking, so this list can only ever be a subset of that grant.
  */
-const PUBLIC_EVENT_COLUMNS =
+export const PUBLIC_EVENT_COLUMNS =
   "id, slug, name, chapter, kind, region_id, event_type, starts_at, ends_at, timezone, location, venue_name, street_address, city, state, postal_code, description, occurrence_note, capacity, spots_taken, status, cancellation_reason, photo_path";
 
 export type PublicEvent = {

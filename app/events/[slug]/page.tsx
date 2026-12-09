@@ -8,7 +8,9 @@ import { createClient } from "@/lib/supabase/server";
 import { Button } from "@/components/ui/button";
 import { ChapterTag } from "@/components/chapter-tag";
 import { EventPhotoBanner } from "@/components/event-photo-banner";
-import { PublicRetreat } from "@/components/retreats/public-retreat";
+import { RetreatPage } from "@/components/retreats/retreat-page";
+import { createAnonClient } from "@/lib/supabase/anon";
+import { loadRetreatPublicInfo } from "@/lib/retreats";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatEventDateRange } from "@/lib/format-date";
 import { isVirtualChapter } from "@/lib/chapters";
@@ -23,6 +25,7 @@ import {
 } from "@/lib/public-events";
 
 type Params = Promise<{ slug: string }>;
+type SearchParams = Promise<{ registered?: string; checkout?: string }>;
 
 const ORG_NAME = "Fishing the Good Fight";
 
@@ -40,7 +43,11 @@ export async function generateMetadata({ params }: { params: Params }): Promise<
   const { event } = lookup;
   const cancelled = event.status === "cancelled";
   const title = cancelled ? `Cancelled: ${event.name}` : event.name;
+  // A retreat's one-line summary leads its preview.
+  const summary =
+    event.kind === "retreat" ? ((await loadRetreatPublicInfo(createAnonClient(), event.id))?.summary ?? null) : null;
   const description = [
+    summary,
     formatEventDateRange(event.starts_at, event.ends_at, event.timezone),
     publicLocationSummary(event),
     event.kind === "retreat" ? "Retreat" : null,
@@ -59,7 +66,7 @@ export async function generateMetadata({ params }: { params: Params }): Promise<
   };
 }
 
-async function PublicEventLoader({ params }: { params: Params }) {
+async function PublicEventLoader({ params, searchParams }: { params: Params; searchParams: SearchParams }) {
   const { slug } = await params;
   const lookup = await loadPublicEvent(slug);
   if (lookup.kind === "not_found") notFound();
@@ -72,7 +79,7 @@ async function PublicEventLoader({ params }: { params: Params }) {
   await connection(); // "has it happened yet" is about now, not build time
   const cancelled = event.status === "cancelled";
   const past = !cancelled && hasHappened(event, new Date());
-  if (event.kind === "retreat") return <PublicRetreat event={event} past={past} />;
+  if (event.kind === "retreat") return <RetreatPage event={event} past={past} published flash={await searchParams} />;
 
   // Only to pick the RSVP button's destination — the event itself was read
   // as anon above, whoever is signed in.
@@ -181,12 +188,12 @@ async function PublicEventLoader({ params }: { params: Params }) {
 }
 
 /** The public, shareable page for one event — no login needed. */
-export default function PublicEventPage({ params }: { params: Params }) {
+export default function PublicEventPage({ params, searchParams }: { params: Params; searchParams: SearchParams }) {
   return (
     <main className="flex min-h-screen w-full flex-col items-center">
       <div className="flex w-full max-w-2xl flex-1 flex-col gap-6 p-5">
         <Suspense fallback={<p className="text-sm text-muted-foreground">Loading...</p>}>
-          <PublicEventLoader params={params} />
+          <PublicEventLoader params={params} searchParams={searchParams} />
         </Suspense>
       </div>
     </main>

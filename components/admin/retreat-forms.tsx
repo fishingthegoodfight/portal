@@ -379,6 +379,13 @@ export function RetreatBuilder({
           />
         </Field>
         <Field
+          id="retreat_summary"
+          label="Summary"
+          hint={`Public. One line for the retreat tiles and the top of its page, like "Three days of fly fishing, rest and connection on the river." ${form.summary.trim().length}/160`}
+        >
+          <Input id="retreat_summary" maxLength={160} value={form.summary} onChange={(e) => set("summary", e.target.value)} />
+        </Field>
+        <Field
           id="retreat_description"
           label="Description"
           hint="Public. The lodging and the water are shown on the public page by name and town only (they're below, so don't repeat them here); the full addresses and map links are only for people on the retreat."
@@ -478,7 +485,11 @@ export function RetreatBuilder({
                   <Select
                     id={`${s.key}_audience`}
                     value={s.audience}
-                    onChange={(e) => updateSession(s.key, { audience: e.target.value as RetreatAudience | "" })}
+                    onChange={(e) => {
+                      const audience = e.target.value as RetreatAudience | "";
+                      // Only participant sessions can be on the public page.
+                      updateSession(s.key, audience === "participants" ? { audience } : { audience, showPublicly: false });
+                    }}
                     disabled={s.standardKey != null}
                     required
                   >
@@ -524,10 +535,14 @@ export function RetreatBuilder({
                 />
               </Field>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="flex items-center gap-2 text-sm">
-                  <Checkbox checked={s.showPublicly} onCheckedChange={(c) => updateSession(s.key, { showPublicly: c === true })} />
-                  Public: show its date and time on the public page
-                </label>
+                {s.audience === "participants" ? (
+                  <label className="flex items-center gap-2 text-sm">
+                    <Checkbox checked={s.showPublicly} onCheckedChange={(c) => updateSession(s.key, { showPublicly: c === true })} />
+                    Public: show its date and time on the public page
+                  </label>
+                ) : (
+                  <span className="text-xs text-muted-foreground">Only the people it&apos;s for see it.</span>
+                )}
                 {s.standardKey ? (
                   !s.date && <span className="text-xs text-muted-foreground">Not scheduled yet: no invites until it has a date.</span>
                 ) : (

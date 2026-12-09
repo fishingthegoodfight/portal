@@ -76,6 +76,8 @@ export type RetreatBuilderInput = {
   timezone: string;
   /** Raw text; blank = no limit. */
   capacity: string;
+  /** One public line (up to 160 characters) for the tiles and the page top. */
+  summary: string;
   description: string;
   lodging: BuilderAddress;
   saveLodging: boolean;

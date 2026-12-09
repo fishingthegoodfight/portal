@@ -21,6 +21,7 @@ async function NewRetreatLoader() {
         endTime: "11:00",
         timezone: "America/Denver",
         capacity: "",
+        summary: "",
         description: "",
         lodging: EMPTY_ADDRESS,
         saveLodging: true,
