@@ -8,7 +8,7 @@ import { homeChapterOption, loadChapters } from "@/lib/chapters";
 import { dateInZone, formatEventDateRange } from "@/lib/format-date";
 import { loadMyHealthHistoryList } from "@/lib/health-access";
 import { formatHealthDate, healthFormCoversUntil } from "@/lib/health-requirements";
-import { profileValueFromColumn, REGISTRATION_SECTIONS } from "@/lib/registration-sections";
+import { profileValueFromColumn, REGISTRATION_SECTIONS, sectionsForEvent } from "@/lib/registration-sections";
 import { ACTIVE_STATUSES, isUnfinishedRegistration, type RegistrationStatus } from "@/lib/retreat-registration";
 import { isStripeConfigured } from "@/lib/stripe";
 import { balanceDueDate, loadPriceOptions } from "@/lib/retreats";
@@ -140,8 +140,11 @@ async function RegisterLoader({ params, searchParams }: { params: Promise<{ id: 
   // eslint-disable-next-line react-hooks/purity -- Server Component: renders once per request.
   const current = latest != null && healthFormCoversUntil(latest.signedAt).getTime() > Date.now();
   const photoUrl = profile?.photo_path ? ((await loadPhotoUrls(supabase, [userId])).get(userId) ?? null) : null;
-  // The health form comes back to its own page of the registration.
-  const returnQuery = new URLSearchParams({ step: "health" });
+  // The health form comes back to the registration's next page.
+  const asksWaiver = sectionsForEvent((retreat.registration_sections as string[] | null) ?? []).some(
+    (s) => s.kind === "waiver",
+  );
+  const returnQuery = new URLSearchParams({ step: asksWaiver ? "waiver" : "details" });
   if (price) returnQuery.set("price", price);
   const here = `/protected/retreats/${eventId}/register?${returnQuery.toString()}`;
 
@@ -177,6 +180,9 @@ async function RegisterLoader({ params, searchParams }: { params: Promise<{ id: 
           current,
           signedLabel: latest ? formatHealthDate(latest.signedAt) : null,
           href: `/protected/profile/medical/new?next=${encodeURIComponent(here)}`,
+          reviewHref: `/protected/profile/medical/new?next=${encodeURIComponent(
+            `/protected/retreats/${eventId}/register?${new URLSearchParams({ step: "review", ...(price ? { price } : {}) }).toString()}`,
+          )}`,
         }}
         full={typeof spotsLeft === "number" && spotsLeft <= 0}
         photoUrl={photoUrl}

@@ -30,6 +30,12 @@ import {
   sectionsForEvent,
 } from "@/lib/registration-sections";
 import { PriceOptionsIntro } from "@/components/retreats/price-options-intro";
+import {
+  REGISTRATION_STEP_LABELS,
+  RegistrationSteps,
+  registrationSteps,
+  type RegistrationStepKey,
+} from "@/components/retreats/registration-steps";
 import { formatPrice, parseDollars, type PriceOption } from "@/lib/retreats";
 import {
   CONTACT_SHARING_INTRO,
@@ -40,22 +46,23 @@ import {
 import { money, paymentPlans, type PlanKey } from "@/lib/retreat-payments";
 import { cn } from "@/lib/utils";
 
-type StepKey = "contact" | "price" | "health" | "details" | "review";
-const STEP_KEYS: StepKey[] = ["contact", "price", "health", "details", "review"];
+type StepKey = RegistrationStepKey;
 
 function errorMessage(err: unknown): string {
   return err && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : "Something went wrong";
 }
 
 /** One part of the review page, with a way back to the page it came from. */
-function ReviewSection({ title, onEdit, children }: { title: string; onEdit: () => void; children: React.ReactNode }) {
+function ReviewSection({ title, onEdit, children }: { title: string; onEdit?: () => void; children: React.ReactNode }) {
   return (
     <section className="flex flex-col gap-2 rounded-xl border p-4 text-sm">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex min-h-8 items-center justify-between gap-3">
         <h2 className="font-semibold">{title}</h2>
-        <Button type="button" variant="ghost" size="sm" onClick={onEdit}>
-          Edit
-        </Button>
+        {onEdit && (
+          <Button type="button" variant="ghost" size="sm" onClick={onEdit}>
+            Edit
+          </Button>
+        )}
       </div>
       <dl className="grid gap-x-4 gap-y-1.5 sm:grid-cols-[10rem_1fr]">{children}</dl>
     </section>
@@ -134,7 +141,9 @@ export function RetreatRegistrationForm({
   priceOptions: PriceOption[];
   /** A private price link's price, when they came from one. */
   custom: { token: string; amountCents: number } | null;
-  health: { current: boolean; signedLabel: string | null; href: string };
+  /** `href` starts a health form that comes back to the next step;
+   * `reviewHref`, a new one (to update it) that comes back to the review. */
+  health: { current: boolean; signedLabel: string | null; href: string; reviewHref: string };
   /** No spot free right now: they'll join the waitlist. */
   full: boolean;
   /** For the payment plans: the retreat's deposit and balance due date, and
@@ -211,18 +220,22 @@ export function RetreatRegistrationForm({
   }, [choiceKey, priceId, donation, planKey]);
 
   // ---- The pages, and which one this is ----
-  const steps: StepKey[] = STEP_KEYS.filter((k) => k !== "contact" || missingDetails.length > 0);
+  const steps = registrationSteps({ missingContact: missingDetails.length > 0, asksWaiver });
   const requested = searchParams.get("step") as StepKey | null;
   const step: StepKey =
     requested && steps.includes(requested) ? requested : cancelled ? "review" : steps[0];
   const stepIndex = steps.indexOf(step);
   const [reached, setReached] = useState(() => Math.max(stepIndex, cancelled ? steps.length - 1 : 0));
-  const labels: Record<StepKey, string> = {
-    contact: "Contact info",
-    price: "Price and payment",
-    health: asksWaiver ? "Health form and waiver" : "Health form",
-    details: "A few more details",
-    review: "Review",
+  const labels = REGISTRATION_STEP_LABELS;
+  // With a health form already on file, Next and Back pass over its page
+  // (it's ticked off in the step list, and can still be opened from there).
+  const stepAfter = (i: number) => {
+    const k = steps[i + 1];
+    return k === "health" && health.current ? steps[i + 2] : k;
+  };
+  const stepBefore = (i: number) => {
+    const k = steps[i - 1];
+    return k === "health" && health.current && i - 2 >= 0 ? steps[i - 2] : k;
   };
 
   const go = (to: StepKey) => {
@@ -274,11 +287,10 @@ export function RetreatRegistrationForm({
             paying && !payment.enabled ? "Online payment isn't switched on yet, so registration can't be completed here." : null,
           ]
         : k === "health"
-          ? [
-              !health.current ? "Complete your health form." : null,
-              asksWaiver && !waiverSigned && waiverNeedsInput(waiver, waiverSign) ? "Read and sign the waiver." : null,
-            ]
-          : k === "details"
+          ? [!health.current ? "Complete your health form." : null]
+          : k === "waiver"
+            ? [asksWaiver && !waiverSigned && waiverNeedsInput(waiver, waiverSign) ? "Read and sign the waiver." : null]
+            : k === "details"
             ? [
                 incomplete ? incompleteSectionMessage(incomplete, fieldValues, ".") : null,
                 roomRequest && !roomReason.trim() ? "Tell us why you need your own room." : null,
@@ -320,9 +332,9 @@ export function RetreatRegistrationForm({
     setError(null);
     try {
       if (step === "contact") await saveContact();
-      if (step === "health") await signWaiver();
+      if (step === "waiver") await signWaiver();
       if (step === "details") await saveSections();
-      go(steps[stepIndex + 1]);
+      go(stepAfter(stepIndex));
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -378,48 +390,15 @@ export function RetreatRegistrationForm({
 
   // ---- Shared bits ----
   const progress = (
-    <nav aria-label="Registration steps">
-      <ol className="flex flex-wrap items-center gap-x-2 gap-y-2 text-sm">
-        {steps.map((k, i) => {
-          const current = k === step;
-          const done = i < stepIndex || (i <= reached && i !== stepIndex && problemsFor(k).length === 0);
-          const canGo = i <= reached && !current;
-          const marker = (
-            <span
-              className={cn(
-                "flex size-6 shrink-0 items-center justify-center rounded-full border text-xs font-semibold",
-                current && "border-green-700 text-green-800 dark:text-green-400",
-                done && !current && "border-green-700 bg-green-700 text-white",
-                !current && !done && "text-muted-foreground",
-              )}
-              aria-hidden
-            >
-              {done && !current ? "✓" : i + 1}
-            </span>
-          );
-          return (
-            <li key={k} className="flex items-center gap-2">
-              {canGo ? (
-                <button type="button" onClick={() => go(k)} className="flex items-center gap-2 rounded hover:underline">
-                  {marker}
-                  <span>{labels[k]}</span>
-                </button>
-              ) : (
-                <span className="flex items-center gap-2" aria-current={current ? "step" : undefined}>
-                  {marker}
-                  <span className={current ? "font-semibold" : "text-muted-foreground"}>{labels[k]}</span>
-                </span>
-              )}
-              {i < steps.length - 1 && (
-                <span className="text-muted-foreground" aria-hidden>
-                  ›
-                </span>
-              )}
-            </li>
-          );
-        })}
-      </ol>
-    </nav>
+    <RegistrationSteps
+      steps={steps}
+      current={step}
+      reached={reached}
+      isDone={(k, i) =>
+        (k === "health" && health.current) || i < stepIndex || (i <= reached && problemsFor(k).length === 0)
+      }
+      onGo={go}
+    />
   );
 
   const buttons = (
@@ -431,7 +410,7 @@ export function RetreatRegistrationForm({
       )}
       <div className="flex flex-wrap items-center gap-2">
         {stepIndex > 0 && (
-          <Button type="button" variant="outline" size="lg" disabled={busy} onClick={() => go(steps[stepIndex - 1])}>
+          <Button type="button" variant="outline" size="lg" disabled={busy} onClick={() => go(stepBefore(stepIndex))}>
             Back
           </Button>
         )}
@@ -449,7 +428,7 @@ export function RetreatRegistrationForm({
           </Button>
         ) : (
           <Button type="button" size="lg" disabled={busy || (step === "health" && !health.current)} onClick={next}>
-            {busy ? "Saving..." : steps[stepIndex + 1] === "review" ? "Review" : "Next"}
+            {busy ? "Saving..." : stepAfter(stepIndex) === "review" ? "Review" : "Next"}
           </Button>
         )}
       </div>
@@ -613,40 +592,37 @@ export function RetreatRegistrationForm({
     body = page(
       labels.health,
       null,
-      <>
-        {health.current ? (
-          <p className="rounded-md border border-green-600/40 bg-green-600/5 p-3 text-sm">
-            <span className="font-medium">Your health form is on file</span> (signed {health.signedLabel}). About three
-            weeks before the retreat we&apos;ll ask you to check it&apos;s still right.
+      health.current ? (
+        <p className="rounded-md border border-green-600/40 bg-green-600/5 p-3 text-sm">
+          <span className="font-medium">Your health form is on file</span> (signed {health.signedLabel}). It covers a
+          year of retreats. About three weeks before this one we&apos;ll ask you to check it&apos;s still right.
+        </p>
+      ) : (
+        <div className="flex flex-col gap-3 text-sm">
+          <p className="text-muted-foreground">
+            It takes about ten minutes, only trained staff see it, and it covers a year of retreats. It also asks for
+            your emergency contacts. When you submit it, you&apos;ll come straight back here for the next step
+            {asksWaiver ? ": the waiver" : ""}.
           </p>
-        ) : (
-          <div className="flex flex-col gap-3 rounded-md border p-4 text-sm">
-            <p className="font-medium">First, your health form</p>
-            <p className="text-muted-foreground">
-              It takes about ten minutes, only trained staff see it, and it covers a year of retreats. It also asks for
-              your emergency contacts. You&apos;ll come straight back to this page afterwards
-              {asksWaiver ? " to sign the waiver" : ""}.
-            </p>
-            <div>
-              <Button asChild>
-                <Link href={health.href}>Start your health form</Link>
-              </Button>
-            </div>
+          <div>
+            <Button asChild size="lg">
+              <Link href={health.href}>Start your health form</Link>
+            </Button>
           </div>
-        )}
-        {asksWaiver &&
-          health.current &&
-          (waiverSigned && waiver.status !== "signed" ? (
-            <p className="rounded-md border border-green-600/40 bg-green-600/5 p-3 text-sm">
-              <span className="font-medium">Waiver signed.</span>
-            </p>
-          ) : (
-            <div className="flex flex-col gap-2">
-              <h3 className="font-semibold">Waiver</h3>
-              <WaiverSigning info={waiver} value={waiverSign} onChange={setWaiverSign} idPrefix="retreat" />
-            </div>
-          ))}
-      </>,
+        </div>
+      ),
+    );
+  } else if (step === "waiver") {
+    body = page(
+      labels.waiver,
+      null,
+      waiverSigned && waiver.status !== "signed" ? (
+        <p className="rounded-md border border-green-600/40 bg-green-600/5 p-3 text-sm">
+          <span className="font-medium">Waiver signed.</span>
+        </p>
+      ) : (
+        <WaiverSigning info={waiver} value={waiverSign} onChange={setWaiverSign} idPrefix="retreat" />
+      ),
     );
   } else if (step === "details") {
     body = page(
@@ -746,11 +722,34 @@ export function RetreatRegistrationForm({
             )}
             {full ? <Row label="Payment">None now: you&apos;re joining the waitlist</Row> : planLine && <Row label="How you'll pay">{planLine}</Row>}
           </ReviewSection>
-          <ReviewSection title={labels.health} onEdit={() => go("health")}>
-            <Row label="Health form">{health.current ? `On file, signed ${health.signedLabel}` : "Not done yet"}</Row>
+          {/* Neither is edited: a health form is replaced by a new one, and a
+              signed waiver is final. */}
+          <ReviewSection title={asksWaiver ? "Health form and waiver" : "Health form"}>
+            <Row label="Health form">
+              {health.current ? (
+                <span className="flex flex-wrap items-center gap-x-3">
+                  <span>On file, signed {health.signedLabel}</span>
+                  <Link href={health.reviewHref} className="font-medium text-green-700 underline underline-offset-4 dark:text-green-500">
+                    Update
+                  </Link>
+                </span>
+              ) : (
+                <button type="button" onClick={() => go("health")} className="font-medium text-red-600 underline underline-offset-4">
+                  Not done yet: do it now
+                </button>
+              )}
+            </Row>
             {asksWaiver && (
               <Row label="Waiver">
-                {waiver.status === "signed" ? waiver.label : waiverSigned ? "Signed" : "Not signed yet"}
+                {waiver.status === "signed" ? (
+                  waiver.label
+                ) : waiverSigned ? (
+                  "Signed"
+                ) : (
+                  <button type="button" onClick={() => go("waiver")} className="font-medium text-red-600 underline underline-offset-4">
+                    Not signed yet: sign it
+                  </button>
+                )}
               </Row>
             )}
           </ReviewSection>
