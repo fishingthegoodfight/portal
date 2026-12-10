@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { Barlow_Condensed } from "next/font/google";
 import { connection } from "next/server";
 import { Suspense } from "react";
 
@@ -16,6 +17,10 @@ export const metadata: Metadata = {
   title: "Upcoming events · Fishing the Good Fight",
   robots: { index: false }, // the real list is /events
 };
+
+/** The month headings: heavy and condensed, a free stand-in for the
+ * website's Amsi Pro Condensed Ultra (no web licence for that one here). */
+const headingFont = Barlow_Condensed({ weight: "800", subsets: ["latin"], display: "swap" });
 
 type EmbedSearchParams = { chapter?: string; filters?: string; show?: string };
 
@@ -63,7 +68,10 @@ async function EmbedList({ searchParams }: { searchParams: Promise<EmbedSearchPa
               aria-current={name === selected ? "page" : undefined}
               className={cn(
                 "rounded-full border px-3 py-1 text-sm",
-                name === selected ? "border-foreground bg-foreground text-background" : "bg-background hover:bg-accent",
+                // Selected: the logo's dark green.
+                name === selected
+                  ? "border-[#39523f] bg-[#39523f] text-white"
+                  : "bg-background hover:bg-accent",
               )}
             >
               {name ?? "All"}
@@ -77,7 +85,10 @@ async function EmbedList({ searchParams }: { searchParams: Promise<EmbedSearchPa
         <div className="flex flex-col gap-6">
           {groupByMonth(shown).map((month) => (
             <section key={month.label} className="flex flex-col gap-3">
-              <MonthHeading label={month.label} />
+              <MonthHeading
+                label={month.label}
+                className={cn(headingFont.className, "text-3xl font-extrabold tracking-wide text-[#39523f]")}
+              />
               <PublicEventTiles events={month.events} regions={places.regions} siteUrl={siteUrl} />
             </section>
           ))}
@@ -104,11 +115,11 @@ async function EmbedList({ searchParams }: { searchParams: Promise<EmbedSearchPa
  * The public events list without the site around it, for an iframe on the
  * WordPress site (Marketing → Embed the events list gives the code). The
  * same reads as /events; links open the event's page in a new tab. Always
- * light, transparent around the tiles, no header (app/globals.css).
+ * light, on the website's #ebe5d9, no header (app/globals.css).
  */
 export default function EmbedEventsPage({ searchParams }: { searchParams: Promise<EmbedSearchParams> }) {
   return (
-    <main data-embed className="w-full p-1 text-foreground">
+    <main data-embed className="w-full p-4 text-foreground sm:p-6">
       <Suspense fallback={<p className="text-sm text-muted-foreground">Loading events...</p>}>
         <EmbedList searchParams={searchParams} />
       </Suspense>

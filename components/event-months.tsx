@@ -1,5 +1,7 @@
 import Link from "next/link";
 
+import { cn } from "@/lib/utils";
+
 /** How many events an events list shows at first, and how many more each
  * "Show more" adds (the public /events page and the signed-in Events page). */
 export const EVENTS_PAGE_SIZE = 10;
@@ -26,8 +28,10 @@ export function groupByMonth<T extends { starts_at: string; timezone: string }>(
   return months;
 }
 
-export function MonthHeading({ label }: { label: string }) {
-  return <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">{label}</h2>;
+export function MonthHeading({ label, className }: { label: string; className?: string }) {
+  return (
+    <h2 className={cn("text-sm font-semibold uppercase tracking-wide text-muted-foreground", className)}>{label}</h2>
+  );
 }
 
 /** "Show 10 more" under a list cut to `shown` of `total`; nothing once

@@ -70,15 +70,15 @@
   }
 }
 
-/* The embeddable events list (app/embed/events): no site header, and a
-   transparent page so the host site's background shows around the tiles. */
+/* The embeddable events list (app/embed/events): no site header, and the
+   website's own background colour around the tiles. */
 @layer base {
   body:has([data-embed]) .site-header {
     display: none;
   }
   html:has([data-embed]),
   body:has([data-embed]) {
-    background: transparent;
+    background: #ebe5d9;
     color-scheme: light;
   }
 }
