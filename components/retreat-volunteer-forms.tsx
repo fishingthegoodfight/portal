@@ -5,14 +5,21 @@ import { useRouter } from "next/navigation";
 
 import { respondToAssignmentAction, submitSurveyAction } from "@/lib/actions/retreat-volunteers";
 import {
+  briefingAsked,
+  commitmentAsked,
   COMMITMENTS,
+  INSTRUCTOR_ROLE_KEYS,
+  DEFAULT_SURVEY_INTRO,
   FIRM_COMMITMENT_TEXT,
   retreatDateLabel,
   rosterProblemText,
+  type BriefingAnswers,
   type CommitmentAnswer,
   type CommitmentText,
   type SurveyAnswers,
+  type SurveyBriefingKey,
 } from "@/lib/retreat-volunteers";
+import { formatEventDateRange } from "@/lib/format-date";
 import { formatCertDate } from "@/lib/certifications";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,15 +34,24 @@ export type MySurvey = Record<CommitmentText, string | null> & {
   region: string;
   intro: string | null;
   answer_by: string | null;
-  retreats: { id: number; name: string; starts_at: string; ends_at: string | null; timezone: string }[];
-  roles: { id: number; name: string; leadership: boolean }[];
+  retreats: {
+    id: number;
+    name: string;
+    starts_at: string;
+    ends_at: string | null;
+    timezone: string;
+    /** The retreat's briefings that have a date. */
+    briefings: { key: SurveyBriefingKey; title: string; starts_at: string; ends_at: string | null }[];
+  }[];
+  roles: { id: number; key: string; name: string; leadership: boolean }[];
   response: SurveyAnswers | null;
 };
 
 type YesNo = boolean | null;
 
-/** The yearly regional survey: retreats, roles, how many, commitments. */
-export function RetreatSurveyForm({ survey }: { survey: MySurvey }) {
+/** The yearly regional survey: retreats, roles, how many, commitments.
+ * `preview` (admins): checks the answers the same way, but saves nothing. */
+export function RetreatSurveyForm({ survey, preview = false }: { survey: MySurvey; preview?: boolean }) {
   const router = useRouter();
   const r = survey.response;
   const [eventIds, setEventIds] = useState<number[]>(r?.available_event_ids.map(Number) ?? []);
@@ -48,13 +64,25 @@ export function RetreatSurveyForm({ survey }: { survey: MySurvey }) {
     prep_ok: r?.prep_ok ?? null,
     post_ok: r?.post_ok ?? null,
   });
+  const [briefings, setBriefings] = useState<BriefingAnswers>(r?.briefings ?? {});
   const [notes, setNotes] = useState(r?.notes ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
 
   const leader = survey.roles.some((x) => x.leadership && roleIds.includes(x.id));
-  const asked = COMMITMENTS.filter((c) => (survey[c.text] ?? "").trim() && (!c.leadership || leader));
+  const instructor = survey.roles.some(
+    (x) => (INSTRUCTOR_ROLE_KEYS as readonly string[]).includes(x.key) && roleIds.includes(x.id),
+  );
+  const asked = COMMITMENTS.filter((c) => (survey[c.text] ?? "").trim() && commitmentAsked(c, { leader, instructor }));
+  // For each retreat they're available for, the briefings they're asked about.
+  const askedBriefings = survey.retreats
+    .filter((x) => eventIds.includes(x.id))
+    .map((x) => ({ retreat: x, briefings: x.briefings.filter((b) => briefingAsked(b.key, leader)) }))
+    .filter((x) => x.briefings.length > 0);
+  const briefingAnswer = (eventId: number, key: SurveyBriefingKey) => briefings[String(eventId)]?.[key];
+  const setBriefing = (eventId: number, key: SurveyBriefingKey, v: boolean) =>
+    setBriefings((all) => ({ ...all, [String(eventId)]: { ...all[String(eventId)], [key]: v } }));
   const toggle = (list: number[], id: number) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
 
   const submit = async (e: React.FormEvent) => {
@@ -70,8 +98,16 @@ export function RetreatSurveyForm({ survey }: { survey: MySurvey }) {
       setError("Choose at least one role you'd like.");
       return;
     }
+    if (askedBriefings.some((x) => x.briefings.some((b) => briefingAnswer(x.retreat.id, b.key) == null))) {
+      setError("Say whether you can make each briefing.");
+      return;
+    }
     if (asked.some((c) => answers[c.answer] == null)) {
       setError("Answer yes or no to each commitment.");
+      return;
+    }
+    if (preview) {
+      setSaved(true);
       return;
     }
     const on = (key: CommitmentAnswer) => (asked.some((c) => c.answer === key) ? answers[key] : null);
@@ -87,6 +123,13 @@ export function RetreatSurveyForm({ survey }: { survey: MySurvey }) {
       prep: on("prep_ok"),
       post: on("post_ok"),
       notes,
+      // Only the briefings asked now (not ones left over from retreats or roles they've unticked).
+      briefings: Object.fromEntries(
+        askedBriefings.map((x) => [
+          String(x.retreat.id),
+          Object.fromEntries(x.briefings.map((b) => [b.key, briefingAnswer(x.retreat.id, b.key)])),
+        ]),
+      ),
     });
     setBusy(false);
     if (!result.ok) {
@@ -99,7 +142,7 @@ export function RetreatSurveyForm({ survey }: { survey: MySurvey }) {
 
   return (
     <form className="flex flex-col gap-5" onSubmit={submit}>
-      {survey.intro && <p className="whitespace-pre-line text-sm">{survey.intro}</p>}
+      <p className="whitespace-pre-line text-sm">{survey.intro?.trim() || DEFAULT_SURVEY_INTRO}</p>
       {survey.answer_by && <p className="text-sm text-muted-foreground">Please answer by {formatCertDate(survey.answer_by)}.</p>}
 
       <fieldset className="flex flex-col gap-2">
@@ -133,6 +176,51 @@ export function RetreatSurveyForm({ survey }: { survey: MySurvey }) {
         <Label htmlFor="wanted">How many retreats would you like to serve on in {survey.year}?</Label>
         <Input id="wanted" inputMode="numeric" className="w-24" value={wanted} onChange={(e) => setWanted(e.target.value)} />
       </div>
+
+      {askedBriefings.length > 0 && (
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-1">
+            <p className="text-sm font-medium">Can you make the briefings?</p>
+            <p className="text-sm text-muted-foreground">
+              Each retreat team meets before the retreat.
+              {leader ? " Leadership roles have a leadership team briefing as well." : ""}
+            </p>
+          </div>
+          {askedBriefings.map((x) => (
+            <fieldset key={x.retreat.id} className="flex flex-col gap-3 rounded-md border p-3">
+              <legend className="px-1 text-sm font-medium">
+                {x.retreat.name}{" "}
+                <span className="font-normal text-muted-foreground">
+                  {retreatDateLabel(x.retreat.starts_at, x.retreat.ends_at, x.retreat.timezone)}
+                </span>
+              </legend>
+              {x.briefings.map((b) => (
+                <div key={b.key} className="flex flex-col gap-1.5 text-sm">
+                  <span>
+                    {b.title}: {formatEventDateRange(b.starts_at, b.ends_at, x.retreat.timezone)}
+                  </span>
+                  <div className="flex gap-4">
+                    {[
+                      { v: true, label: "Yes, I can be there" },
+                      { v: false, label: "No" },
+                    ].map((o) => (
+                      <label key={String(o.v)} className="flex items-center gap-2">
+                        <input
+                          type="radio"
+                          name={`briefing_${x.retreat.id}_${b.key}`}
+                          checked={briefingAnswer(x.retreat.id, b.key) === o.v}
+                          onChange={() => setBriefing(x.retreat.id, b.key, o.v)}
+                        />
+                        {o.label}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </fieldset>
+          ))}
+        </div>
+      )}
 
       {asked.length > 0 && (
         <div className="flex flex-col gap-4">
@@ -176,7 +264,13 @@ export function RetreatSurveyForm({ survey }: { survey: MySurvey }) {
         <Button type="submit" disabled={busy}>
           {busy ? "Saving..." : r ? "Update my answers" : "Send my answers"}
         </Button>
-        {saved && <span className="text-sm text-muted-foreground">Thanks, your answers are saved. You can change them until the survey closes.</span>}
+        {saved && (
+          <span className="text-sm text-muted-foreground">
+            {preview
+              ? "Preview: that would have been accepted. Nothing was saved."
+              : "Thanks, your answers are saved. You can change them until the survey closes."}
+          </span>
+        )}
         {error && <span className="text-sm text-red-500">{error}</span>}
       </div>
     </form>

@@ -17,6 +17,7 @@ import {
 } from "@/lib/actions/retreat-volunteers";
 import { approveRoleAction } from "@/lib/actions/volunteer-admin";
 import { COMMITMENTS } from "@/lib/retreat-volunteers";
+import { RetreatSurveyForm, type MySurvey } from "@/components/retreat-volunteer-forms";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -155,54 +156,98 @@ export function SendAssignmentsButton({ year, people }: { year: number; people: 
   );
 }
 
-export function SurveyEditor({ surveyId, initial }: { surveyId: number; initial: SurveyFields }) {
+/** What the preview needs besides the wording: the survey as a volunteer gets it. */
+export type SurveyPreviewBase = Pick<MySurvey, "id" | "year" | "region" | "retreats" | "roles">;
+
+export function SurveyEditor({
+  surveyId,
+  initial,
+  previewBase,
+}: {
+  surveyId: number;
+  initial: SurveyFields;
+  previewBase: SurveyPreviewBase;
+}) {
   const { busy, error, notice, run } = useRun();
   const [fields, setFields] = useState<SurveyFields>(initial);
+  const [previewing, setPreviewing] = useState(false);
+  // Remount the preview when the wording changes, so it starts fresh.
+  const previewKey = JSON.stringify(fields);
+  const previewSurvey: MySurvey = {
+    ...previewBase,
+    intro: fields.intro,
+    training_text: fields.training_text,
+    cert_text: fields.cert_text,
+    leadership_training_text: fields.leadership_training_text,
+    prep_text: fields.prep_text,
+    post_text: fields.post_text,
+    answer_by: fields.answerBy || null,
+    response: null,
+  };
   const set = (key: keyof SurveyFields) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     setFields((f) => ({ ...f, [key]: e.target.value }));
   const help: Record<string, string> = {
-    training_text: "Everyone is asked. Include the dates.",
-    cert_text: "Everyone is asked.",
-    leadership_training_text: "Asked only of people who choose a leadership role.",
+    leadership_training_text: "Asked only of people who choose a leadership role. Include the dates.",
+    training_text: "Asked only of people who choose Fishing Instructor or Lead Fly Fishing Instructor. Include the dates.",
+    cert_text: "Asked only of people who choose a leadership role.",
     prep_text: "Asked only of people who choose a leadership role.",
     post_text: "Asked only of people who choose a leadership role.",
   };
   return (
-    <form
-      className="flex flex-col gap-4"
-      onSubmit={(e) => {
-        e.preventDefault();
-        run(async () => {
-          const r = await saveSurveyAction(surveyId, fields);
-          return r.ok ? { ...r, notice: "Saved." } : r;
-        });
-      }}
-    >
-      <div className="grid gap-1.5">
-        <Label htmlFor="intro">Introduction (optional)</Label>
-        <Textarea id="intro" rows={3} value={fields.intro} onChange={set("intro")} />
-      </div>
-      <p className="text-sm text-muted-foreground">
-        Each commitment below is asked as a yes or no. Leave one blank and it isn&apos;t asked.
-      </p>
-      {COMMITMENTS.map((c) => (
-        <div key={c.key} className="grid gap-1.5">
-          <Label htmlFor={c.text}>{c.label}</Label>
-          <Textarea id={c.text} rows={3} value={fields[c.text]} onChange={set(c.text)} />
-          <p className="text-xs text-muted-foreground">{help[c.text]}</p>
+    <div className="flex flex-col gap-4">
+      <form
+        className="flex flex-col gap-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          run(async () => {
+            const r = await saveSurveyAction(surveyId, fields);
+            return r.ok ? { ...r, notice: "Saved." } : r;
+          });
+        }}
+      >
+        <div className="grid gap-1.5">
+          <Label htmlFor="intro">Introduction</Label>
+          <Textarea id="intro" rows={6} value={fields.intro} onChange={set("intro")} />
+          <p className="text-xs text-muted-foreground">Shown at the top of the survey. Leave it blank for the standard introduction.</p>
         </div>
-      ))}
-      <div className="grid gap-1.5">
-        <Label htmlFor="answer_by">Please answer by (optional)</Label>
-        <Input id="answer_by" type="date" className="w-44" value={fields.answerBy} onChange={set("answerBy")} />
-      </div>
-      <div className="flex flex-wrap items-center gap-3">
-        <Button type="submit" variant="outline" disabled={busy}>
-          {busy ? "Saving..." : "Save"}
-        </Button>
-        <Feedback error={error} notice={notice} />
-      </div>
-    </form>
+        <p className="text-sm text-muted-foreground">
+          Each commitment below is asked as a yes or no. Leave one blank and it isn&apos;t asked.
+        </p>
+        {COMMITMENTS.map((c) => (
+          <div key={c.key} className="grid gap-1.5">
+            <Label htmlFor={c.text}>{c.label}</Label>
+            <Textarea id={c.text} rows={3} value={fields[c.text]} onChange={set(c.text)} />
+            <p className="text-xs text-muted-foreground">{help[c.text]}</p>
+          </div>
+        ))}
+        <div className="grid gap-1.5">
+          <Label htmlFor="answer_by">Please answer by (optional)</Label>
+          <Input id="answer_by" type="date" className="w-44" value={fields.answerBy} onChange={set("answerBy")} />
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button type="submit" variant="outline" disabled={busy}>
+            {busy ? "Saving..." : "Save"}
+          </Button>
+          <Button type="button" variant="outline" onClick={() => setPreviewing((v) => !v)}>
+            {previewing ? "Hide preview" : "Preview"}
+          </Button>
+          <Feedback error={error} notice={notice} />
+        </div>
+      </form>
+      {previewing && (
+        <div className="flex flex-col gap-4 rounded-md border-2 border-dashed p-4">
+          <p className="text-xs text-muted-foreground">
+            Preview: what volunteers see on their Retreat volunteering page, with the wording above (saved or not). Tick a
+            retreat to see its briefings, and a leadership or instructor role to see the questions for those roles. Nothing you answer here is
+            saved.
+          </p>
+          <h3 className="text-lg font-semibold">
+            {previewBase.year} {previewBase.region} retreats: your availability
+          </h3>
+          <RetreatSurveyForm key={previewKey} survey={previewSurvey} preview />
+        </div>
+      )}
+    </div>
   );
 }
 

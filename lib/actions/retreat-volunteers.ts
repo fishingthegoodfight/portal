@@ -10,7 +10,7 @@ import {
   sendSurveyEmails,
   type SendSummary,
 } from "@/lib/retreat-volunteer-emails";
-import { COMMITMENTS, type CommitmentText } from "@/lib/retreat-volunteers";
+import { COMMITMENTS, DEFAULT_CERT_TEXT, DEFAULT_SURVEY_INTRO, type BriefingAnswers, type CommitmentText } from "@/lib/retreat-volunteers";
 
 /**
  * Retreat volunteer surveys and assignments (see lib/retreat-volunteers.ts
@@ -71,7 +71,7 @@ export async function createSurveyAction(regionId: number, year: number): Promis
     .maybeSingle();
   const { data, error } = await g.supabase
     .from("retreat_volunteer_surveys")
-    .insert({ region_id: regionId, year, ...(previous ?? {}), updated_by: g.actor.userId })
+    .insert({ region_id: regionId, year, ...(previous ?? {}), intro: previous?.intro ?? DEFAULT_SURVEY_INTRO, cert_text: previous?.cert_text ?? DEFAULT_CERT_TEXT, updated_by: g.actor.userId })
     .select("id")
     .single();
   if (error) {
@@ -297,6 +297,8 @@ export type SurveyAnswerInput = {
   prep: boolean | null;
   post: boolean | null;
   notes: string;
+  /** Can they make each briefing asked: event id → briefing → yes/no. */
+  briefings: BriefingAnswers;
 };
 
 export async function submitSurveyAction(input: SurveyAnswerInput): Promise<Result> {
@@ -312,6 +314,7 @@ export async function submitSurveyAction(input: SurveyAnswerInput): Promise<Resu
     p_prep_ok: input.prep,
     p_post_ok: input.post,
     p_notes: input.notes.slice(0, 2000),
+    p_briefings: input.briefings,
   });
   if (error) return fail(error.message);
   return { ok: true, data: null };

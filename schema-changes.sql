@@ -22542,3 +22542,365 @@ alter table public.retreat_settings
 -- public, and the links carry their meeting passwords.
 
 commit;
+
+-- =====================================================================================================
+-- 2026-12-10  Retreat volunteer survey: certifications are asked of leadership only
+-- =====================================================================================================
+-- The survey's "Required certifications" question is now asked only of
+-- people who choose a leadership role, like leadership training, prep and
+-- post-retreat tasks. submit_retreat_volunteer_survey() stores cert_ok only
+-- for them. Answers already given by people who chose no leadership role
+-- have their cert_ok cleared, so the answers table doesn't show a "no" to
+-- a question they no longer get.
+--
+-- No new tables. Same function signature, so its grants stay. Safe to re-run. One transaction.
+
+begin;
+
+create or replace function public.submit_retreat_volunteer_survey(
+  p_survey_id bigint,
+  p_event_ids bigint[],
+  p_role_type_ids bigint[],
+  p_retreats_wanted integer,
+  p_training_ok boolean,
+  p_cert_ok boolean,
+  p_leadership_training_ok boolean,
+  p_prep_ok boolean,
+  p_post_ok boolean,
+  p_notes text
+)
+returns void
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_uid uuid := auth.uid();
+  s public.retreat_volunteer_surveys;
+  v_leader boolean;
+  v_events bigint[] := coalesce(p_event_ids, '{}');
+  v_roles bigint[] := coalesce(p_role_type_ids, '{}');
+  -- Blank text = not asked. Certifications, leadership training, prep and
+  -- post-retreat tasks are asked only of people choosing a leadership role.
+  asked_training boolean;
+  asked_cert boolean;
+  asked_lt boolean;
+  asked_prep boolean;
+  asked_post boolean;
+begin
+  if v_uid is null then
+    raise exception 'Not signed in' using errcode = '42501';
+  end if;
+  select * into s from public.retreat_volunteer_surveys where id = p_survey_id;
+  if not found or s.opened_at is null then
+    raise exception 'That survey isn''t open' using errcode = 'P0001';
+  end if;
+  if s.closed_at is not null then
+    raise exception 'This survey has closed. Contact us if your availability has changed.' using errcode = 'P0001';
+  end if;
+  if v_uid not in (select public.retreat_survey_recipient_ids(p_survey_id)) then
+    raise exception 'This survey isn''t one of yours' using errcode = '42501';
+  end if;
+  if not v_events <@ array(select public.retreat_survey_event_ids(p_survey_id)) then
+    raise exception 'Choose from this survey''s retreats' using errcode = 'P0001';
+  end if;
+  if not v_roles <@ array(select public.retreat_survey_role_type_ids()) then
+    raise exception 'Choose from the roles listed' using errcode = 'P0001';
+  end if;
+  if cardinality(v_events) > 0 and cardinality(v_roles) = 0 then
+    raise exception 'Choose at least one role you''d like' using errcode = 'P0001';
+  end if;
+  if p_retreats_wanted is null or p_retreats_wanted < 0 or p_retreats_wanted > 20 then
+    raise exception 'Say how many retreats you''d like to serve on' using errcode = 'P0001';
+  end if;
+
+  v_leader := exists (
+    select 1 from public.volunteer_role_types where id = any(v_roles) and retreat_leadership
+  );
+  asked_training := coalesce(btrim(s.training_text), '') <> '';
+  asked_cert := v_leader and coalesce(btrim(s.cert_text), '') <> '';
+  asked_lt := v_leader and coalesce(btrim(s.leadership_training_text), '') <> '';
+  asked_prep := v_leader and coalesce(btrim(s.prep_text), '') <> '';
+  asked_post := v_leader and coalesce(btrim(s.post_text), '') <> '';
+  if (asked_training and p_training_ok is null) or (asked_cert and p_cert_ok is null)
+     or (asked_lt and p_leadership_training_ok is null) or (asked_prep and p_prep_ok is null)
+     or (asked_post and p_post_ok is null) then
+    raise exception 'Answer yes or no to each commitment' using errcode = 'P0001';
+  end if;
+
+  insert into public.retreat_volunteer_survey_responses as r (
+    survey_id, user_id, available_event_ids, role_type_ids, retreats_wanted,
+    training_ok, cert_ok, leadership_training_ok, prep_ok, post_ok, notes, submitted_at, updated_at
+  ) values (
+    p_survey_id, v_uid, v_events, v_roles, p_retreats_wanted,
+    case when asked_training then p_training_ok end,
+    case when asked_cert then p_cert_ok end,
+    case when asked_lt then p_leadership_training_ok end,
+    case when asked_prep then p_prep_ok end,
+    case when asked_post then p_post_ok end,
+    nullif(btrim(coalesce(p_notes, '')), ''), now(), now()
+  )
+  on conflict (survey_id, user_id) do update set
+    available_event_ids = excluded.available_event_ids,
+    role_type_ids = excluded.role_type_ids,
+    retreats_wanted = excluded.retreats_wanted,
+    training_ok = excluded.training_ok,
+    cert_ok = excluded.cert_ok,
+    leadership_training_ok = excluded.leadership_training_ok,
+    prep_ok = excluded.prep_ok,
+    post_ok = excluded.post_ok,
+    notes = excluded.notes,
+    updated_at = now();
+end $function$;
+
+update public.retreat_volunteer_survey_responses r
+   set cert_ok = null
+ where r.cert_ok is not null
+   and not exists (
+     select 1 from public.volunteer_role_types rt
+      where rt.id = any(r.role_type_ids) and rt.retreat_leadership
+   );
+
+commit;
+
+-- ---- Check it (read-only) ---------------------------------------------------------------------------
+-- Expect 0:
+--   select count(*) from public.retreat_volunteer_survey_responses r
+--    where r.cert_ok is not null
+--      and not exists (select 1 from public.volunteer_role_types rt
+--                       where rt.id = any(r.role_type_ids) and rt.retreat_leadership);
+
+-- =====================================================================================================
+-- 2026-12-10  Retreat volunteer survey: briefing availability; who's asked about which training
+-- =====================================================================================================
+-- For each retreat someone says they're available for, the survey asks
+-- whether they can make that retreat's all-team briefing, and, if they
+-- chose a leadership role, its leadership team briefing (the standard
+-- sessions, only once the retreat has a date for them).
+-- 1. retreat_volunteer_survey_responses.briefings: the answers, as
+--    {"<event id>": {"team_briefing": true, "leadership_briefing": false}}.
+--    Earlier answers have none ('{}').
+-- 2. my_retreat_volunteer_surveys() gives each retreat its briefings.
+-- 3. submit_retreat_volunteer_survey() takes the answers (a new last
+--    parameter, p_briefings), requires one for each briefing asked, and
+--    keeps only those. The old ten-parameter version is dropped.
+-- 4. The two training questions are now "Annual leadership team training"
+--    (leadership_training_text/_ok, asked of leadership roles, as before)
+--    and "Annual fishing instructor training" (training_text/_ok, which was
+--    "Required trainings" for everyone, now asked only of people choosing
+--    Fishing Instructor or Lead Fly Fishing Instructor). The survey's roles
+--    carry their key so the form knows which those are. Earlier answers to
+--    training_ok from people who chose neither are cleared.
+--
+-- No new tables. Safe to re-run. One transaction.
+
+begin;
+
+-- ---- 1. The answers --------------------------------------------------------------------------------
+alter table public.retreat_volunteer_survey_responses
+  add column if not exists briefings jsonb not null default '{}'::jsonb;
+
+-- ---- 2. The survey, with each retreat's briefings --------------------------------------------------
+create or replace function public.my_retreat_volunteer_surveys()
+returns jsonb
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select coalesce(jsonb_agg(jsonb_build_object(
+      'id', s.id,
+      'year', s.year,
+      'region', rg.name,
+      'intro', s.intro,
+      'training_text', s.training_text,
+      'cert_text', s.cert_text,
+      'leadership_training_text', s.leadership_training_text,
+      'prep_text', s.prep_text,
+      'post_text', s.post_text,
+      'answer_by', s.answer_by,
+      'retreats', coalesce((
+        select jsonb_agg(jsonb_build_object(
+                 'id', e.id, 'name', e.name, 'starts_at', e.starts_at,
+                 'ends_at', e.ends_at, 'timezone', e.timezone,
+                 'briefings', coalesce((
+                   select jsonb_agg(jsonb_build_object(
+                            'key', rs.standard_key, 'title', rs.title,
+                            'starts_at', rs.starts_at, 'ends_at', rs.ends_at) order by rs.starts_at)
+                     from public.retreat_sessions rs
+                    where rs.event_id = e.id and rs.standard_key in ('leadership_briefing', 'team_briefing')
+                 ), '[]'::jsonb)) order by e.starts_at)
+          from public.events e
+         where e.id in (select public.retreat_survey_event_ids(s.id))
+      ), '[]'::jsonb),
+      'roles', coalesce((
+        select jsonb_agg(jsonb_build_object(
+                 'id', rt.id, 'key', rt.key, 'name', rt.name, 'leadership', rt.retreat_leadership) order by rt.sort_order)
+          from public.volunteer_role_types rt
+         where rt.id in (select public.retreat_survey_role_type_ids())
+      ), '[]'::jsonb),
+      'response', (
+        select to_jsonb(x) - 'id' - 'survey_id' - 'user_id'
+          from public.retreat_volunteer_survey_responses x
+         where x.survey_id = s.id and x.user_id = auth.uid()
+      )
+    ) order by s.year, rg.sort_order), '[]'::jsonb)
+    from public.retreat_volunteer_surveys s
+    join public.regions rg on rg.id = s.region_id
+   where auth.uid() is not null
+     and s.opened_at is not null and s.closed_at is null
+     and auth.uid() in (select public.retreat_survey_recipient_ids(s.id));
+$function$;
+
+-- ---- 3. Saving the answers -------------------------------------------------------------------------
+drop function if exists public.submit_retreat_volunteer_survey(bigint, bigint[], bigint[], integer, boolean, boolean, boolean, boolean, boolean, text);
+
+create or replace function public.submit_retreat_volunteer_survey(
+  p_survey_id bigint,
+  p_event_ids bigint[],
+  p_role_type_ids bigint[],
+  p_retreats_wanted integer,
+  p_training_ok boolean,
+  p_cert_ok boolean,
+  p_leadership_training_ok boolean,
+  p_prep_ok boolean,
+  p_post_ok boolean,
+  p_notes text,
+  p_briefings jsonb
+)
+returns void
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_uid uuid := auth.uid();
+  s public.retreat_volunteer_surveys;
+  v_leader boolean;
+  v_instructor boolean;
+  v_events bigint[] := coalesce(p_event_ids, '{}');
+  v_roles bigint[] := coalesce(p_role_type_ids, '{}');
+  v_given jsonb := case when jsonb_typeof(p_briefings) = 'object' then p_briefings else '{}'::jsonb end;
+  v_briefings jsonb;
+  -- Blank text = not asked. training_text is the annual fishing instructor
+  -- training, asked only of people choosing an instructor role. Leadership
+  -- training, certifications, prep and post-retreat tasks are asked only of
+  -- people choosing a leadership role.
+  asked_training boolean;
+  asked_cert boolean;
+  asked_lt boolean;
+  asked_prep boolean;
+  asked_post boolean;
+begin
+  if v_uid is null then
+    raise exception 'Not signed in' using errcode = '42501';
+  end if;
+  select * into s from public.retreat_volunteer_surveys where id = p_survey_id;
+  if not found or s.opened_at is null then
+    raise exception 'That survey isn''t open' using errcode = 'P0001';
+  end if;
+  if s.closed_at is not null then
+    raise exception 'This survey has closed. Contact us if your availability has changed.' using errcode = 'P0001';
+  end if;
+  if v_uid not in (select public.retreat_survey_recipient_ids(p_survey_id)) then
+    raise exception 'This survey isn''t one of yours' using errcode = '42501';
+  end if;
+  if not v_events <@ array(select public.retreat_survey_event_ids(p_survey_id)) then
+    raise exception 'Choose from this survey''s retreats' using errcode = 'P0001';
+  end if;
+  if not v_roles <@ array(select public.retreat_survey_role_type_ids()) then
+    raise exception 'Choose from the roles listed' using errcode = 'P0001';
+  end if;
+  if cardinality(v_events) > 0 and cardinality(v_roles) = 0 then
+    raise exception 'Choose at least one role you''d like' using errcode = 'P0001';
+  end if;
+  if p_retreats_wanted is null or p_retreats_wanted < 0 or p_retreats_wanted > 20 then
+    raise exception 'Say how many retreats you''d like to serve on' using errcode = 'P0001';
+  end if;
+
+  v_leader := exists (
+    select 1 from public.volunteer_role_types where id = any(v_roles) and retreat_leadership
+  );
+  v_instructor := exists (
+    select 1 from public.volunteer_role_types
+     where id = any(v_roles) and key in ('fishing_instructor', 'lead_fly_fishing_instructor')
+  );
+  asked_training := v_instructor and coalesce(btrim(s.training_text), '') <> '';
+  asked_cert := v_leader and coalesce(btrim(s.cert_text), '') <> '';
+  asked_lt := v_leader and coalesce(btrim(s.leadership_training_text), '') <> '';
+  asked_prep := v_leader and coalesce(btrim(s.prep_text), '') <> '';
+  asked_post := v_leader and coalesce(btrim(s.post_text), '') <> '';
+  if (asked_training and p_training_ok is null) or (asked_cert and p_cert_ok is null)
+     or (asked_lt and p_leadership_training_ok is null) or (asked_prep and p_prep_ok is null)
+     or (asked_post and p_post_ok is null) then
+    raise exception 'Answer yes or no to each commitment' using errcode = 'P0001';
+  end if;
+
+  -- Briefings: for each retreat they're available for, the all-team
+  -- briefing, and the leadership team briefing if they chose a leadership
+  -- role (only the ones that retreat has a date for). Stored as
+  -- {"<event id>": {"team_briefing": true, ...}}, only what was asked.
+  if exists (
+    select 1 from public.retreat_sessions rs
+     where rs.event_id = any(v_events)
+       and (rs.standard_key = 'team_briefing' or (v_leader and rs.standard_key = 'leadership_briefing'))
+       and jsonb_typeof(v_given -> (rs.event_id::text) -> rs.standard_key) is distinct from 'boolean'
+  ) then
+    raise exception 'Say whether you can make each briefing' using errcode = 'P0001';
+  end if;
+  select coalesce(jsonb_object_agg(x.event_id::text, x.answers), '{}'::jsonb) into v_briefings
+    from (
+      select rs.event_id, jsonb_object_agg(rs.standard_key, v_given -> (rs.event_id::text) -> rs.standard_key) as answers
+        from public.retreat_sessions rs
+       where rs.event_id = any(v_events)
+         and (rs.standard_key = 'team_briefing' or (v_leader and rs.standard_key = 'leadership_briefing'))
+       group by rs.event_id
+    ) x;
+
+  insert into public.retreat_volunteer_survey_responses as r (
+    survey_id, user_id, available_event_ids, role_type_ids, retreats_wanted,
+    training_ok, cert_ok, leadership_training_ok, prep_ok, post_ok, briefings, notes, submitted_at, updated_at
+  ) values (
+    p_survey_id, v_uid, v_events, v_roles, p_retreats_wanted,
+    case when asked_training then p_training_ok end,
+    case when asked_cert then p_cert_ok end,
+    case when asked_lt then p_leadership_training_ok end,
+    case when asked_prep then p_prep_ok end,
+    case when asked_post then p_post_ok end,
+    v_briefings,
+    nullif(btrim(coalesce(p_notes, '')), ''), now(), now()
+  )
+  on conflict (survey_id, user_id) do update set
+    available_event_ids = excluded.available_event_ids,
+    role_type_ids = excluded.role_type_ids,
+    retreats_wanted = excluded.retreats_wanted,
+    training_ok = excluded.training_ok,
+    cert_ok = excluded.cert_ok,
+    leadership_training_ok = excluded.leadership_training_ok,
+    prep_ok = excluded.prep_ok,
+    post_ok = excluded.post_ok,
+    briefings = excluded.briefings,
+    notes = excluded.notes,
+    updated_at = now();
+end $function$;
+
+revoke all on function public.submit_retreat_volunteer_survey(bigint, bigint[], bigint[], integer, boolean, boolean, boolean, boolean, boolean, text, jsonb) from public, anon;
+grant execute on function public.submit_retreat_volunteer_survey(bigint, bigint[], bigint[], integer, boolean, boolean, boolean, boolean, boolean, text, jsonb) to authenticated;
+
+-- ---- 4. Fishing instructor training is asked of instructors only ----------------------------------
+update public.retreat_volunteer_survey_responses r
+   set training_ok = null
+ where r.training_ok is not null
+   and not exists (
+     select 1 from public.volunteer_role_types rt
+      where rt.id = any(r.role_type_ids) and rt.key in ('fishing_instructor', 'lead_fly_fishing_instructor')
+   );
+
+commit;
+
+notify pgrst, 'reload schema';
+
+-- ---- Check it (read-only) ---------------------------------------------------------------------------
+-- Expect one row, with jsonb as the last argument type:
+--   select pg_get_function_identity_arguments(p.oid) from pg_proc p
+--    where p.proname = 'submit_retreat_volunteer_survey';

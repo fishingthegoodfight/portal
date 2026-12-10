@@ -9,11 +9,15 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { loadRegionsAndChapters } from "@/lib/chapters";
 import { formatCertDate } from "@/lib/certifications";
 import {
+  briefingsDeclined,
   commitmentsDeclined,
+  DEFAULT_CERT_TEXT,
+  DEFAULT_SURVEY_INTRO,
   retreatDateLabel,
   retreatYear,
   SURVEY_EXCLUDED_ROLE_KEYS,
   type SurveyAnswers,
+  type SurveyBriefingKey,
 } from "@/lib/retreat-volunteers";
 import {
   loadApprovals,
@@ -82,6 +86,19 @@ async function SurveyLoader({ params }: { params: Promise<{ surveyId: string }> 
   const retreats = ((events ?? []) as { id: number; name: string; starts_at: string; ends_at: string | null; timezone: string; status: string }[]).filter(
     (e) => e.status !== "cancelled" && retreatYear(e.starts_at, e.timezone) === s.year,
   );
+  // The retreats' briefings, for the preview.
+  const { data: sessionRows } = retreats.length
+    ? await supabase
+        .from("retreat_sessions")
+        .select("event_id, standard_key, title, starts_at, ends_at")
+        .in("event_id", retreats.map((r) => r.id))
+        .in("standard_key", ["leadership_briefing", "team_briefing"])
+        .order("starts_at")
+    : { data: [] };
+  const briefingsFor = (eventId: number) =>
+    ((sessionRows ?? []) as { event_id: number; standard_key: SurveyBriefingKey; title: string; starts_at: string; ends_at: string | null }[])
+      .filter((b) => b.event_id === eventId)
+      .map((b) => ({ key: b.standard_key, title: b.title, starts_at: b.starts_at, ends_at: b.ends_at }));
   const people = (peopleRows ?? []) as { user_id: string; source: "auto" | "added"; invited_at: string | null; answered: boolean }[];
   const answers = (responses ?? []) as (SurveyAnswers & { user_id: string })[];
   const removedIds = ((removedRows ?? []) as { user_id: string }[]).map((r) => r.user_id);
@@ -156,20 +173,36 @@ async function SurveyLoader({ params }: { params: Promise<{ surveyId: string }> 
               ? "none yet. Create the region's retreats for this year first."
               : retreats.map((r) => `${r.name} (${retreatDateLabel(r.starts_at, r.ends_at, r.timezone)})`).join("; ")}
             . The roles they&apos;d like: {surveyRoles.map((r) => r.name).join(", ")}. How many retreats they&apos;d like to
-            serve on this year. Then the commitments below.
+            serve on this year. For each retreat they can do, whether they can make its all-team briefing (and, if they
+            choose a leadership role, its leadership team briefing), once the retreat has a date for it. Then the commitments
+            below.
           </CardDescription>
         </CardHeader>
         <CardContent>
           <SurveyEditor
             surveyId={s.id}
             initial={{
-              intro: s.intro ?? "",
+              intro: s.intro ?? DEFAULT_SURVEY_INTRO,
               training_text: s.training_text ?? "",
-              cert_text: s.cert_text ?? "",
+              cert_text: s.cert_text ?? DEFAULT_CERT_TEXT,
               leadership_training_text: s.leadership_training_text ?? "",
               prep_text: s.prep_text ?? "",
               post_text: s.post_text ?? "",
               answerBy: s.answer_by ?? "",
+            }}
+            previewBase={{
+              id: s.id,
+              year: s.year,
+              region,
+              retreats: retreats.map((r) => ({
+                id: r.id,
+                name: r.name,
+                starts_at: r.starts_at,
+                ends_at: r.ends_at,
+                timezone: r.timezone,
+                briefings: briefingsFor(r.id),
+              })),
+              roles: surveyRoles.map((r) => ({ id: r.id, key: r.key, name: r.name, leadership: r.retreat_leadership })),
             }}
           />
         </CardContent>
@@ -226,7 +259,10 @@ async function SurveyLoader({ params }: { params: Promise<{ surveyId: string }> 
                 </thead>
                 <tbody>
                   {sortedAnswers.map((a) => {
-                    const no = commitmentsDeclined(a);
+                    const no = [
+                      ...commitmentsDeclined(a),
+                      ...retreats.flatMap((r) => briefingsDeclined(a.briefings, r.id).map((b) => `${b} (${r.name})`)),
+                    ];
                     return (
                       <tr key={a.user_id} className="border-t align-top">
                         <td className="py-2 pr-3">

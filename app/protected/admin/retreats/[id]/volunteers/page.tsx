@@ -10,6 +10,7 @@ import { loadRegionsAndChapters } from "@/lib/chapters";
 import { regionName } from "@/lib/retreats";
 import { certIsCurrent } from "@/lib/volunteers";
 import {
+  briefingsDeclined,
   commitmentsDeclined,
   daysApart,
   LIVE_ASSIGNMENT_STATUSES,
@@ -181,7 +182,7 @@ async function AssignLoader({ params }: { params: Promise<{ id: string }> }) {
               availableHere: response.available_event_ids.map(Number).includes(eventId),
               rolesWanted: response.role_type_ids.map(Number),
               wanted: response.retreats_wanted,
-              saidNoTo: commitmentsDeclined(response),
+              saidNoTo: [...commitmentsDeclined(response), ...briefingsDeclined(response.briefings, eventId)],
               notes: response.notes,
             }
           : null,
