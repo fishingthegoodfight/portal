@@ -130,6 +130,20 @@ export const DEFAULT_COMMITMENTS: SurveyCommitment[] = [
     text: "Be at the retreat from 9:00 AM on the first day through 4:30 PM on the last day. The 9:00 AM start is for scouting the river: highly encouraged, but optional. Arriving by 4:30 PM on the first day is firm.",
   },
   {
+    id: "leadership_hours",
+    when: "during",
+    who: "leadership",
+    label: "Retreat hours: leadership team",
+    text: "Be at the retreat housing by 3:00 PM on the first day, and stay through 4:30 PM on the last day.",
+  },
+  {
+    id: "lead_instructor_scouting",
+    when: "during",
+    who: "lead_fly_fishing_instructor",
+    label: "River scouting",
+    text: "Be at the retreat water at 9:00 AM on the first day to run the volunteer river scouting.",
+  },
+  {
     id: "equipment_storage",
     when: "after",
     who: "everyone",

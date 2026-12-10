@@ -23249,3 +23249,37 @@ notify pgrst, 'reload schema';
 -- Expect one row, ending in jsonb, jsonb, text:
 --   select pg_get_function_identity_arguments(p.oid) from pg_proc p
 --    where p.proname = 'submit_retreat_volunteer_survey';
+
+-- =====================================================================================================
+-- 2026-12-10  Retreat volunteer survey: leadership hours and lead instructor river scouting
+-- =====================================================================================================
+-- Two more standard commitments (also in DEFAULT_COMMITMENTS), added to
+-- every existing survey that doesn't have them yet:
+--   leadership_hours (leadership team): at the retreat housing by 3:00 PM
+--     on the first day through 4:30 PM on the last day.
+--   lead_instructor_scouting (Lead Fishing Instructor): at the water at
+--     9:00 AM on the first day to run the volunteer river scouting.
+-- No new tables. Safe to re-run. One transaction.
+
+begin;
+
+update public.retreat_volunteer_surveys s
+   set commitments = s.commitments || coalesce((
+         select jsonb_agg(n.item order by n.ord)
+           from jsonb_array_elements('[
+  {"id": "leadership_hours", "when": "during", "who": "leadership", "label": "Retreat hours: leadership team",
+   "text": "Be at the retreat housing by 3:00 PM on the first day, and stay through 4:30 PM on the last day."},
+  {"id": "lead_instructor_scouting", "when": "during", "who": "lead_fly_fishing_instructor", "label": "River scouting",
+   "text": "Be at the retreat water at 9:00 AM on the first day to run the volunteer river scouting."}
+]'::jsonb) with ordinality as n(item, ord)
+          where not exists (
+            select 1 from jsonb_array_elements(s.commitments) c where c ->> 'id' = n.item ->> 'id'
+          )
+       ), '[]'::jsonb),
+       updated_at = now();
+
+commit;
+
+-- ---- Check it (read-only) ---------------------------------------------------------------------------
+-- Expect both ids on every survey:
+--   select id, year, jsonb_path_query_array(commitments, '$[*].id') from public.retreat_volunteer_surveys order by id;
