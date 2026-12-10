@@ -23283,3 +23283,135 @@ commit;
 -- ---- Check it (read-only) ---------------------------------------------------------------------------
 -- Expect both ids on every survey:
 --   select id, year, jsonb_path_query_array(commitments, '$[*].id') from public.retreat_volunteer_surveys order by id;
+
+-- =====================================================================================================
+-- 2026-12-10  Guest check-in by the event's volunteers
+-- =====================================================================================================
+-- Anyone with a confirmed volunteer sign-up at an event can check its
+-- guests in on event day, from /protected/volunteer/check-in/<event id>:
+-- the guest list (name, phone, waiver on file or not), check in / undo, and
+-- walk-ups through the same form as the event's QR code. Nothing else on
+-- the roster (emails, emergency contacts, health, waitlist, editing).
+--
+-- "Event day" is the self check-in window (lib/event-timing.ts,
+-- isCheckInOpen): from 3 hours before the start until 3 hours after the end
+-- (no end time: until the end of the start day, event time zone). Whoever
+-- manages the event (can_manage_event) passes at any time.
+--
+-- 1. can_volunteer_check_in(event): the gate. The page calls it.
+-- 2. volunteer_checkin_roster(event): the guest list, only those columns.
+-- 3. volunteer_set_checked_in(rsvp, bool): check in or undo; returns the
+--    stamped time (stamp_checked_in_at sets it), or null.
+-- No new tables, so no table grants. Safe to re-run. One transaction.
+
+begin;
+
+create or replace function public.can_volunteer_check_in(p_event_id bigint)
+returns boolean
+language sql
+stable
+security definer
+set search_path to 'public'
+as $function$
+  select public.can_manage_event(p_event_id)
+      or coalesce((
+           select e.status = 'scheduled'
+              and now() >= e.starts_at - interval '3 hours'
+              and not (
+                case
+                  when e.ends_at is not null and e.ends_at > e.starts_at
+                    then now() > e.ends_at + interval '3 hours'
+                  else now() > e.starts_at
+                   and (now() at time zone e.timezone)::date > (e.starts_at at time zone e.timezone)::date
+                end
+              )
+              and exists (
+                select 1
+                  from public.volunteer_signups s
+                  join public.volunteer_opportunities o on o.id = s.opportunity_id
+                 where o.event_id = e.id
+                   and s.user_id = auth.uid()
+                   and s.status = 'confirmed'
+              )
+             from public.events e
+            where e.id = p_event_id
+         ), false);
+$function$;
+
+revoke all on function public.can_volunteer_check_in(bigint) from public, anon;
+grant execute on function public.can_volunteer_check_in(bigint) to authenticated;
+
+create or replace function public.volunteer_checkin_roster(p_event_id bigint)
+returns table (
+  rsvp_id bigint,
+  first_name text,
+  last_name text,
+  phone text,
+  checked_in_at timestamptz,
+  waiver_on_file boolean
+)
+language plpgsql
+stable
+security definer
+set search_path to 'public'
+as $function$
+begin
+  if not public.can_volunteer_check_in(p_event_id) then
+    raise exception 'Check-in for this event isn''t open to you right now' using errcode = '42501';
+  end if;
+
+  return query
+    select r.id,
+           p.first_name,
+           p.last_name,
+           p.phone,
+           r.checked_in_at,
+           public.has_signed_event_waiver(r.user_id, p_event_id, 'participant')
+             or exists (select 1 from public.event_paper_waivers w where w.rsvp_id = r.id)
+             or exists (select 1 from public.event_no_waiver_records w where w.rsvp_id = r.id)
+      from public.rsvps r
+      left join public.profiles p on p.id = r.user_id
+     where r.event_id = p_event_id
+       and r.status not in ('cancelled', 'waitlisted', 'offered', 'expired')
+     order by lower(coalesce(p.last_name, '')), lower(coalesce(p.first_name, ''));
+end $function$;
+
+revoke all on function public.volunteer_checkin_roster(bigint) from public, anon;
+grant execute on function public.volunteer_checkin_roster(bigint) to authenticated;
+
+create or replace function public.volunteer_set_checked_in(p_rsvp_id bigint, p_checked_in boolean)
+returns timestamptz
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_event_id bigint;
+  v_status text;
+  v_at timestamptz;
+begin
+  select event_id, status into v_event_id, v_status from public.rsvps where id = p_rsvp_id;
+  if v_event_id is null or not public.can_volunteer_check_in(v_event_id) then
+    raise exception 'Check-in for this event isn''t open to you right now' using errcode = '42501';
+  end if;
+  if v_status in ('cancelled', 'waitlisted', 'offered', 'expired') then
+    raise exception 'They aren''t on this event''s guest list' using errcode = 'P0001';
+  end if;
+
+  update public.rsvps
+     set checked_in_at = case when p_checked_in then coalesce(checked_in_at, now()) else null end,
+         updated_at = now()
+   where id = p_rsvp_id
+  returning checked_in_at into v_at;
+  return v_at;
+end $function$;
+
+revoke all on function public.volunteer_set_checked_in(bigint, boolean) from public, anon;
+grant execute on function public.volunteer_set_checked_in(bigint, boolean) to authenticated;
+
+commit;
+
+-- ---- Check it (read-only) ---------------------------------------------------------------------------
+-- Expect three rows:
+--   select proname from pg_proc
+--    where proname in ('can_volunteer_check_in', 'volunteer_checkin_roster', 'volunteer_set_checked_in');

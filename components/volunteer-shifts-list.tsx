@@ -15,6 +15,8 @@ export type VolunteerShift = {
   role: string;
   /** Pre-formatted in the event's own timezone. */
   shiftLabel: string;
+  /** Event day: they can check its guests in (/protected/volunteer/check-in). */
+  checkInOpen?: boolean;
 };
 
 function ShiftRow({
@@ -41,17 +43,26 @@ function ShiftRow({
           {shift.role} · {shift.shiftLabel}
         </span>
       </div>
-      {showCancel && (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={busy}
-          onClick={() => onCancel(shift.opportunityId)}
-        >
-          {busy ? "Cancelling..." : "Cancel"}
-        </Button>
-      )}
+      <div className="flex flex-wrap gap-2">
+        {shift.checkInOpen && (
+          <Button asChild size="sm">
+            <Link href={`/protected/volunteer/check-in/${shift.eventId}`}>
+              Check in guests
+            </Link>
+          </Button>
+        )}
+        {showCancel && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={() => onCancel(shift.opportunityId)}
+          >
+            {busy ? "Cancelling..." : "Cancel"}
+          </Button>
+        )}
+      </div>
     </li>
   );
 }
@@ -75,7 +86,11 @@ export function VolunteerShiftsList({
       if (!result.ok) throw new Error(result.error);
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong — try again.");
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Something went wrong — try again.",
+      );
     } finally {
       setBusyId(null);
     }
@@ -84,7 +99,11 @@ export function VolunteerShiftsList({
   return (
     <div className="flex flex-col gap-2">
       {error && (
-        <RevealPanel role="alert" revealKey={error} className="text-sm text-red-500">
+        <RevealPanel
+          role="alert"
+          revealKey={error}
+          className="text-sm text-red-500"
+        >
           {error}
         </RevealPanel>
       )}
@@ -106,7 +125,9 @@ export function VolunteerShiftsList({
 
       {past.length > 0 && (
         <div className="mt-4 flex flex-col gap-2">
-          <span className="text-sm font-medium text-muted-foreground">Past shifts</span>
+          <span className="text-sm font-medium text-muted-foreground">
+            Past shifts
+          </span>
           <ul>
             {past.map((shift) => (
               <ShiftRow

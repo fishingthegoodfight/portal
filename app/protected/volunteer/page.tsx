@@ -13,6 +13,7 @@ import { OwnCertificationUpload } from "@/components/own-certification-upload";
 import { formatDateInZone, formatEventDateRange } from "@/lib/format-date";
 import { VolunteerShiftsList, type VolunteerShift } from "@/components/volunteer-shifts-list";
 import { loadOpenShiftsForVolunteer } from "@/lib/volunteer-signups";
+import { isCheckInOpen } from "@/lib/event-timing";
 import { eventsNeedingHealthForm } from "@/lib/health-requirements";
 import {
   APPLICATION_STATUS_FOR_APPLICANT,
@@ -153,7 +154,7 @@ async function VolunteerHomeLoader({
   const { data: signupRows } = await supabase
     .from("volunteer_signups")
     .select(
-      "id, opportunity_id, opportunity:volunteer_opportunities(id, role, shift_start, shift_end, event:events(id, name, timezone))",
+      "id, opportunity_id, opportunity:volunteer_opportunities(id, role, shift_start, shift_end, event:events(id, name, timezone, starts_at, ends_at, status))",
     )
     .eq("user_id", userId)
     .eq("status", "confirmed");
@@ -167,7 +168,14 @@ async function VolunteerHomeLoader({
       role: string;
       shift_start: string;
       shift_end: string;
-      event: { id: number; name: string; timezone: string } | null;
+      event: {
+        id: number;
+        name: string;
+        timezone: string;
+        starts_at: string;
+        ends_at: string | null;
+        status: string;
+      } | null;
     } | null;
   }[]) {
     const opportunity = row.opportunity;
@@ -183,6 +191,14 @@ async function VolunteerHomeLoader({
         opportunity.event.timezone,
       ),
       shiftStart: opportunity.shift_start,
+      // Guest check-in is open to the event's volunteers on event day.
+      checkInOpen:
+        opportunity.event.status === "scheduled" &&
+        isCheckInOpen(new Date(now).toISOString(), {
+          startsAt: opportunity.event.starts_at,
+          endsAt: opportunity.event.ends_at,
+          timeZone: opportunity.event.timezone,
+        }),
     });
   }
 

@@ -68,6 +68,7 @@ export function SelfCheckinForm({
   eventChapter,
   registrationSectionIds,
   chapters,
+  onCheckedIn,
 }: {
   token: string;
   eventName: string;
@@ -75,6 +76,9 @@ export function SelfCheckinForm({
   eventChapter: string | null;
   registrationSectionIds: string[];
   chapters: Chapter[];
+  /** Called after each check-in: a volunteer's check-in page refreshes its
+   * guest list (app/protected/volunteer/check-in). */
+  onCheckedIn?: () => void;
 }) {
   const startingChapter = activeChapters(chapters).some((c) => c.name === eventChapter) ? (eventChapter ?? "") : "";
   const [email, setEmail] = useState("");
@@ -180,6 +184,7 @@ export function SelfCheckinForm({
       return;
     }
     setDone({ name: details.firstName.trim(), already: false });
+    onCheckedIn?.();
   };
 
   if (done) {
