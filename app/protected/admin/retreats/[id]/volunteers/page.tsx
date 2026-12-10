@@ -19,6 +19,7 @@ import {
   SURVEY_EXCLUDED_ROLE_KEYS,
   type AssignmentStatus,
   type SurveyAnswers,
+  type SurveyCommitment,
 } from "@/lib/retreat-volunteers";
 import { loadApprovals, loadApprovedVolunteers, loadProfiles, loadRetreatRoles, personName } from "@/lib/retreat-volunteer-data";
 import { RetreatAdminNav } from "@/components/admin/retreat-admin-nav";
@@ -79,14 +80,15 @@ async function AssignLoader({ params }: { params: Promise<{ id: string }> }) {
         .gte("starts_at", `${year - 1}-09-01`)
         .lt("starts_at", `${year + 1}-05-01`),
       supabase.from("retreat_settings").select("volunteer_gap_days").maybeSingle(),
-      supabase.from("retreat_volunteer_surveys").select("id, region_id").eq("year", year),
+      supabase.from("retreat_volunteer_surveys").select("id, region_id, commitments").eq("year", year),
       loadRetreatRoles(supabase),
       loadApprovals(supabase),
       loadApprovedVolunteers(supabase),
     ]);
   const gapDays = (settings?.volunteer_gap_days as number | undefined) ?? 21;
   const retreats = new Map(((retreatRows ?? []) as Retreat[]).map((e) => [e.id, e]));
-  const surveyList = (surveys ?? []) as { id: number; region_id: number }[];
+  const surveyList = (surveys ?? []) as { id: number; region_id: number; commitments: SurveyCommitment[] }[];
+  const surveyItems = new Map(surveyList.map((s) => [s.id, s.commitments ?? []]));
 
   const [{ data: assignmentRows }, { data: responseRows }, { data: signupRows }] = await Promise.all([
     supabase
@@ -182,7 +184,10 @@ async function AssignLoader({ params }: { params: Promise<{ id: string }> }) {
               availableHere: response.available_event_ids.map(Number).includes(eventId),
               rolesWanted: response.role_type_ids.map(Number),
               wanted: response.retreats_wanted,
-              saidNoTo: [...commitmentsDeclined(response), ...briefingsDeclined(response.briefings, eventId)],
+              saidNoTo: [
+                ...commitmentsDeclined(surveyItems.get(response.survey_id) ?? [], response.commitment_answers),
+                ...briefingsDeclined(response.briefings, eventId),
+              ],
               notes: response.notes,
             }
           : null,

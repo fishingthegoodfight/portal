@@ -24,37 +24,10 @@ export const ASSIGNMENT_STATUS_LABELS: Record<AssignmentStatus, string> = {
   removed: "Removed",
 };
 
-/** Retreat roles that teach fishing: the instructor training question is
+/** Retreat roles that teach fishing: commitments for "instructors" are
  * asked of people choosing one. Keep in step with
  * submit_retreat_volunteer_survey(). */
 export const INSTRUCTOR_ROLE_KEYS = ["fishing_instructor", "lead_fly_fishing_instructor"] as const;
-
-/** The survey's commitments, in the order they're asked. `askedOf`: who's
- * asked, by the roles they choose (a lead instructor can be both). The
- * column names are older than the labels: training_text is the fishing
- * instructor training. */
-export const COMMITMENTS = [
-  {
-    key: "leadership_training",
-    text: "leadership_training_text",
-    answer: "leadership_training_ok",
-    label: "Annual leadership team training",
-    askedOf: "leadership",
-  },
-  { key: "training", text: "training_text", answer: "training_ok", label: "Annual fishing instructor training", askedOf: "instructor" },
-  { key: "cert", text: "cert_text", answer: "cert_ok", label: "Required certifications", askedOf: "leadership" },
-  { key: "prep", text: "prep_text", answer: "prep_ok", label: "Pre-retreat prep", askedOf: "leadership" },
-  { key: "post", text: "post_text", answer: "post_ok", label: "Post-retreat tasks", askedOf: "leadership" },
-] as const satisfies readonly { key: string; text: string; answer: string; label: string; askedOf: "leadership" | "instructor" }[];
-
-/** Whether a commitment is asked of someone, by the roles they chose. */
-export function commitmentAsked(c: (typeof COMMITMENTS)[number], chose: { leader: boolean; instructor: boolean }): boolean {
-  return c.askedOf === "leadership" ? chose.leader : chose.instructor;
-}
-
-/** The certifications question's wording until the admin writes their own. */
-export const DEFAULT_CERT_TEXT =
-  "Leadership team members need a current First Aid/CPR/AED certification, valid through the retreat. Upload it on your Volunteer page so we have it on file.";
 
 /** The survey's introduction when the admin hasn't written their own
  * (prefilled in the editor; shown to volunteers when it's left blank). */
@@ -64,10 +37,138 @@ Tell us which retreats you're available for, the roles you'd like, and how many 
 
 Once the teams are set, we'll email you your assignments to confirm. Nothing is final until you confirm it. You can change your answers here until the survey closes.`;
 
-export type CommitmentText = (typeof COMMITMENTS)[number]["text"];
-export type CommitmentAnswer = (typeof COMMITMENTS)[number]["answer"];
+/** When a commitment falls, which is how the survey groups them. */
+export type CommitmentWhen = "training" | "before" | "during" | "after";
 
-export type SurveyTexts = Record<CommitmentText, string | null> & { intro: string | null; answer_by: string | null };
+export const COMMITMENT_GROUPS: { when: CommitmentWhen; label: string }[] = [
+  { when: "training", label: "Training and certification" },
+  { when: "before", label: "Before the retreat" },
+  { when: "during", label: "At the retreat" },
+  { when: "after", label: "After the retreat" },
+];
+
+/**
+ * One commitment on a survey (retreat_volunteer_surveys.commitments; see the
+ * 2026-12-10 "commitments as a list" entry in schema-changes.sql). `who`:
+ * "everyone", "leadership" (a retreat_leadership role), "instructors"
+ * (INSTRUCTOR_ROLE_KEYS), or one role's key. Volunteers answer yes or no
+ * to each one asked of a role they chose.
+ */
+export type SurveyCommitment = {
+  id: string;
+  when: CommitmentWhen;
+  who: string;
+  /** Short, for admins' "Said no to" lists. */
+  label: string;
+  text: string;
+};
+
+/** The standard list, pre-loaded on new surveys. The SQL entry above seeded
+ * existing surveys with the same list: keep the two in step. */
+export const DEFAULT_COMMITMENTS: SurveyCommitment[] = [
+  {
+    id: "leadership_training",
+    when: "training",
+    who: "leadership",
+    label: "Annual leadership team training",
+    text: "Complete this year's leadership team training before the retreat.",
+  },
+  {
+    id: "instructor_training",
+    when: "training",
+    who: "instructors",
+    label: "Annual fishing instructor training",
+    text: "Complete this year's fishing instructor training before the retreat.",
+  },
+  {
+    id: "cert",
+    when: "training",
+    who: "leadership",
+    label: "First Aid/CPR/AED certification",
+    text: "Leadership team members need a current First Aid/CPR/AED certification, valid through the retreat. Upload it on your Volunteer page so we have it on file.",
+  },
+  {
+    id: "participant_communication",
+    when: "before",
+    who: "retreat_lead",
+    label: "Communication before the retreat",
+    text: "Send the pre-retreat communication to the participants and the volunteers.",
+  },
+  {
+    id: "equipment_inventory",
+    when: "before",
+    who: "leadership",
+    label: "Equipment inventory and loading",
+    text: "The week of the retreat, meet to inventory all the equipment and load it.",
+  },
+  {
+    id: "supplies_and_food",
+    when: "before",
+    who: "leadership",
+    label: "Supplies and food",
+    text: "The week of the retreat, buy any missing supplies and all the food.",
+  },
+  {
+    id: "briefing_prep",
+    when: "before",
+    who: "leadership",
+    label: "All-team briefing prep",
+    text: "Prepare for the all-team briefing on the Monday before the retreat.",
+  },
+  {
+    id: "river_conditions",
+    when: "before",
+    who: "lead_fly_fishing_instructor",
+    label: "River conditions",
+    text: "Check the river conditions before the all-team briefing.",
+  },
+  {
+    id: "instructor_hours",
+    when: "during",
+    who: "instructors",
+    label: "Retreat hours",
+    text: "Be at the retreat from 9:00 AM on the first day through 4:30 PM on the last day. The 9:00 AM start is for scouting the river: highly encouraged, but optional. Arriving by 4:30 PM on the first day is firm.",
+  },
+  {
+    id: "equipment_storage",
+    when: "after",
+    who: "everyone",
+    label: "Equipment back in storage",
+    text: "After the retreat, inventory all the equipment and store it back in the storage locker.",
+  },
+  {
+    id: "fishing_equipment_care",
+    when: "after",
+    who: "lead_fly_fishing_instructor",
+    label: "Fishing equipment cleaned and dried",
+    text: "After the retreat, clean and dry all the fishing equipment, and return it clean and dry.",
+  },
+];
+
+/** Whether a commitment is asked of someone, by the roles they chose. */
+export function commitmentAsked(
+  c: Pick<SurveyCommitment, "who" | "text">,
+  chose: { leader: boolean; roleKeys: string[] },
+): boolean {
+  if (!c.text.trim()) return false;
+  if (c.who === "everyone") return true;
+  if (c.who === "leadership") return chose.leader;
+  if (c.who === "instructors") return chose.roleKeys.some((k) => (INSTRUCTOR_ROLE_KEYS as readonly string[]).includes(k));
+  return chose.roleKeys.includes(c.who);
+}
+
+/** "Leadership team", "Fishing instructors", a role's name, ... */
+export function commitmentWhoLabel(who: string, roles: { key: string; name: string }[]): string {
+  if (who === "everyone") return "Everyone";
+  if (who === "leadership") return "Leadership team";
+  if (who === "instructors") return "Fishing instructors";
+  return roles.find((r) => r.key === who)?.name ?? who;
+}
+
+/** The commitments someone said no to, by label. */
+export function commitmentsDeclined(items: SurveyCommitment[], answers: Record<string, boolean> | null | undefined): string[] {
+  return items.filter((c) => answers?.[c.id] === false).map((c) => c.label);
+}
 
 /** The briefings the survey asks about, per retreat: the all-team
  * briefing of everyone, the leadership team briefing of people choosing a
@@ -94,20 +195,17 @@ export function briefingsDeclined(b: BriefingAnswers | null | undefined, eventId
   return (["leadership_briefing", "team_briefing"] as const).filter((k) => here[k] === false).map((k) => SURVEY_BRIEFING_LABELS[k]);
 }
 
-export type SurveyAnswers = Record<CommitmentAnswer, boolean | null> & {
-  briefings: BriefingAnswers;
+export type SurveyAnswers = {
   available_event_ids: number[];
   role_type_ids: number[];
   retreats_wanted: number;
+  /** Commitment id → yes/no, for the ones asked. */
+  commitment_answers: Record<string, boolean>;
+  briefings: BriefingAnswers;
   notes: string | null;
   submitted_at: string;
   updated_at: string;
 };
-
-/** The commitments someone said no to, by label. */
-export function commitmentsDeclined(a: Partial<Record<CommitmentAnswer, boolean | null>>): string[] {
-  return COMMITMENTS.filter((c) => a[c.answer] === false).map((c) => c.label);
-}
 
 /** A retreat's year, in its own time zone. */
 export function retreatYear(startsAt: string, timeZone: string): number {

@@ -23,6 +23,8 @@ import { withStandardSessions } from "@/lib/retreat-builder";
 import { RetreatBuilder, RetreatPublishToggle } from "@/components/admin/retreat-forms";
 import { RegionTag } from "@/components/region-tag";
 import { RetreatAdminNav } from "@/components/admin/retreat-admin-nav";
+import { EventPhotoPanel } from "@/components/admin/event-photo-panel";
+import { eventPhotoUrl } from "@/lib/event-photos";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -132,6 +134,13 @@ async function RetreatSetupLoader({
           <RetreatPublishToggle eventId={r.id} published={r.is_published} />
         </CardContent>
       </Card>
+
+      <EventPhotoPanel
+        eventId={r.id}
+        photoUrl={eventPhotoUrl(r.photo_path)}
+        inSeries={false}
+        description="Shown on the retreat's tile on the Retreats page, at the top of its public page, and on the public events list. A wide photo works best: tiles crop to 16:9. It saves as soon as you choose it."
+      />
 
       <RetreatBuilder
         key={`${r.id}`}

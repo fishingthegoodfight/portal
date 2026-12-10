@@ -10,7 +10,13 @@ import {
   sendSurveyEmails,
   type SendSummary,
 } from "@/lib/retreat-volunteer-emails";
-import { COMMITMENTS, DEFAULT_CERT_TEXT, DEFAULT_SURVEY_INTRO, type BriefingAnswers, type CommitmentText } from "@/lib/retreat-volunteers";
+import {
+  COMMITMENT_GROUPS,
+  DEFAULT_COMMITMENTS,
+  DEFAULT_SURVEY_INTRO,
+  type BriefingAnswers,
+  type SurveyCommitment,
+} from "@/lib/retreat-volunteers";
 
 /**
  * Retreat volunteer surveys and assignments (see lib/retreat-volunteers.ts
@@ -61,17 +67,24 @@ export async function createSurveyAction(regionId: number, year: number): Promis
   const g = await admin();
   if ("error" in g) return fail(g.error);
   if (!Number.isInteger(year) || year < 2020 || year > 2100) return fail("Choose a year");
-  // Start from the latest survey's wording, if there is one.
+  // Start from the latest survey's wording, if there is one, else the standard wording.
   const { data: previous } = await g.supabase
     .from("retreat_volunteer_surveys")
-    .select("intro, training_text, cert_text, leadership_training_text, prep_text, post_text")
+    .select("intro, commitments")
     .order("year", { ascending: false })
     .order("id", { ascending: false })
     .limit(1)
     .maybeSingle();
+  const previousItems = (previous?.commitments ?? []) as SurveyCommitment[];
   const { data, error } = await g.supabase
     .from("retreat_volunteer_surveys")
-    .insert({ region_id: regionId, year, ...(previous ?? {}), intro: previous?.intro ?? DEFAULT_SURVEY_INTRO, cert_text: previous?.cert_text ?? DEFAULT_CERT_TEXT, updated_by: g.actor.userId })
+    .insert({
+      region_id: regionId,
+      year,
+      intro: previous?.intro ?? DEFAULT_SURVEY_INTRO,
+      commitments: previousItems.length > 0 ? previousItems : DEFAULT_COMMITMENTS,
+      updated_by: g.actor.userId,
+    })
     .select("id")
     .single();
   if (error) {
@@ -81,20 +94,38 @@ export async function createSurveyAction(regionId: number, year: number): Promis
   return { ok: true, data: { id: data.id as number } };
 }
 
-export type SurveyFields = Record<CommitmentText | "intro", string> & { answerBy: string };
+export type SurveyFields = { intro: string; answerBy: string; commitments: SurveyCommitment[] };
+
+const COMMITMENT_WHENS = new Set(COMMITMENT_GROUPS.map((g) => g.when));
 
 export async function saveSurveyAction(surveyId: number, fields: SurveyFields): Promise<Result> {
   const g = await admin();
   if ("error" in g) return fail(g.error);
   if (fields.answerBy && !/^\d{4}-\d{2}-\d{2}$/.test(fields.answerBy)) return fail("Choose an answer-by date");
-  const update: Record<string, string | null> = {
-    intro: fields.intro.trim() || null,
-    answer_by: fields.answerBy || null,
-    updated_by: g.actor.userId,
-    updated_at: new Date().toISOString(),
-  };
-  for (const c of COMMITMENTS) update[c.text] = fields[c.text].trim() || null;
-  const { error } = await g.supabase.from("retreat_volunteer_surveys").update(update).eq("id", surveyId);
+  if (fields.commitments.length > 60) return fail("That's too many commitments (60 at most)");
+  const ids = new Set<string>();
+  const commitments: SurveyCommitment[] = [];
+  for (const c of fields.commitments) {
+    const label = c.label.trim();
+    const text = c.text.trim();
+    if (!label || !text) return fail("Each commitment needs a name and its wording (or remove it)");
+    if (label.length > 120) return fail(`"${label.slice(0, 40)}...": keep the name under 120 characters`);
+    if (text.length > 2000) return fail(`"${label}": keep the wording under 2,000 characters`);
+    if (!/^[a-z0-9_]{1,60}$/.test(c.id) || ids.has(c.id)) return fail("Something's wrong with the list: reload the page and try again");
+    if (!COMMITMENT_WHENS.has(c.when) || !/^[a-z_]{1,60}$/.test(c.who)) return fail(`"${label}": choose when it is and who it's for`);
+    ids.add(c.id);
+    commitments.push({ id: c.id, when: c.when, who: c.who, label, text });
+  }
+  const { error } = await g.supabase
+    .from("retreat_volunteer_surveys")
+    .update({
+      intro: fields.intro.trim() || null,
+      answer_by: fields.answerBy || null,
+      commitments,
+      updated_by: g.actor.userId,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", surveyId);
   if (error) return fail(error.message);
   return { ok: true, data: null };
 }
@@ -291,15 +322,12 @@ export type SurveyAnswerInput = {
   eventIds: number[];
   roleTypeIds: number[];
   retreatsWanted: number;
-  training: boolean | null;
-  cert: boolean | null;
-  leadershipTraining: boolean | null;
-  prep: boolean | null;
-  post: boolean | null;
+  /** Commitment id → yes/no, for the ones asked. */
+  commitments: Record<string, boolean>;
   notes: string;
   /** Can they make each briefing asked: event id → briefing → yes/no. */
   briefings: BriefingAnswers;
-};
+}
 
 export async function submitSurveyAction(input: SurveyAnswerInput): Promise<Result> {
   const supabase = await createClient();
@@ -308,13 +336,9 @@ export async function submitSurveyAction(input: SurveyAnswerInput): Promise<Resu
     p_event_ids: input.eventIds,
     p_role_type_ids: input.roleTypeIds,
     p_retreats_wanted: input.retreatsWanted,
-    p_training_ok: input.training,
-    p_cert_ok: input.cert,
-    p_leadership_training_ok: input.leadershipTraining,
-    p_prep_ok: input.prep,
-    p_post_ok: input.post,
-    p_notes: input.notes.slice(0, 2000),
+    p_commitments: input.commitments,
     p_briefings: input.briefings,
+    p_notes: input.notes.slice(0, 2000),
   });
   if (error) return fail(error.message);
   return { ok: true, data: null };

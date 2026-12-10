@@ -16,7 +16,12 @@ import {
   type SurveyFields,
 } from "@/lib/actions/retreat-volunteers";
 import { approveRoleAction } from "@/lib/actions/volunteer-admin";
-import { COMMITMENTS } from "@/lib/retreat-volunteers";
+import {
+  COMMITMENT_GROUPS,
+  DEFAULT_COMMITMENTS,
+  type CommitmentWhen,
+  type SurveyCommitment,
+} from "@/lib/retreat-volunteers";
 import { RetreatSurveyForm, type MySurvey } from "@/components/retreat-volunteer-forms";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -170,29 +175,38 @@ export function SurveyEditor({
 }) {
   const { busy, error, notice, run } = useRun();
   const [fields, setFields] = useState<SurveyFields>(initial);
+  const [savedAs, setSavedAs] = useState(() => JSON.stringify(initial));
   const [previewing, setPreviewing] = useState(false);
+  const unsaved = JSON.stringify(fields) !== savedAs;
   // Remount the preview when the wording changes, so it starts fresh.
   const previewKey = JSON.stringify(fields);
   const previewSurvey: MySurvey = {
     ...previewBase,
     intro: fields.intro,
-    training_text: fields.training_text,
-    cert_text: fields.cert_text,
-    leadership_training_text: fields.leadership_training_text,
-    prep_text: fields.prep_text,
-    post_text: fields.post_text,
+    commitments: fields.commitments,
     answer_by: fields.answerBy || null,
     response: null,
   };
-  const set = (key: keyof SurveyFields) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+  const set = (key: "intro" | "answerBy") => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     setFields((f) => ({ ...f, [key]: e.target.value }));
-  const help: Record<string, string> = {
-    leadership_training_text: "Asked only of people who choose a leadership role. Include the dates.",
-    training_text: "Asked only of people who choose Fishing Instructor or Lead Fly Fishing Instructor. Include the dates.",
-    cert_text: "Asked only of people who choose a leadership role.",
-    prep_text: "Asked only of people who choose a leadership role.",
-    post_text: "Asked only of people who choose a leadership role.",
-  };
+  const setItem = (id: string, patch: Partial<SurveyCommitment>) =>
+    setFields((f) => ({ ...f, commitments: f.commitments.map((c) => (c.id === id ? { ...c, ...patch } : c)) }));
+  const removeItem = (id: string) => setFields((f) => ({ ...f, commitments: f.commitments.filter((c) => c.id !== id) }));
+  const addItem = (when: CommitmentWhen) =>
+    setFields((f) => ({
+      ...f,
+      commitments: [
+        ...f.commitments,
+        { id: `custom_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, when, who: "everyone", label: "", text: "" },
+      ],
+    }));
+  const missingStandard = DEFAULT_COMMITMENTS.filter((d) => !fields.commitments.some((c) => c.id === d.id));
+  const whoOptions = [
+    { value: "everyone", label: "Everyone" },
+    { value: "leadership", label: "Leadership team" },
+    { value: "instructors", label: "Fishing instructors (both instructor roles)" },
+    ...previewBase.roles.map((r) => ({ value: r.key, label: `${r.name} only` })),
+  ];
   return (
     <div className="flex flex-col gap-4">
       <form
@@ -201,6 +215,7 @@ export function SurveyEditor({
           e.preventDefault();
           run(async () => {
             const r = await saveSurveyAction(surveyId, fields);
+            if (r.ok) setSavedAs(JSON.stringify(fields));
             return r.ok ? { ...r, notice: "Saved." } : r;
           });
         }}
@@ -210,27 +225,93 @@ export function SurveyEditor({
           <Textarea id="intro" rows={6} value={fields.intro} onChange={set("intro")} />
           <p className="text-xs text-muted-foreground">Shown at the top of the survey. Leave it blank for the standard introduction.</p>
         </div>
-        <p className="text-sm text-muted-foreground">
-          Each commitment below is asked as a yes or no. Leave one blank and it isn&apos;t asked.
-        </p>
-        {COMMITMENTS.map((c) => (
-          <div key={c.key} className="grid gap-1.5">
-            <Label htmlFor={c.text}>{c.label}</Label>
-            <Textarea id={c.text} rows={3} value={fields[c.text]} onChange={set(c.text)} />
-            <p className="text-xs text-muted-foreground">{help[c.text]}</p>
+        <div className="flex flex-col gap-1">
+          <p className="text-sm font-medium">Commitments</p>
+          <p className="text-sm text-muted-foreground">
+            Each is asked as a yes or no, only of the people it&apos;s for, by the roles they choose. Edit the wording, remove
+            what doesn&apos;t apply, or add your own.
+          </p>
+        </div>
+        {COMMITMENT_GROUPS.map((g) => {
+          const items = fields.commitments.filter((c) => c.when === g.when);
+          return (
+            <div key={g.when} className="flex flex-col gap-3">
+              <p className="text-sm font-semibold">{g.label}</p>
+              {items.length === 0 && <p className="text-sm text-muted-foreground">Nothing here.</p>}
+              {items.map((c) => (
+                <div key={c.id} className="flex flex-col gap-2 rounded-md border p-3">
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="grid min-w-48 flex-1 gap-1">
+                      <Label htmlFor={`label_${c.id}`} className="text-xs">
+                        Name
+                      </Label>
+                      <Input
+                        id={`label_${c.id}`}
+                        value={c.label}
+                        maxLength={120}
+                        placeholder="e.g. Trailer pickup"
+                        onChange={(e) => setItem(c.id, { label: e.target.value })}
+                      />
+                    </div>
+                    <div className="grid gap-1">
+                      <Label htmlFor={`who_${c.id}`} className="text-xs">
+                        Asked of
+                      </Label>
+                      <Select id={`who_${c.id}`} className="w-64" value={c.who} onChange={(e) => setItem(c.id, { who: e.target.value })}>
+                        {whoOptions.map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
+                        {!whoOptions.some((o) => o.value === c.who) && <option value={c.who}>{c.who}</option>}
+                      </Select>
+                    </div>
+                    <Button type="button" variant="ghost" size="sm" onClick={() => removeItem(c.id)}>
+                      Remove
+                    </Button>
+                  </div>
+                  <Textarea
+                    aria-label={`${c.label || "Commitment"}: wording`}
+                    rows={2}
+                    maxLength={2000}
+                    value={c.text}
+                    placeholder="What you're asking them to commit to"
+                    onChange={(e) => setItem(c.id, { text: e.target.value })}
+                  />
+                  {c.when === "training" && <p className="text-xs text-muted-foreground">Include the dates.</p>}
+                </div>
+              ))}
+              <Button type="button" variant="outline" size="sm" className="w-fit" onClick={() => addItem(g.when)}>
+                + Add to {g.label.toLowerCase()}
+              </Button>
+            </div>
+          );
+        })}
+        {missingStandard.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+            <span>Removed from the standard list: {missingStandard.map((d) => d.label).join(", ")}.</span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => setFields((f) => ({ ...f, commitments: [...f.commitments, ...missingStandard] }))}
+            >
+              Put them back
+            </Button>
           </div>
-        ))}
+        )}
         <div className="grid gap-1.5">
           <Label htmlFor="answer_by">Please answer by (optional)</Label>
           <Input id="answer_by" type="date" className="w-44" value={fields.answerBy} onChange={set("answerBy")} />
         </div>
         <div className="flex flex-wrap items-center gap-3">
-          <Button type="submit" variant="outline" disabled={busy}>
+          <Button type="submit" variant={unsaved ? "default" : "outline"} disabled={busy}>
             {busy ? "Saving..." : "Save"}
           </Button>
           <Button type="button" variant="outline" onClick={() => setPreviewing((v) => !v)}>
             {previewing ? "Hide preview" : "Preview"}
           </Button>
+          {unsaved && !busy && <span className="text-sm text-amber-700 dark:text-amber-400">Unsaved changes</span>}
           <Feedback error={error} notice={notice} />
         </div>
       </form>
@@ -238,8 +319,7 @@ export function SurveyEditor({
         <div className="flex flex-col gap-4 rounded-md border-2 border-dashed p-4">
           <p className="text-xs text-muted-foreground">
             Preview: what volunteers see on their Retreat volunteering page, with the wording above (saved or not). Tick a
-            retreat to see its briefings, and a leadership or instructor role to see the questions for those roles. Nothing you answer here is
-            saved.
+            retreat to see its briefings, and roles to see the commitments for them. Nothing you answer here is saved.
           </p>
           <h3 className="text-lg font-semibold">
             {previewBase.year} {previewBase.region} retreats: your availability

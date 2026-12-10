@@ -22904,3 +22904,348 @@ notify pgrst, 'reload schema';
 -- Expect one row, with jsonb as the last argument type:
 --   select pg_get_function_identity_arguments(p.oid) from pg_proc p
 --    where p.proname = 'submit_retreat_volunteer_survey';
+
+-- =====================================================================================================
+-- 2026-12-10  Retreat volunteer survey: commitments as a list, by role
+-- =====================================================================================================
+-- The five fixed commitment boxes (training_text, cert_text,
+-- leadership_training_text, prep_text, post_text) become one list per
+-- survey, retreat_volunteer_surveys.commitments: items of
+--   {"id", "when": training|before|during|after, "who", "label", "text"}
+-- where "who" is everyone, leadership, instructors (Fishing Instructor and
+-- Lead Fishing Instructor), or one role's key. Admins edit, remove and add
+-- items; volunteers answer yes or no to each item whose "who" matches the
+-- roles they choose. The standard list is pre-loaded (DEFAULT_COMMITMENTS in
+-- lib/retreat-volunteers.ts keeps the same list for new surveys).
+--
+-- 1. surveys.commitments. Existing surveys get the standard list, with the
+--    wording already typed in carried over: the old training, leadership
+--    training and certification boxes replace those items' wording, and the
+--    old prep and post-retreat boxes, if filled in, are kept as extra
+--    leadership items ("prep_custom", "post_custom").
+-- 2. responses.commitment_answers: {"<item id>": true|false}. Earlier
+--    answers are copied over to the matching items.
+-- 3. my_retreat_volunteer_surveys() gives the list instead of the five texts.
+-- 4. submit_retreat_volunteer_survey() takes p_commitments in place of the
+--    five yes/no parameters. The previous version is dropped.
+-- The old columns stay, unused, so nothing already saved is lost.
+--
+-- No new tables. Safe to re-run. One transaction.
+
+begin;
+
+-- ---- 1. The list -------------------------------------------------------------------------------------
+alter table public.retreat_volunteer_surveys
+  add column if not exists commitments jsonb not null default '[]'::jsonb;
+alter table public.retreat_volunteer_surveys drop constraint if exists retreat_volunteer_surveys_commitments_array;
+alter table public.retreat_volunteer_surveys
+  add constraint retreat_volunteer_surveys_commitments_array check (jsonb_typeof(commitments) = 'array');
+
+with defaults as (
+  select d.item, d.ord
+    from jsonb_array_elements('[
+  {
+    "id": "leadership_training",
+    "when": "training",
+    "who": "leadership",
+    "label": "Annual leadership team training",
+    "text": "Complete this year''s leadership team training before the retreat."
+  },
+  {
+    "id": "instructor_training",
+    "when": "training",
+    "who": "instructors",
+    "label": "Annual fishing instructor training",
+    "text": "Complete this year''s fishing instructor training before the retreat."
+  },
+  {
+    "id": "cert",
+    "when": "training",
+    "who": "leadership",
+    "label": "First Aid/CPR/AED certification",
+    "text": "Leadership team members need a current First Aid/CPR/AED certification, valid through the retreat. Upload it on your Volunteer page so we have it on file."
+  },
+  {
+    "id": "participant_communication",
+    "when": "before",
+    "who": "retreat_lead",
+    "label": "Communication before the retreat",
+    "text": "Send the pre-retreat communication to the participants and the volunteers."
+  },
+  {
+    "id": "equipment_inventory",
+    "when": "before",
+    "who": "leadership",
+    "label": "Equipment inventory and loading",
+    "text": "The week of the retreat, meet to inventory all the equipment and load it."
+  },
+  {
+    "id": "supplies_and_food",
+    "when": "before",
+    "who": "leadership",
+    "label": "Supplies and food",
+    "text": "The week of the retreat, buy any missing supplies and all the food."
+  },
+  {
+    "id": "briefing_prep",
+    "when": "before",
+    "who": "leadership",
+    "label": "All-team briefing prep",
+    "text": "Prepare for the all-team briefing on the Monday before the retreat."
+  },
+  {
+    "id": "river_conditions",
+    "when": "before",
+    "who": "lead_fly_fishing_instructor",
+    "label": "River conditions",
+    "text": "Check the river conditions before the all-team briefing."
+  },
+  {
+    "id": "instructor_hours",
+    "when": "during",
+    "who": "instructors",
+    "label": "Retreat hours",
+    "text": "Be at the retreat from 9:00 AM on the first day through 4:30 PM on the last day. The 9:00 AM start is for scouting the river: highly encouraged, but optional. Arriving by 4:30 PM on the first day is firm."
+  },
+  {
+    "id": "equipment_storage",
+    "when": "after",
+    "who": "everyone",
+    "label": "Equipment back in storage",
+    "text": "After the retreat, inventory all the equipment and store it back in the storage locker."
+  },
+  {
+    "id": "fishing_equipment_care",
+    "when": "after",
+    "who": "lead_fly_fishing_instructor",
+    "label": "Fishing equipment cleaned and dried",
+    "text": "After the retreat, clean and dry all the fishing equipment, and return it clean and dry."
+  }
+]'::jsonb) with ordinality as d(item, ord)
+)
+update public.retreat_volunteer_surveys s
+   set commitments = (
+     select jsonb_agg(x.item order by x.ord)
+       from (
+         select case
+                  when d.item ->> 'id' = 'instructor_training' and coalesce(btrim(s.training_text), '') <> ''
+                    then d.item || jsonb_build_object('text', s.training_text)
+                  when d.item ->> 'id' = 'leadership_training' and coalesce(btrim(s.leadership_training_text), '') <> ''
+                    then d.item || jsonb_build_object('text', s.leadership_training_text)
+                  when d.item ->> 'id' = 'cert' and coalesce(btrim(s.cert_text), '') <> ''
+                    then d.item || jsonb_build_object('text', s.cert_text)
+                  else d.item
+                end as item,
+                d.ord
+           from defaults d
+         union all
+         select jsonb_build_object('id', 'prep_custom', 'when', 'before', 'who', 'leadership',
+                                   'label', 'Pre-retreat prep', 'text', s.prep_text), 1000
+          where coalesce(btrim(s.prep_text), '') <> ''
+         union all
+         select jsonb_build_object('id', 'post_custom', 'when', 'after', 'who', 'leadership',
+                                   'label', 'Post-retreat tasks', 'text', s.post_text), 1001
+          where coalesce(btrim(s.post_text), '') <> ''
+       ) x
+   )
+ where s.commitments = '[]'::jsonb;
+
+-- ---- 2. The answers ----------------------------------------------------------------------------------
+alter table public.retreat_volunteer_survey_responses
+  add column if not exists commitment_answers jsonb not null default '{}'::jsonb;
+
+update public.retreat_volunteer_survey_responses r
+   set commitment_answers = jsonb_strip_nulls(jsonb_build_object(
+         'instructor_training', r.training_ok,
+         'leadership_training', r.leadership_training_ok,
+         'cert', r.cert_ok,
+         'prep_custom', r.prep_ok,
+         'post_custom', r.post_ok))
+ where r.commitment_answers = '{}'::jsonb
+   and coalesce(r.training_ok, r.leadership_training_ok, r.cert_ok, r.prep_ok, r.post_ok) is not null;
+
+-- ---- 3. The survey, with its list --------------------------------------------------------------------
+create or replace function public.my_retreat_volunteer_surveys()
+returns jsonb
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select coalesce(jsonb_agg(jsonb_build_object(
+      'id', s.id,
+      'year', s.year,
+      'region', rg.name,
+      'intro', s.intro,
+      'commitments', s.commitments,
+      'answer_by', s.answer_by,
+      'retreats', coalesce((
+        select jsonb_agg(jsonb_build_object(
+                 'id', e.id, 'name', e.name, 'starts_at', e.starts_at,
+                 'ends_at', e.ends_at, 'timezone', e.timezone,
+                 'briefings', coalesce((
+                   select jsonb_agg(jsonb_build_object(
+                            'key', rs.standard_key, 'title', rs.title,
+                            'starts_at', rs.starts_at, 'ends_at', rs.ends_at) order by rs.starts_at)
+                     from public.retreat_sessions rs
+                    where rs.event_id = e.id and rs.standard_key in ('leadership_briefing', 'team_briefing')
+                 ), '[]'::jsonb)) order by e.starts_at)
+          from public.events e
+         where e.id in (select public.retreat_survey_event_ids(s.id))
+      ), '[]'::jsonb),
+      'roles', coalesce((
+        select jsonb_agg(jsonb_build_object(
+                 'id', rt.id, 'key', rt.key, 'name', rt.name, 'leadership', rt.retreat_leadership) order by rt.sort_order)
+          from public.volunteer_role_types rt
+         where rt.id in (select public.retreat_survey_role_type_ids())
+      ), '[]'::jsonb),
+      'response', (
+        select to_jsonb(x) - 'id' - 'survey_id' - 'user_id'
+          from public.retreat_volunteer_survey_responses x
+         where x.survey_id = s.id and x.user_id = auth.uid()
+      )
+    ) order by s.year, rg.sort_order), '[]'::jsonb)
+    from public.retreat_volunteer_surveys s
+    join public.regions rg on rg.id = s.region_id
+   where auth.uid() is not null
+     and s.opened_at is not null and s.closed_at is null
+     and auth.uid() in (select public.retreat_survey_recipient_ids(s.id));
+$function$;
+
+-- ---- 4. Saving the answers ---------------------------------------------------------------------------
+drop function if exists public.submit_retreat_volunteer_survey(bigint, bigint[], bigint[], integer, boolean, boolean, boolean, boolean, boolean, text, jsonb);
+drop function if exists public.submit_retreat_volunteer_survey(bigint, bigint[], bigint[], integer, boolean, boolean, boolean, boolean, boolean, text);
+
+create or replace function public.submit_retreat_volunteer_survey(
+  p_survey_id bigint,
+  p_event_ids bigint[],
+  p_role_type_ids bigint[],
+  p_retreats_wanted integer,
+  p_commitments jsonb,
+  p_briefings jsonb,
+  p_notes text
+)
+returns void
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_uid uuid := auth.uid();
+  s public.retreat_volunteer_surveys;
+  v_leader boolean;
+  v_instructor boolean;
+  v_role_keys text[];
+  v_events bigint[] := coalesce(p_event_ids, '{}');
+  v_roles bigint[] := coalesce(p_role_type_ids, '{}');
+  v_given_c jsonb := case when jsonb_typeof(p_commitments) = 'object' then p_commitments else '{}'::jsonb end;
+  v_given_b jsonb := case when jsonb_typeof(p_briefings) = 'object' then p_briefings else '{}'::jsonb end;
+  v_answers jsonb;
+  v_briefings jsonb;
+begin
+  if v_uid is null then
+    raise exception 'Not signed in' using errcode = '42501';
+  end if;
+  select * into s from public.retreat_volunteer_surveys where id = p_survey_id;
+  if not found or s.opened_at is null then
+    raise exception 'That survey isn''t open' using errcode = 'P0001';
+  end if;
+  if s.closed_at is not null then
+    raise exception 'This survey has closed. Contact us if your availability has changed.' using errcode = 'P0001';
+  end if;
+  if v_uid not in (select public.retreat_survey_recipient_ids(p_survey_id)) then
+    raise exception 'This survey isn''t one of yours' using errcode = '42501';
+  end if;
+  if not v_events <@ array(select public.retreat_survey_event_ids(p_survey_id)) then
+    raise exception 'Choose from this survey''s retreats' using errcode = 'P0001';
+  end if;
+  if not v_roles <@ array(select public.retreat_survey_role_type_ids()) then
+    raise exception 'Choose from the roles listed' using errcode = 'P0001';
+  end if;
+  if cardinality(v_events) > 0 and cardinality(v_roles) = 0 then
+    raise exception 'Choose at least one role you''d like' using errcode = 'P0001';
+  end if;
+  if p_retreats_wanted is null or p_retreats_wanted < 0 or p_retreats_wanted > 20 then
+    raise exception 'Say how many retreats you''d like to serve on' using errcode = 'P0001';
+  end if;
+
+  v_role_keys := array(select key from public.volunteer_role_types where id = any(v_roles));
+  v_leader := exists (
+    select 1 from public.volunteer_role_types where id = any(v_roles) and retreat_leadership
+  );
+  v_instructor := v_role_keys && array['fishing_instructor', 'lead_fly_fishing_instructor'];
+
+  -- Commitments: the survey's items whose "who" matches the roles they
+  -- chose (everyone, leadership, instructors, or one role's key), each a
+  -- yes or no. Stored as {"<item id>": true|false}, only what was asked.
+  if exists (
+    select 1 from jsonb_array_elements(s.commitments) c
+     where coalesce(btrim(c ->> 'text'), '') <> ''
+       and (c ->> 'who' = 'everyone'
+            or (c ->> 'who' = 'leadership' and v_leader)
+            or (c ->> 'who' = 'instructors' and v_instructor)
+            or c ->> 'who' = any(v_role_keys))
+       and jsonb_typeof(v_given_c -> (c ->> 'id')) is distinct from 'boolean'
+  ) then
+    raise exception 'Answer yes or no to each commitment' using errcode = 'P0001';
+  end if;
+  select coalesce(jsonb_object_agg(c ->> 'id', v_given_c -> (c ->> 'id')), '{}'::jsonb) into v_answers
+    from jsonb_array_elements(s.commitments) c
+   where coalesce(btrim(c ->> 'text'), '') <> ''
+     and (c ->> 'who' = 'everyone'
+          or (c ->> 'who' = 'leadership' and v_leader)
+          or (c ->> 'who' = 'instructors' and v_instructor)
+          or c ->> 'who' = any(v_role_keys));
+
+  -- Briefings: for each retreat they're available for, the all-team
+  -- briefing, and the leadership team briefing if they chose a leadership
+  -- role (only the ones that retreat has a date for). Stored as
+  -- {"<event id>": {"team_briefing": true, ...}}, only what was asked.
+  if exists (
+    select 1 from public.retreat_sessions rs
+     where rs.event_id = any(v_events)
+       and (rs.standard_key = 'team_briefing' or (v_leader and rs.standard_key = 'leadership_briefing'))
+       and jsonb_typeof(v_given_b -> (rs.event_id::text) -> rs.standard_key) is distinct from 'boolean'
+  ) then
+    raise exception 'Say whether you can make each briefing' using errcode = 'P0001';
+  end if;
+  select coalesce(jsonb_object_agg(x.event_id::text, x.answers), '{}'::jsonb) into v_briefings
+    from (
+      select rs.event_id, jsonb_object_agg(rs.standard_key, v_given_b -> (rs.event_id::text) -> rs.standard_key) as answers
+        from public.retreat_sessions rs
+       where rs.event_id = any(v_events)
+         and (rs.standard_key = 'team_briefing' or (v_leader and rs.standard_key = 'leadership_briefing'))
+       group by rs.event_id
+    ) x;
+
+  insert into public.retreat_volunteer_survey_responses as r (
+    survey_id, user_id, available_event_ids, role_type_ids, retreats_wanted,
+    commitment_answers, briefings, notes, submitted_at, updated_at
+  ) values (
+    p_survey_id, v_uid, v_events, v_roles, p_retreats_wanted,
+    v_answers, v_briefings,
+    nullif(btrim(coalesce(p_notes, '')), ''), now(), now()
+  )
+  on conflict (survey_id, user_id) do update set
+    available_event_ids = excluded.available_event_ids,
+    role_type_ids = excluded.role_type_ids,
+    retreats_wanted = excluded.retreats_wanted,
+    commitment_answers = excluded.commitment_answers,
+    briefings = excluded.briefings,
+    notes = excluded.notes,
+    updated_at = now();
+end $function$;
+
+revoke all on function public.submit_retreat_volunteer_survey(bigint, bigint[], bigint[], integer, jsonb, jsonb, text) from public, anon;
+grant execute on function public.submit_retreat_volunteer_survey(bigint, bigint[], bigint[], integer, jsonb, jsonb, text) to authenticated;
+
+commit;
+
+notify pgrst, 'reload schema';
+
+-- ---- Check it (read-only) ---------------------------------------------------------------------------
+-- Expect every survey with items (n > 0):
+--   select id, year, jsonb_array_length(commitments) as n from public.retreat_volunteer_surveys order by id;
+-- Expect one row, ending in jsonb, jsonb, text:
+--   select pg_get_function_identity_arguments(p.oid) from pg_proc p
+--    where p.proname = 'submit_retreat_volunteer_survey';

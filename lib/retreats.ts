@@ -343,7 +343,9 @@ export type RetreatRow = {
   deposit_cents: number | null;
   balance_due_date: string | null;
   refund_policy: string | null;
+  /** The cover photo (event-photos bucket), on the retreat tiles and its page. */
+  photo_path: string | null;
 };
 
 export const RETREAT_COLUMNS =
-  "id, slug, name, kind, region_id, event_type, starts_at, ends_at, timezone, description, capacity, spots_taken, status, is_published, lead_name, lead_email, lead_phone, lead_user_id, waiver_state, deposit_cents, balance_due_date, refund_policy";
+  "id, slug, name, kind, region_id, event_type, starts_at, ends_at, timezone, description, capacity, spots_taken, status, is_published, lead_name, lead_email, lead_phone, lead_user_id, waiver_state, deposit_cents, balance_due_date, refund_policy, photo_path";

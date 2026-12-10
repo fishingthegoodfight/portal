@@ -11,13 +11,13 @@ import { formatCertDate } from "@/lib/certifications";
 import {
   briefingsDeclined,
   commitmentsDeclined,
-  DEFAULT_CERT_TEXT,
   DEFAULT_SURVEY_INTRO,
   retreatDateLabel,
   retreatYear,
   SURVEY_EXCLUDED_ROLE_KEYS,
   type SurveyAnswers,
   type SurveyBriefingKey,
+  type SurveyCommitment,
 } from "@/lib/retreat-volunteers";
 import {
   loadApprovals,
@@ -40,11 +40,7 @@ type SurveyRow = {
   region_id: number;
   year: number;
   intro: string | null;
-  training_text: string | null;
-  cert_text: string | null;
-  leadership_training_text: string | null;
-  prep_text: string | null;
-  post_text: string | null;
+  commitments: SurveyCommitment[];
   answer_by: string | null;
   opened_at: string | null;
   closed_at: string | null;
@@ -174,8 +170,8 @@ async function SurveyLoader({ params }: { params: Promise<{ surveyId: string }> 
               : retreats.map((r) => `${r.name} (${retreatDateLabel(r.starts_at, r.ends_at, r.timezone)})`).join("; ")}
             . The roles they&apos;d like: {surveyRoles.map((r) => r.name).join(", ")}. How many retreats they&apos;d like to
             serve on this year. For each retreat they can do, whether they can make its all-team briefing (and, if they
-            choose a leadership role, its leadership team briefing), once the retreat has a date for it. Then the commitments
-            below.
+            choose a leadership role, its leadership team briefing), once the retreat has a date for it. Then the commitments below, each asked of the
+            roles it&apos;s for.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -183,11 +179,7 @@ async function SurveyLoader({ params }: { params: Promise<{ surveyId: string }> 
             surveyId={s.id}
             initial={{
               intro: s.intro ?? DEFAULT_SURVEY_INTRO,
-              training_text: s.training_text ?? "",
-              cert_text: s.cert_text ?? DEFAULT_CERT_TEXT,
-              leadership_training_text: s.leadership_training_text ?? "",
-              prep_text: s.prep_text ?? "",
-              post_text: s.post_text ?? "",
+              commitments: s.commitments ?? [],
               answerBy: s.answer_by ?? "",
             }}
             previewBase={{
@@ -260,7 +252,7 @@ async function SurveyLoader({ params }: { params: Promise<{ surveyId: string }> 
                 <tbody>
                   {sortedAnswers.map((a) => {
                     const no = [
-                      ...commitmentsDeclined(a),
+                      ...commitmentsDeclined(s.commitments ?? [], a.commitment_answers),
                       ...retreats.flatMap((r) => briefingsDeclined(a.briefings, r.id).map((b) => `${b} (${r.name})`)),
                     ];
                     return (

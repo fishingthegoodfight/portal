@@ -179,11 +179,14 @@ async function AdminEventLoader({ params }: { params: Promise<{ id: string }> })
           published: Boolean(event.is_published),
         }}
       />
-      <EventPhotoPanel
-        eventId={event.id}
-        photoUrl={eventPhotoUrl(kindRow?.photo_path as string | null | undefined)}
-        inSeries={Boolean(event.series_id)}
-      />
+      {/* A retreat's photo is on its details page, with the rest of its public page. */}
+      {kindRow?.kind !== "retreat" && (
+        <EventPhotoPanel
+          eventId={event.id}
+          photoUrl={eventPhotoUrl(kindRow?.photo_path as string | null | undefined)}
+          inSeries={Boolean(event.series_id)}
+        />
+      )}
       {/* Set apart below everything else, so it can't be hit by accident. */}
       <DeleteEventSection
         eventId={event.id}

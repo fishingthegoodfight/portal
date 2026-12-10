@@ -7,17 +7,15 @@ import { respondToAssignmentAction, submitSurveyAction } from "@/lib/actions/ret
 import {
   briefingAsked,
   commitmentAsked,
-  COMMITMENTS,
-  INSTRUCTOR_ROLE_KEYS,
+  COMMITMENT_GROUPS,
   DEFAULT_SURVEY_INTRO,
   FIRM_COMMITMENT_TEXT,
   retreatDateLabel,
   rosterProblemText,
   type BriefingAnswers,
-  type CommitmentAnswer,
-  type CommitmentText,
   type SurveyAnswers,
   type SurveyBriefingKey,
+  type SurveyCommitment,
 } from "@/lib/retreat-volunteers";
 import { formatEventDateRange } from "@/lib/format-date";
 import { formatCertDate } from "@/lib/certifications";
@@ -28,11 +26,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 
-export type MySurvey = Record<CommitmentText, string | null> & {
+export type MySurvey = {
   id: number;
   year: number;
   region: string;
   intro: string | null;
+  commitments: SurveyCommitment[];
   answer_by: string | null;
   retreats: {
     id: number;
@@ -57,13 +56,7 @@ export function RetreatSurveyForm({ survey, preview = false }: { survey: MySurve
   const [eventIds, setEventIds] = useState<number[]>(r?.available_event_ids.map(Number) ?? []);
   const [roleIds, setRoleIds] = useState<number[]>(r?.role_type_ids.map(Number) ?? []);
   const [wanted, setWanted] = useState(r ? String(r.retreats_wanted) : "");
-  const [answers, setAnswers] = useState<Record<CommitmentAnswer, YesNo>>({
-    training_ok: r?.training_ok ?? null,
-    cert_ok: r?.cert_ok ?? null,
-    leadership_training_ok: r?.leadership_training_ok ?? null,
-    prep_ok: r?.prep_ok ?? null,
-    post_ok: r?.post_ok ?? null,
-  });
+  const [answers, setAnswers] = useState<Record<string, YesNo>>(r?.commitment_answers ?? {});
   const [briefings, setBriefings] = useState<BriefingAnswers>(r?.briefings ?? {});
   const [notes, setNotes] = useState(r?.notes ?? "");
   const [busy, setBusy] = useState(false);
@@ -71,10 +64,8 @@ export function RetreatSurveyForm({ survey, preview = false }: { survey: MySurve
   const [saved, setSaved] = useState(false);
 
   const leader = survey.roles.some((x) => x.leadership && roleIds.includes(x.id));
-  const instructor = survey.roles.some(
-    (x) => (INSTRUCTOR_ROLE_KEYS as readonly string[]).includes(x.key) && roleIds.includes(x.id),
-  );
-  const asked = COMMITMENTS.filter((c) => (survey[c.text] ?? "").trim() && commitmentAsked(c, { leader, instructor }));
+  const roleKeys = survey.roles.filter((x) => roleIds.includes(x.id)).map((x) => x.key);
+  const asked = survey.commitments.filter((c) => commitmentAsked(c, { leader, roleKeys }));
   // For each retreat they're available for, the briefings they're asked about.
   const askedBriefings = survey.retreats
     .filter((x) => eventIds.includes(x.id))
@@ -102,7 +93,7 @@ export function RetreatSurveyForm({ survey, preview = false }: { survey: MySurve
       setError("Say whether you can make each briefing.");
       return;
     }
-    if (asked.some((c) => answers[c.answer] == null)) {
+    if (asked.some((c) => answers[c.id] == null)) {
       setError("Answer yes or no to each commitment.");
       return;
     }
@@ -110,18 +101,14 @@ export function RetreatSurveyForm({ survey, preview = false }: { survey: MySurve
       setSaved(true);
       return;
     }
-    const on = (key: CommitmentAnswer) => (asked.some((c) => c.answer === key) ? answers[key] : null);
     setBusy(true);
     const result = await submitSurveyAction({
       surveyId: survey.id,
       eventIds,
       roleTypeIds: roleIds,
       retreatsWanted: n,
-      training: on("training_ok"),
-      cert: on("cert_ok"),
-      leadershipTraining: on("leadership_training_ok"),
-      prep: on("prep_ok"),
-      post: on("post_ok"),
+      // Only the commitments asked now (not ones left over from roles they've unticked).
+      commitments: Object.fromEntries(asked.map((c) => [c.id, answers[c.id] === true])),
       notes,
       // Only the briefings asked now (not ones left over from retreats or roles they've unticked).
       briefings: Object.fromEntries(
@@ -230,28 +217,37 @@ export function RetreatSurveyForm({ survey, preview = false }: { survey: MySurve
               the retreat, and tasks after it.
             </p>
           )}
-          {asked.map((c) => (
-            <fieldset key={c.key} className="flex flex-col gap-2">
-              <legend className="text-sm font-medium">{c.label}</legend>
-              <p className="whitespace-pre-line text-sm text-muted-foreground">{survey[c.text]}</p>
-              <div className="flex gap-4 text-sm">
-                {[
-                  { v: true, label: "Yes, I can commit to this" },
-                  { v: false, label: "No" },
-                ].map((o) => (
-                  <label key={String(o.v)} className="flex items-center gap-2">
-                    <input
-                      type="radio"
-                      name={c.key}
-                      checked={answers[c.answer] === o.v}
-                      onChange={() => setAnswers((a) => ({ ...a, [c.answer]: o.v }))}
-                    />
-                    {o.label}
-                  </label>
+          {COMMITMENT_GROUPS.map((g) => {
+            const items = asked.filter((c) => c.when === g.when);
+            if (items.length === 0) return null;
+            return (
+              <div key={g.when} className="flex flex-col gap-3">
+                <p className="text-sm font-semibold">{g.label}</p>
+                {items.map((c) => (
+                  <fieldset key={c.id} className="flex flex-col gap-1.5 rounded-md border p-3">
+                    <legend className="px-1 text-sm font-medium">{c.label}</legend>
+                    <p className="whitespace-pre-line text-sm text-muted-foreground">{c.text}</p>
+                    <div className="flex gap-4 text-sm">
+                      {[
+                        { v: true, label: "Yes, I can commit to this" },
+                        { v: false, label: "No" },
+                      ].map((o) => (
+                        <label key={String(o.v)} className="flex items-center gap-2">
+                          <input
+                            type="radio"
+                            name={`commitment_${c.id}`}
+                            checked={answers[c.id] === o.v}
+                            onChange={() => setAnswers((a) => ({ ...a, [c.id]: o.v }))}
+                          />
+                          {o.label}
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
                 ))}
               </div>
-            </fieldset>
-          ))}
+            );
+          })}
         </div>
       )}
 

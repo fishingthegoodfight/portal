@@ -44,9 +44,12 @@ export function EventPhotoPanel({
   eventId,
   photoUrl,
   inSeries,
+  description = "Shown on the public events list (and its embed on the website) and at the top of the event's public page. A wide photo works best.",
 }: {
   eventId: number;
   photoUrl: string | null;
+  /** Where the photo shows, under the card's title. */
+  description?: string;
   /** Offer "use it for the rest of the series too". */
   inSeries: boolean;
 }) {
@@ -102,8 +105,7 @@ export function EventPhotoPanel({
       <CardHeader className="pb-3">
         <CardTitle className="text-base">Event photo</CardTitle>
         <p className="text-sm text-muted-foreground">
-          Shown on the public events list (and its embed on the website) and at the top of the event&apos;s public
-          page. A wide photo works best.
+          {description}
         </p>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
