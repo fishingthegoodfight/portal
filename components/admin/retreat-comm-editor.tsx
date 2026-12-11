@@ -24,6 +24,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { useMessageFormatting } from "@/components/admin/message-formatting";
 
 export type EditorTarget =
   | { kind: "template"; id: number | null }
@@ -116,6 +117,13 @@ export function CommEditor({
     router.push(doneHref);
     router.refresh();
   };
+
+  const formatting = useMessageFormatting({
+    textareaRef: bodyRef,
+    value: c.body,
+    onChange: (body) => set("body", body),
+    textOnly: c.channel === "text",
+  });
 
   const toggle = <T extends string>(list: T[], value: T, on: boolean): T[] =>
     on ? [...new Set([...list, value])] : list.filter((v) => v !== value);
@@ -328,7 +336,7 @@ export function CommEditor({
                 </Button>
               </div>
               <p className="text-xs text-muted-foreground">
-                Goes where the cursor was. Wrap a part in <code>{"{if lodging_address}"}</code> … <code>{"{/if}"}</code> to include it only when that field has a value (or <code>{"{if not …}"}</code> for when it doesn&apos;t). Write <code>[the photos](https://…)</code> for a link with your own words.
+                Goes where the cursor was. Wrap a part in <code>{"{if lodging_address}"}</code> … <code>{"{/if}"}</code> to include it only when that field has a value (or <code>{"{if not …}"}</code> for when it doesn&apos;t). The link button also takes a merge field as the address, like <code>{"{photos_link}"}</code>.
               </p>
             </div>
 
@@ -346,16 +354,22 @@ export function CommEditor({
             )}
             <div className="grid gap-1.5">
               <Label htmlFor="comm_body">Message</Label>
+              {formatting.toolbar}
               <Textarea
                 id="comm_body"
                 ref={bodyRef}
                 rows={c.channel === "text" ? 6 : 16}
                 value={c.body}
                 onFocus={() => (lastFocus.current = "body")}
+                onKeyDown={formatting.onKeyDown}
                 onChange={(e) => set("body", e.target.value)}
                 placeholder={c.channel === "email" ? "Hi {first_name},\n\n…\n\n{signature}" : "Hi {first_name}! …"}
               />
-              {c.channel === "text" && (
+              {c.channel === "email" ? (
+                <p className="text-xs text-muted-foreground">
+                  Select words and use the buttons, or type the marks yourself: <code>**bold**</code>, <code>*italic*</code>, <code>__underline__</code>, <code>[words](https://…)</code>, and <code>- </code>, <code>1. </code> or <code># </code> at the start of a line for a bullet, numbered item or heading. A blank line starts a new paragraph. Preview shows how it will look.
+                </p>
+              ) : (
                 <p className="text-xs text-muted-foreground">
                   {c.body.length} / {TEXT_MAX} characters as written (merge fields change the length).
                 </p>

@@ -6,6 +6,8 @@
  *   {if lodging_address} … {/if} only when it has a value
  *   {if not own_room} … {/if}    only when it doesn't
  *   [the photos](https://…)      a link with its own words
+ *   **bold**  *italic*  __underline__
+ *   - item / 1. item / # Heading at the start of a line
  *
  * A field that ends up in the message with no value is a problem: the
  * message is held rather than sent with a gap. A field inside an {if} for
@@ -170,37 +172,121 @@ function escapeHtml(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-const URL_OR_LINK = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"])/g;
+// [words](https://… or mailto:…), or a bare https:// address.
+const URL_OR_LINK = /\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:)[^\s)]+)\)|(https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"*])/g;
 
-/** One paragraph's text as HTML: escaped, links made clickable, line
- * breaks kept. */
-function inlineHtml(text: string): string {
-  let html = "";
-  let last = 0;
-  for (const m of text.matchAll(URL_OR_LINK)) {
-    html += escapeHtml(text.slice(last, m.index));
-    const [whole, label, href, bare] = m;
-    const url = href ?? bare;
-    html += `<a href="${escapeHtml(url)}">${escapeHtml(label ?? bare)}</a>`;
-    last = (m.index ?? 0) + whole.length;
-  }
-  html += escapeHtml(text.slice(last));
-  return html.replace(/\n/g, "<br>");
+// Inline formatting, written the way the toolbar writes it.
+const BOLD = /\*\*(?=\S)([^\n]*?\S)\*\*/g;
+const UNDERLINE = /__(?=\S)([^\n]*?\S)__/g;
+const ITALIC = /(?<![*\w])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![*\w])/g;
+
+// Line starts: "- " or "* " or "• " a bullet, "1. " a numbered item, "# " a heading.
+const BULLET_LINE = /^\s*[-*•]\s+(.*)$/;
+const NUMBER_LINE = /^\s*(\d{1,3})[.)]\s+(.*)$/;
+const HEADING_LINE = /^#{1,3}\s+(.*)$/;
+
+/** Bold, italic and underline as HTML, on text that's already escaped. */
+function formatHtml(escaped: string): string {
+  return escaped
+    .replace(BOLD, "<b>$1</b>")
+    .replace(UNDERLINE, "<u>$1</u>")
+    .replace(ITALIC, "<i>$1</i>");
 }
 
-/** The plain-text version: [words](link) becomes "words (link)". */
+/** One line's text as HTML: escaped, links made clickable, bold, italic
+ * and underline applied. Links are set aside first, so an address with
+ * a * or __ in it is never mistaken for formatting. */
+function inlineHtml(text: string): string {
+  const links: string[] = [];
+  const marked = text.replace(URL_OR_LINK, (whole, label: string | undefined, href: string | undefined, bare: string | undefined) => {
+    const url = href ?? bare ?? whole;
+    const shown = label != null ? formatHtml(escapeHtml(label)) : escapeHtml(url);
+    links.push(`<a href="${escapeHtml(url)}">${shown}</a>`);
+    return `\u0000${links.length - 1}\u0000`;
+  });
+  return formatHtml(escapeHtml(marked)).replace(/\u0000(\d+)\u0000/g, (_, i: string) => links[Number(i)]);
+}
+
+/** One paragraph as HTML: plain lines joined with line breaks, runs of
+ * bullet or numbered lines as lists, "# " lines as headings. */
+function paragraphHtml(paragraph: string): string {
+  let html = "";
+  let lines: string[] = [];
+  type ListBlock = { tag: "ul" | "ol"; start: number; items: string[] };
+  let list = null as ListBlock | null;
+  const flushLines = () => {
+    if (lines.length) html += `<div>${lines.map(inlineHtml).join("<br>")}</div>`;
+    lines = [];
+  };
+  const flushList = () => {
+    if (!list) return;
+    const start = list.tag === "ol" && list.start !== 1 ? ` start="${list.start}"` : "";
+    html += `<${list.tag}${start} style="margin:0;padding-left:30px;">${list.items
+      .map((i) => `<li>${inlineHtml(i)}</li>`)
+      .join("")}</${list.tag}>`;
+    list = null;
+  };
+  for (const line of paragraph.split("\n")) {
+    const bullet = BULLET_LINE.exec(line);
+    const numbered = bullet ? null : NUMBER_LINE.exec(line);
+    const heading = bullet || numbered ? null : HEADING_LINE.exec(line);
+    if (bullet || numbered) {
+      flushLines();
+      const tag = bullet ? "ul" : "ol";
+      if (list?.tag !== tag) {
+        flushList();
+        list = { tag, start: numbered ? Number(numbered[1]) : 1, items: [] };
+      }
+      list!.items.push(bullet ? bullet[1] : numbered![2]);
+    } else if (heading) {
+      flushLines();
+      flushList();
+      html += `<div style="font-size:large;"><b>${inlineHtml(heading[1])}</b></div>`;
+    } else {
+      flushList();
+      lines.push(line);
+    }
+  }
+  flushLines();
+  flushList();
+  return html;
+}
+
+/** The plain-text version, for texts and for an email's text part:
+ * [words](link) becomes "words (link)", formatting marks come off, and
+ * bullets become "•". */
 export function plainText(text: string): string {
-  return text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, "$1 ($2)");
+  const lines = text
+    .split("\n")
+    .map((line) => {
+      const bullet = BULLET_LINE.exec(line);
+      if (bullet) return `• ${bullet[1]}`;
+      const heading = NUMBER_LINE.test(line) ? null : HEADING_LINE.exec(line);
+      return heading ? heading[1] : line;
+    })
+    .join("\n");
+  // Addresses are set aside so a * or __ in one isn't taken off.
+  const kept: string[] = [];
+  const keep = (s: string) => `\u0000${kept.push(s) - 1}\u0000`;
+  const marked = lines.replace(URL_OR_LINK, (whole, label: string | undefined, href: string | undefined) =>
+    label != null && href != null ? `${label} (${keep(href.replace(/^mailto:/, ""))})` : keep(whole),
+  );
+  return unformat(marked).replace(/\u0000(\d+)\u0000/g, (_, i: string) => kept[Number(i)]);
+}
+
+function unformat(text: string): string {
+  return text.replace(BOLD, "$1").replace(UNDERLINE, "$1").replace(ITALIC, "$1");
 }
 
 /** A filled-in message as an email that looks typed, not generated: no
- * banner, box or footer, Gmail's own default font and size. */
+ * banner, box or footer, Gmail's own default font and size, and the
+ * same markup Gmail uses for bold, lists and links. */
 export function personalEmailHtml(text: string): string {
   const paragraphs = text
     .split(/\n\s*\n/)
-    .map((p) => p.trim())
-    .filter(Boolean)
-    .map((p) => `<div>${inlineHtml(p)}</div><div><br></div>`)
+    .map((p) => p.replace(/^\n+|\s+$/g, ""))
+    .filter((p) => p.trim())
+    .map((p) => `${paragraphHtml(p)}<div><br></div>`)
     .join("");
   return `<!doctype html><html><body><div dir="ltr" style="font-family:Arial,Helvetica,sans-serif;font-size:small;color:#222222;">${paragraphs}</div></body></html>`;
 }
