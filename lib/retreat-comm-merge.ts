@@ -37,6 +37,7 @@ export const MERGE_GROUPS: MergeGroup[] = [
       { key: "my_role", label: "Their role(s) at the retreat", example: "Participant" },
       { key: "balance_owed", label: "Balance still owed (empty when paid)", example: "$450" },
       { key: "own_room", label: "Own room approved (\"yes\", or empty)", example: "yes" },
+      { key: "precheck_done", label: "Pre-retreat check-in done (\"yes\", or empty)", example: "" },
     ],
   },
   {
@@ -59,8 +60,8 @@ export const MERGE_GROUPS: MergeGroup[] = [
       { key: "photos_link", label: "Shared photos link", example: "https://photos.app.goo.gl/…" },
       { key: "sessions", label: "Their virtual sessions (list, with links)", example: "Tue, May 4, 7:00 PM MDT: Meet your group – https://zoom.us/…" },
       { key: "balance_due_date", label: "Balance due date", example: "Monday, March 15" },
-      { key: "precheck_opens", label: "Pre-check opens", example: "Friday, April 23" },
-      { key: "precheck_due", label: "Pre-check due", example: "Friday, April 30" },
+      { key: "precheck_opens", label: "Pre-retreat check-in opens", example: "Friday, April 23" },
+      { key: "precheck_due", label: "Pre-retreat check-in due", example: "Friday, April 30" },
     ],
   },
   {

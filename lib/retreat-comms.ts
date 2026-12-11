@@ -29,7 +29,7 @@ export const ANCHOR_LABELS: Record<CommAnchor, string> = {
 export const COMM_CONDITIONS = ["precheck_not_done", "balance_owed"] as const;
 export type CommCondition = (typeof COMM_CONDITIONS)[number];
 export const CONDITION_LABELS: Record<CommCondition, string> = {
-  precheck_not_done: "Only participants whose pre-retreat check isn't done",
+  precheck_not_done: "Only participants whose pre-retreat check-in isn't done",
   balance_owed: "Only participants who still owe a balance",
 };
 
@@ -243,7 +243,7 @@ export function sendTimesFrom(c: CommContent, anchorDate: string, timeZone: stri
 export function describeRecipients(c: Pick<CommContent, "audiences" | "role_keys" | "condition">, roleNames: Map<string, string>): string {
   const groups = { participants: "Participants", volunteers: "All volunteers", leadership: "Leadership team" } as const;
   const parts = [...c.audiences.map((a) => groups[a]), ...c.role_keys.map((k) => roleNames.get(k) ?? k)];
-  return parts.join(", ") + (c.condition ? ` (${c.condition === "precheck_not_done" ? "pre-check not done" : "balance owed"})` : "");
+  return parts.join(", ") + (c.condition ? ` (${c.condition === "precheck_not_done" ? "check-in not done" : "balance owed"})` : "");
 }
 
 /** A text's longest body (Twilio sends up to 1,600 characters). */

@@ -148,7 +148,7 @@ function costLines(prices: PriceOption[], info: RetreatPublicInfo | null, event:
  * public facts: dates, spots, cost, the lodging and the water by name and
  * town, the public participant sessions and the description. Signed in, the
  * same page adds what's theirs: their registration and payments, the
- * pre-retreat check, and for the people on the retreat the addresses, maps,
+ * pre-retreat check-in, and for the people on the retreat the addresses, maps,
  * meeting links and photo album. The private details come straight from
  * retreat_details and retreat_sessions with the person's own client, so the
  * database decides what they may see; this page has no rule of its own.

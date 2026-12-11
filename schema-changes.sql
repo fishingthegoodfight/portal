@@ -23415,3 +23415,269 @@ commit;
 -- Expect three rows:
 --   select proname from pg_proc
 --    where proname in ('can_volunteer_check_in', 'volunteer_checkin_roster', 'volunteer_set_checked_in');
+
+
+-- =============================================================================
+-- 2026-12-11 — Pre-retreat emails, and "pre-retreat check" becomes "pre-retreat check-in"
+--
+-- 1. The four pre-check reminder templates (and any retreat's own copies of
+--    them) say "pre-retreat check-in" instead of "pre-retreat check",
+--    matching the portal: names, subjects and bodies.
+-- 2. Eight new library templates: participants, volunteers (volunteers and
+--    the leadership team) and the leadership team, 30 / 14 / 7 days before
+--    the retreat starts, 9:00 AM, from the default sender. Only the
+--    one-week emails catch up people who join late. They go in ARCHIVED
+--    (active = false): look each one over, add the document links, then
+--    restore it. Skipped if a template of that name already exists.
+-- No new tables, so no grants.
+-- =============================================================================
+begin;
+
+update public.retreat_comm_templates
+   set name = regexp_replace(name, '([Pp]re-retreat check)(?!-in)', '\1-in', 'g'),
+       subject = regexp_replace(subject, '([Pp]re-retreat check)(?!-in)', '\1-in', 'g'),
+       body = regexp_replace(body, '([Pp]re-retreat check)(?!-in)', '\1-in', 'g'),
+       updated_at = now()
+ where concat_ws(' ', name, subject, body) ~ '[Pp]re-retreat check(?!-in)';
+
+update public.retreat_comms
+   set name = regexp_replace(name, '([Pp]re-retreat check)(?!-in)', '\1-in', 'g'),
+       subject = regexp_replace(subject, '([Pp]re-retreat check)(?!-in)', '\1-in', 'g'),
+       body = regexp_replace(body, '([Pp]re-retreat check)(?!-in)', '\1-in', 'g'),
+       updated_at = now()
+ where concat_ws(' ', name, subject, body) ~ '[Pp]re-retreat check(?!-in)';
+
+insert into public.retreat_comm_templates
+  (name, channel, audiences, role_keys, condition, anchor, direction, offset_days, send_time,
+   repeat_every_days, repeat_until_days, catch_up, sender, subject, body, active)
+select v.name, 'email', v.audiences, '{}', null, 'start', 'before', v.days, '09:00',
+       null, null, v.catch_up, 'default', v.subject, v.body, false
+  from (values
+    ($m$Participants: one month out$m$, array['participants']::text[], 30, false, $m$One month out – what to expect at your FTGF retreat$m$,
+     $m$Hi {first_name},
+
+Your Fishing the Good Fight retreat is one month away, and we're really glad you're coming.
+
+Here's a little about what the weekend looks like, plus a few things to take care of over the next few weeks.
+
+**What to expect**
+- You don't need any fly fishing experience, and you don't need any experience with counseling or mental health work.
+- The weekend is a mix of fishing, good conversations, and getting to know a small group of guys.
+- There's a schedule, but it's not packed. You'll have plenty of downtime too.
+
+Most guys show up with some mix of excitement, nerves, and curiosity. All of that is normal. Just come as you are.
+
+**Your retreat details**
+Arrive: {start_time} on {start_day} at the lodge, {lodging_name}, [{lodging_address}]({lodging_map})
+Depart: around {end_time} on {end_day} from the river, {fishing_name}, [{fishing_address}]({fishing_map})
+
+**Things to do before the retreat**
+1. Read through the Participant Handbook. It has the schedule, the packing list, and answers to most questions.
+2. Buy your fishing license. The handbook walks you through it.
+3. Plan your travel. We can't provide transportation, but I'm happy to help you think it through.
+4. Complete your pre-retreat check-in. It opens on {precheck_opens} on [your retreat page]({retreat_link}) and is due by {precheck_due}. We'll email you when it opens.
+
+If you have any questions, or if your plans change, just reach out. You can email me at {sender_email} or call or text {sender_phone}.
+
+Talk soon,
+{signature}$m$),
+    ($m$Participants: two weeks out$m$, array['participants']::text[], 14, false, $m$Two weeks out – getting ready for your FTGF retreat$m$,
+     $m$Hi {first_name},
+
+Two weeks to go!
+
+{if not precheck_done}**Your pre-retreat check-in is due today**
+If you haven't finished it yet, please take a few minutes to do it today.
+[Complete your pre-retreat check-in]({retreat_link})
+It's confidential, and it helps your retreat team get to know you a bit and prepare before the weekend. Answer as openly as you're comfortable with. There are no wrong answers.
+
+{/if}{if precheck_done}Thanks for completing your pre-retreat check-in. Your retreat team will use it to get ready for the weekend.
+
+{/if}**Quick checklist**
+- Packing list: give it a once-over in the Participant Handbook
+- Fishing license: if you haven't bought one yet, the handbook has instructions
+- Travel: if you'd like help coordinating, let me know
+
+**Your retreat details**
+Arrive: {start_time} on {start_day} at the lodge, {lodging_name}, [{lodging_address}]({lodging_map})
+Depart: around {end_time} on {end_day} from the river, {fishing_name}, [{fishing_address}]({fishing_map})
+
+**Save the date: your post-retreat group**
+After the retreat, your whole group gets back together online with your Retreat Therapist. It's a chance to check in and talk about how things have been going since the weekend. You'll get a calendar invite, but please put it on your calendar now.
+{sessions}
+
+Call, text, or email me anytime at {sender_phone} or {sender_email}. I'd love to hear from you.
+
+Warmly,
+{signature}$m$),
+    ($m$Participants: one week out$m$, array['participants']::text[], 7, true, $m$One week to go – final details for your FTGF retreat$m$,
+     $m$Hi {first_name},
+
+One week to go. We're looking forward to meeting you.
+
+If you're feeling a few nerves, that's completely normal. Trying something new can feel like a lot. You won't be the only one feeling that way, and we'll do everything we can to help you settle in.
+
+**One thing to think about**
+Before you head out, take a minute to think about what you'd like to get out of the weekend. Just one thing to keep in mind. For example:
+- "I want to slow down and be present."
+- "I'm open to meeting some new people."
+- "I want to learn how to fly fish."
+
+You don't have to share it with anyone unless you want to.
+
+**Your retreat details**
+Arrive: {start_time} on {start_day} at the lodge, {lodging_name}, [{lodging_address}]({lodging_map})
+Depart: around {end_time} on {end_day} from the river, {fishing_name}, [{fishing_address}]({fishing_map})
+Packing list and more: Participant Handbook
+
+**Your post-retreat group**
+{sessions}
+
+{if not precheck_done}**We still need your pre-retreat check-in.** It was due {precheck_due}. Please [complete it today]({retreat_link}) so your retreat team can finish getting ready.
+
+{/if}A couple of days before the retreat, your Retreat Lead will text you with final reminders and a weather update.
+
+This is my last email before the retreat. If anything comes up, call or text me at {sender_phone}, or email {sender_email}.
+
+See you soon,
+{signature}$m$),
+    ($m$Volunteers: one month out$m$, array['volunteers', 'leadership']::text[], 30, false, $m$One month out – thanks for volunteering at our retreat$m$,
+     $m$Hey all,
+
+Thank you for volunteering at our upcoming retreat. We couldn't run these weekends without our volunteers, and I'm really glad you're part of this one.
+
+Here's what you need for now. I'll send reminders as we get closer.
+
+**Your retreat details**
+Arrive: 4:30 PM on {start_day} at the lodge, {lodging_name}, [{lodging_address}]({lodging_map}) (3 PM for the Retreat Leadership Team)
+Depart: around 4 PM on {end_day} from the river, {fishing_name}, [{fishing_address}]({fishing_map})
+Water: {fishing_name}
+Lodging: your own bed in a shared room, bedding provided
+Meals: all provided. We cook our own food at the lodge.
+
+**Pre-retreat briefings (please add these to your calendar now)**
+{sessions}
+If you've already worked a retreat this season, you only need to join the first 30 minutes of the All-Team Briefing.
+
+**Before the retreat**
+Please read through the Retreat Volunteer Handbook. It has the full schedule, the packing list, and our policies.
+
+If you have any questions, just reply here or call or text me at {sender_phone}.
+
+With appreciation,
+{signature}$m$),
+    ($m$Volunteers: two weeks out$m$, array['volunteers', 'leadership']::text[], 14, false, $m$Two weeks out – volunteer prep for our retreat$m$,
+     $m$Hey all,
+
+Two weeks to go! Now's a good time to get ready.
+
+**Please review these two documents**
+- Retreat Volunteer Handbook: schedule, packing list, housing, and policies
+- Retreat River & Housing Profiles: the water we'll be fishing and where we're staying
+
+**Pre-retreat briefings**
+{sessions}
+If you've already worked a retreat this season, you only need to join the first 30 minutes of the All-Team Briefing.
+
+**Your retreat details**
+Arrive: 4:30 PM on {start_day} at the lodge, {lodging_name}, [{lodging_address}]({lodging_map}) (3 PM for the Retreat Leadership Team)
+Depart: around 4 PM on {end_day} from the river, {fishing_name}, [{fishing_address}]({fishing_map})
+Water: {fishing_name}
+Lodging: your own bed in a shared room, bedding provided
+Meals: all provided. We cook our own food at the lodge.
+
+Thanks again for giving your time to this. It means a lot.
+
+With appreciation,
+{signature}$m$),
+    ($m$Volunteers: one week out$m$, array['volunteers', 'leadership']::text[], 7, true, $m$One week out – final reminders for our retreat$m$,
+     $m$Hey all,
+
+One week to go. Here's everything in one place.
+
+**Pre-retreat briefings**
+{sessions}
+If you've already worked a retreat this season, you only need to join the first 30 minutes of the All-Team Briefing.
+
+**Your retreat details**
+Arrive: 4:30 PM on {start_day} at the lodge, {lodging_name}, [{lodging_address}]({lodging_map}) (3 PM for the Retreat Leadership Team)
+Depart: around 4 PM on {end_day} from the river, {fishing_name}, [{fishing_address}]({fishing_map})
+Water: {fishing_name}
+Lodging: your own bed in a shared room, bedding provided
+Meals: all provided. We cook our own food at the lodge.
+Packing list: Retreat Volunteer Handbook
+
+A couple of days before the retreat, your Retreat Lead will text the volunteer group with final reminders and a weather update.
+
+See you soon,
+{signature}$m$),
+    ($m$Leadership team: one month out$m$, array['leadership']::text[], 30, false, $m$One month out – Retreat Leadership Team prep$m$,
+     $m$Hey all,
+
+Thank you for leading our upcoming retreat. I'm grateful to have you on this team.
+
+Everything you need is in the Leadership Team Binder. Over the next few weeks, please read these closely:
+- **RLT Guide:** your main reference for running the retreat. It has the pre- and post-retreat checklists, daily responsibilities, the RLT schedule, and who facilitates each part.
+- **Retreat Briefings:** slides for both briefings. The agenda shows which sections you're leading.
+- **Retreat EAP:** the Emergency Action Plan for this retreat.
+- **Supply Hub:** everything that needs to be gathered.
+- **Retreat Meal Guide:** the menu and what food to order.
+- **Retreat River & Housing Profiles:** the water and where we're staying.
+
+**One important note on supplies:** please don't assume anything will already be there. Inventory every item when you pack out.
+
+**Pre-retreat briefings**
+{sessions}
+If you've already worked a retreat this season, you only need to join the first 30 minutes of the All-Team Briefing.
+
+**Your retreat details**
+Arrive: 3 PM on {start_day} at the lodge, {lodging_name}, [{lodging_address}]({lodging_map})
+Depart: around 4 PM on {end_day} from the river, {fishing_name}, [{fishing_address}]({fishing_map}). Plan on time afterward to clean and return all gear to the storage locker.
+
+One week out, I'll send the prep checklist with who does what each day.
+
+If you have any questions, reach out anytime.
+
+Gratefully,
+{signature}$m$),
+    ($m$Leadership team: one week out checklist$m$, array['leadership']::text[], 7, true, $m$One week out – Retreat Leadership Team checklist$m$,
+     $m$Hey all,
+
+We're one week away. I hope you're getting excited! Here's the prep checklist for this week.
+
+**Already underway**
+- **Retreat Therapist:** review participants' pre-retreat check-ins as they come in, on the retreat's roster in the portal. Follow the process in the Wellness Intake Form Review guide.
+
+**Monday**
+- **Everyone:** review the briefing slides and prepare the sections you're leading.
+- **Lead Fly Fishing Instructor:** check river conditions, and be ready to share current conditions and fishing tips at the All-Team Briefing.
+- **Logistics Coordinator:** place the online grocery order. Use the Retreat Meal Guide for the list and the participant roster for dietary restrictions.
+
+**Thursday**
+- **Retreat Lead + Logistics Coordinator:** inventory supplies, restock bins, and list anything missing. Use the Supply Hub for general supplies and the participant roster for fly fishing gear needs and sizes.
+- **Retreat Lead + Logistics Coordinator:** pack the vehicles. Everything fits in about one full-size and one mid-size SUV.
+- **Retreat Lead:** text the participant and volunteer groups with final reminders and a weather update.
+
+**Friday**
+- **Retreat Lead + Logistics Coordinator:** pick up food, drinks, and any missing supplies.
+
+**Pre-retreat briefings**
+{sessions}
+
+If you haven't yet, now's a great time to review your responsibilities in the RLT Guide.
+
+Thanks for everything you're putting into this.
+
+Gratefully,
+{signature}$m$)
+  ) as v(name, audiences, days, catch_up, subject, body)
+ where not exists (select 1 from public.retreat_comm_templates t where t.name = v.name);
+
+commit;
+
+-- Check (read-only). Expect 8 rows, all active = false:
+--   select id, name, audiences, offset_days, catch_up, active from public.retreat_comm_templates
+--    where name like 'Participants:%' or name like 'Volunteers:%' or name like 'Leadership team:%'
+--    order by offset_days desc, name;
+-- Expect 0:
+--   select count(*) from public.retreat_comm_templates where concat_ws(' ', name, subject, body) ~ '[Pp]re-retreat check(?!-in)';

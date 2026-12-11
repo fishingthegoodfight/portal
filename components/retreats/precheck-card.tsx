@@ -12,7 +12,7 @@ import type { PrecheckState } from "@/lib/retreat-registration";
 import { cn } from "@/lib/utils";
 
 /**
- * The pre-retreat check, for a confirmed participant: one task, opening 21
+ * The pre-retreat check-in, for a confirmed participant: one task, opening 21
  * days before the retreat and due 14 days before. Step 1 is the health
  * form (confirm it's still right, or fill in a new one); the wellness form
  * will be step 2 of the same check.
@@ -43,7 +43,7 @@ export function PrecheckCard({
     return (
       <Card>
         <CardHeader>
-          <CardTitle>Pre-retreat check</CardTitle>
+          <CardTitle>Pre-retreat check-in</CardTitle>
           <CardDescription>
             Opens {opensLabel}, and is due by {dueLabel}. We&apos;ll email you when it opens. It takes a few minutes, and
             we need it two weeks ahead so the team can review and prepare.
@@ -59,7 +59,7 @@ export function PrecheckCard({
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <CheckCircle2 className="size-5 text-green-600" aria-hidden />
-            Pre-retreat check complete
+            Pre-retreat check-in complete
           </CardTitle>
           <CardDescription>Thank you. If anything changes before the retreat, submit a new health form.</CardDescription>
         </CardHeader>
@@ -79,7 +79,7 @@ export function PrecheckCard({
   return (
     <Card className={cn("border-l-4", phase === "overdue" ? "border-l-red-600" : "border-l-amber-500")}>
       <CardHeader>
-        <CardTitle>{phase === "overdue" ? "Overdue: your pre-retreat check" : "Action needed: your pre-retreat check"}</CardTitle>
+        <CardTitle>{phase === "overdue" ? "Overdue: your pre-retreat check-in" : "Action needed: your pre-retreat check-in"}</CardTitle>
         <CardDescription className={cn(phase === "overdue" && "font-medium text-red-700 dark:text-red-400")}>
           {phase === "overdue"
             ? `This was due ${dueLabel}. Please complete it today: the team can't finish preparing without it.`

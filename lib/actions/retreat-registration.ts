@@ -126,7 +126,7 @@ export async function withdrawFromRetreatAction(eventId: number): Promise<{ ok: 
   return { ok: true };
 }
 
-/** "Nothing has changed": the pre-retreat check's health form step. */
+/** "Nothing has changed": the pre-retreat check-in's health form step. */
 export async function confirmRetreatHealthFormAction(eventId: number): Promise<{ ok: true } | { ok: false; error: string }> {
   const supabase = await createClient();
   const { error } = await supabase.rpc("retreat_confirm_health_form", { p_event_id: eventId });

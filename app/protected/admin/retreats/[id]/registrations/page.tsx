@@ -194,7 +194,7 @@ async function RegistrationsLoader({ params }: { params: Promise<{ id: string }>
     if (r.status !== "confirmed" || phase === "not_open") {
       return h.has_form ? <span>On file</span> : <span className="text-amber-700 dark:text-amber-400">Missing</span>;
     }
-    if (h.precheck === "done") return <span className="text-green-700 dark:text-green-400">Check done</span>;
+    if (h.precheck === "done") return <span className="text-green-700 dark:text-green-400">Check-in done</span>;
     return (
       <span className={cn(phase === "overdue" ? "font-medium text-red-700 dark:text-red-400" : "text-amber-700 dark:text-amber-400")}>
         {phase === "overdue" ? "Overdue: " : ""}
@@ -249,13 +249,13 @@ async function RegistrationsLoader({ params }: { params: Promise<{ id: string }>
           <Stat label="Extra donations pledged" value={money(donations)} />
           <Stat label="Collected (after refunds)" value={money(collected)} />
           <Stat
-            label="Pre-retreat check"
+            label="Pre-retreat check-in"
             value={check ? `Opens ${formatDueDate(check.opens_on)} · due ${formatDueDate(check.due_on)}` : "—"}
             wide
           />
           {overdue > 0 && (
             <p className="col-span-2 font-medium text-red-700 sm:col-span-4 dark:text-red-400">
-              {overdue} confirmed {overdue === 1 ? "person hasn't" : "people haven't"} done the pre-retreat check, and it&apos;s
+              {overdue} confirmed {overdue === 1 ? "person hasn't" : "people haven't"} done the pre-retreat check-in, and it&apos;s
               past due. They&apos;re emailed, but nothing cancels automatically: follow up with them.
             </p>
           )}

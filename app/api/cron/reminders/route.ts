@@ -36,7 +36,7 @@ const OPPORTUNITIES_MARGIN_MS = 30_000;
  * sent_1week_at / sent_1day_at on rsvps guarantee a reminder never goes
  * twice: each send first claims its row with a conditional update.
  * Retreats get no participant reminder from here (their volunteers still
- * do): a retreat's participants get the pre-retreat check emails instead
+ * do): a retreat's participants get the pre-retreat check-in emails instead
  * (lib/retreat-precheck-emails.ts), right after these. Then the retreat
  * payment plans' scheduled charges: reminders 5 days ahead, and charging
  * the ones due (lib/retreat-charges.ts).

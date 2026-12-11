@@ -135,7 +135,7 @@ async function RegisterLoader({ params, searchParams }: { params: Promise<{ id: 
     for (const field of section.fields) profileFields[field.key] = profileValueFromColumn(field, profile?.[field.key]);
   }
   // The registration needs a form signed in the last 12 months; the
-  // pre-retreat check makes sure it still covers the retreat itself.
+  // pre-retreat check-in makes sure it still covers the retreat itself.
   const latest = forms[0] ?? null;
   // eslint-disable-next-line react-hooks/purity -- Server Component: renders once per request.
   const current = latest != null && healthFormCoversUntil(latest.signedAt).getTime() > Date.now();

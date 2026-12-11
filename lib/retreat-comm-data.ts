@@ -413,6 +413,7 @@ export function valuesFor(ctx: RetreatCommContext, person: CommPerson | null, se
     my_role: roles.join(" & "),
     balance_owed: person?.balanceCents ? formatPrice(person.balanceCents) : "",
     own_room: person?.ownRoom ? "yes" : "",
+    precheck_done: person?.precheck === "done" ? "yes" : "",
     sessions: ctx.sessions
       .filter((s) => audiences.has(s.audience))
       .map((s) => sessionLine(s, ctx.retreat.timezone))

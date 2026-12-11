@@ -2,7 +2,7 @@ import { escapeHtml, wrapHtml, type RenderedEmail } from "@/lib/email/templates"
 
 /**
  * Retreat registration emails: the registration itself, waitlist offers,
- * room request decisions, and the pre-retreat check. Plain and specific:
+ * room request decisions, and the pre-retreat check-in. Plain and specific:
  * what happened, what (if anything) they need to do, by when.
  */
 
@@ -138,34 +138,34 @@ export function retreatPrecheckEmail(
 ): RenderedEmail {
   const why = "We need it two weeks before the retreat so our team has time to review everyone's information and prepare.";
   const what = "It takes a few minutes: look over your health form and confirm it's still right, or update it if anything has changed.";
-  const button = { label: "Complete your pre-retreat check", url: info.retreatUrl };
+  const button = { label: "Complete your pre-retreat check-in", url: info.retreatUrl };
   switch (kind) {
     case "opened":
       return render(
         info,
-        `Action needed by ${dueLabel}: pre-retreat check for ${info.retreatName}`,
-        [{ text: `Your pre-retreat check for ${info.retreatName} is open and is due by ${dueLabel}.`, strong: true }, { text: what }, { text: why }],
+        `Action needed by ${dueLabel}: pre-retreat check-in for ${info.retreatName}`,
+        [{ text: `Your pre-retreat check-in for ${info.retreatName} is open and is due by ${dueLabel}.`, strong: true }, { text: what }, { text: why }],
         button,
       );
     case "reminder":
       return render(
         info,
-        `Reminder: pre-retreat check due ${dueLabel}`,
-        [{ text: `We still need your pre-retreat check for ${info.retreatName}. It's due by ${dueLabel}.`, strong: true }, { text: what }, { text: why }],
+        `Reminder: pre-retreat check-in due ${dueLabel}`,
+        [{ text: `We still need your pre-retreat check-in for ${info.retreatName}. It's due by ${dueLabel}.`, strong: true }, { text: what }, { text: why }],
         button,
       );
     case "due_tomorrow":
       return render(
         info,
-        `Due tomorrow: pre-retreat check for ${info.retreatName}`,
-        [{ text: `Your pre-retreat check for ${info.retreatName} is due tomorrow, ${dueLabel}, and we don't have it yet.`, strong: true }, { text: what }, { text: why }],
+        `Due tomorrow: pre-retreat check-in for ${info.retreatName}`,
+        [{ text: `Your pre-retreat check-in for ${info.retreatName} is due tomorrow, ${dueLabel}, and we don't have it yet.`, strong: true }, { text: what }, { text: why }],
         button,
       );
     case "overdue":
       return render(
         info,
-        `Overdue: pre-retreat check for ${info.retreatName}`,
-        [{ text: `Your pre-retreat check for ${info.retreatName} was due ${dueLabel} and we haven't received it.`, strong: true },
+        `Overdue: pre-retreat check-in for ${info.retreatName}`,
+        [{ text: `Your pre-retreat check-in for ${info.retreatName} was due ${dueLabel} and we haven't received it.`, strong: true },
           { text: "Please complete it today. Our team can't finish preparing for the retreat without it, and it now shows as overdue to the retreat team." },
           { text: what }],
         button,

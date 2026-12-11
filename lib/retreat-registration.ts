@@ -1,6 +1,6 @@
 /**
  * Retreat registration: statuses, labels and the row shapes the pages read.
- * The rules (who gets a spot, holds, offers, the pre-retreat check) live in
+ * The rules (who gets a spot, holds, offers, the pre-retreat check-in) live in
  * the database functions of the 2026-11-04 "Retreats, part 2" entry in
  * schema-changes.sql; nothing here decides anything.
  */
@@ -37,7 +37,7 @@ export const ROOM_STATUS_LABELS: Record<RoomStatus, string> = {
 export const ROOM_REQUEST_INTRO =
   "Individual rooms are very limited. We can give one when there's a specific need for it: a medical device, a condition, or anything else that makes sharing a room hard. Room requests don't cost anything extra.";
 
-/** The pre-retreat check (my_retreat_precheck / retreat_registration_health). */
+/** The pre-retreat check-in (my_retreat_precheck / retreat_registration_health). */
 export type PrecheckState = "done" | "needs_confirm" | "missing";
 export type MyPrecheck = {
   opens_on: string;
@@ -52,7 +52,7 @@ export const PRECHECK_LABELS: Record<PrecheckState, string> = {
   missing: "Missing",
 };
 
-/** The pre-retreat check's dates: opens 21 days before, due 14 days before. */
+/** The pre-retreat check-in's dates: opens 21 days before, due 14 days before. */
 export const PRECHECK_OPENS_DAYS = 21;
 export const PRECHECK_DUE_DAYS = 14;
 
