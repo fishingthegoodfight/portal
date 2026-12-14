@@ -293,11 +293,14 @@ export async function loadRetreatCommContext(supabase: SupabaseClient, eventId: 
     const holder = [...people.values()].find((p) => p.roleKeys.includes(role.key));
     if (holder) leaders[role.key] = holder;
   }
-  // The retreat's lead counts as its Retreat Lead when no one signed up as one.
+  // The retreat's lead counts as its Retreat Lead when no one signed up as
+  // one, and as a volunteer like every other leader ("All volunteers"
+  // reaches them whether or not they signed up for a role).
   if (r.lead_user_id) {
     const lead = person(r.lead_user_id);
     if (lead) {
       lead.leadership = true;
+      lead.volunteer = true;
       if (!leaders.retreat_lead) {
         leaders.retreat_lead = lead;
         if (!lead.roleKeys.includes("retreat_lead")) {
