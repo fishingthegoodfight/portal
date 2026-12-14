@@ -54,6 +54,7 @@ function contentRow(c: CommContent) {
     direction: c.direction,
     offset_days: c.offset_days,
     send_time: c.send_time,
+    offset_minutes: c.offset_minutes,
     repeat_every_days: c.repeat_every_days,
     repeat_until_days: c.repeat_until_days,
     catch_up: c.catch_up,

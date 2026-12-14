@@ -23739,3 +23739,67 @@ commit;
 -- 2026-12-14 (later): the entry above was NOT run. The day/time/link fields it used
 -- were replaced in code by one field per meeting: {leadership_briefing},
 -- {team_briefing}, {post_retreat_group}. The templates are edited by hand.
+
+
+-- =============================================================================
+-- 2026-12-14 — Retreat messages counted from an online meeting
+--
+-- A retreat communication can now be counted from one of the standard
+-- online meetings (the leadership team briefing, the all-team briefing,
+-- the post-retreat group), not only the retreat's start or end, the balance
+-- due date or registration. Timed either like the others (days before or
+-- after, at a time of day) or in hours and minutes from when the meeting
+-- starts: offset_minutes, which replaces offset_days and send_time when set.
+--
+-- Both tables (the library and each retreat's own copies / one-offs):
+--   - anchor accepts 'leadership_briefing', 'team_briefing', 'post_retreat_group'
+--     (the retreat_sessions.standard_key values)
+--   - new column offset_minutes: 0 to 7 days, only with a meeting anchor,
+--     and never with a repeat.
+-- Existing tables, existing grants: a new column is covered by the
+-- table-level grants they already have. RUN THIS BEFORE the code deploys
+-- (the code reads offset_minutes).
+-- =============================================================================
+begin;
+
+alter table public.retreat_comm_templates
+  add column if not exists offset_minutes integer;
+alter table public.retreat_comms
+  add column if not exists offset_minutes integer;
+
+alter table public.retreat_comm_templates drop constraint if exists retreat_comm_templates_anchor_check;
+alter table public.retreat_comm_templates add constraint retreat_comm_templates_anchor_check
+  check (anchor in ('start', 'end', 'balance_due', 'registration', 'leadership_briefing', 'team_briefing', 'post_retreat_group'));
+
+alter table public.retreat_comms drop constraint if exists retreat_comms_anchor_check;
+alter table public.retreat_comms add constraint retreat_comms_anchor_check
+  check (anchor in ('start', 'end', 'balance_due', 'registration', 'leadership_briefing', 'team_briefing', 'post_retreat_group'));
+
+alter table public.retreat_comm_templates drop constraint if exists retreat_comm_templates_offset_minutes;
+alter table public.retreat_comm_templates add constraint retreat_comm_templates_offset_minutes check (
+  offset_minutes is null or (
+    offset_minutes between 0 and 10080
+    and anchor in ('leadership_briefing', 'team_briefing', 'post_retreat_group')
+    and repeat_every_days is null
+  )
+);
+
+alter table public.retreat_comms drop constraint if exists retreat_comms_offset_minutes;
+alter table public.retreat_comms add constraint retreat_comms_offset_minutes check (
+  offset_minutes is null or (
+    offset_minutes between 0 and 10080
+    and anchor in ('leadership_briefing', 'team_briefing', 'post_retreat_group')
+    and repeat_every_days is null
+  )
+);
+
+commit;
+
+-- Check (read-only). Expect 4 rows, two per table:
+--   select conrelid::regclass, conname from pg_constraint
+--    where conname in ('retreat_comm_templates_anchor_check', 'retreat_comms_anchor_check',
+--                      'retreat_comm_templates_offset_minutes', 'retreat_comms_offset_minutes')
+--    order by 1, 2;
+-- Expect 2 rows (offset_minutes, integer):
+--   select table_name, column_name, data_type from information_schema.columns
+--    where table_schema = 'public' and column_name = 'offset_minutes' order by 1;

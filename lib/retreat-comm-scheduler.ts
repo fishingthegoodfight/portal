@@ -6,6 +6,7 @@ import { getSiteUrl } from "@/lib/site-url";
 import {
   COMM_TEMPLATE_COLUMNS,
   RETREAT_COMM_COLUMNS,
+  meetingStart,
   resolveRetreatComms,
   sendTimes,
   sendTimesFrom,
@@ -52,6 +53,7 @@ import { sendSms } from "@/lib/twilio";
 
 const GRACE_MS = 48 * 3_600_000;
 const MAX_ATTEMPTS = 3;
+const MEETING_LEEWAY_MS = 10 * 60_000;
 
 type SendRow = {
   id: number;
@@ -277,6 +279,12 @@ export async function runRetreatComms(
     for (const comm of comms) {
       const c = comm.content;
       const retreatTimes = sendTimes(c, ctx.anchors, ctx.retreat.timezone);
+      // A reminder counted from a meeting never goes once the meeting is
+      // under way (held and fixed late, or a late joiner's catch-up). The
+      // few minutes' leeway lets a "when it starts" one go: this job runs
+      // every 5 minutes.
+      const meetingAt = meetingStart(c, ctx.anchors);
+      if (meetingAt && c.direction === "before" && nowMs > meetingAt.getTime() + MEETING_LEEWAY_MS) continue;
       for (const person of recipientsFor(c, ctx)) {
         if (Date.now() > deadline) {
           summary.stoppedEarly = true;

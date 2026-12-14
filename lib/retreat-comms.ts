@@ -17,14 +17,35 @@ import { checkMergeText, PARTICIPANT_ONLY_FOR_LEADERSHIP } from "@/lib/retreat-c
 export const COMM_CHANNELS = ["email", "text"] as const;
 export type CommChannel = (typeof COMM_CHANNELS)[number];
 
-export const COMM_ANCHORS = ["start", "end", "balance_due", "registration"] as const;
+export const COMM_ANCHORS = [
+  "start",
+  "end",
+  "balance_due",
+  "registration",
+  "leadership_briefing",
+  "team_briefing",
+  "post_retreat_group",
+] as const;
 export type CommAnchor = (typeof COMM_ANCHORS)[number];
 export const ANCHOR_LABELS: Record<CommAnchor, string> = {
   start: "the retreat starts",
   end: "the retreat ends",
   balance_due: "the balance due date",
   registration: "each person registers",
+  leadership_briefing: "the leadership team briefing",
+  team_briefing: "the all-team briefing",
+  post_retreat_group: "the post-retreat group",
 };
+
+/** The anchors that are one of a retreat's standard online meetings
+ * (STANDARD_SESSIONS keys). A message counted from one can also be timed
+ * in hours and minutes from when it starts (offset_minutes). */
+export const MEETING_ANCHORS = ["leadership_briefing", "team_briefing", "post_retreat_group"] as const;
+export type MeetingAnchor = (typeof MEETING_ANCHORS)[number];
+export const isMeetingAnchor = (a: string): a is MeetingAnchor => (MEETING_ANCHORS as readonly string[]).includes(a);
+
+/** The longest "hours and minutes" timing: a week. */
+export const OFFSET_MINUTES_MAX = 7 * 24 * 60;
 
 export const COMM_CONDITIONS = ["precheck_not_done", "balance_owed"] as const;
 export type CommCondition = (typeof COMM_CONDITIONS)[number];
@@ -65,6 +86,9 @@ export type CommContent = {
   offset_days: number;
   /** "09:00" (the database's "09:00:00" is trimmed). */
   send_time: string;
+  /** Counted from a meeting only: this many minutes before or after it
+   * starts, instead of offset_days at send_time. Null for days. */
+  offset_minutes: number | null;
   repeat_every_days: number | null;
   repeat_until_days: number | null;
   catch_up: boolean;
@@ -74,7 +98,7 @@ export type CommContent = {
 };
 
 export const COMM_CONTENT_COLUMNS =
-  "name, channel, audiences, role_keys, condition, anchor, direction, offset_days, send_time, repeat_every_days, repeat_until_days, catch_up, sender, subject, body";
+  "name, channel, audiences, role_keys, condition, anchor, direction, offset_days, send_time, offset_minutes, repeat_every_days, repeat_until_days, catch_up, sender, subject, body";
 
 export type CommTemplateRow = CommContent & { id: number; active: boolean; updated_at: string };
 export const COMM_TEMPLATE_COLUMNS = `id, active, updated_at, ${COMM_CONTENT_COLUMNS}`;
@@ -100,6 +124,7 @@ export const BLANK_CONTENT: CommContent = {
   direction: "before",
   offset_days: 7,
   send_time: "09:00",
+  offset_minutes: null,
   repeat_every_days: null,
   repeat_until_days: null,
   catch_up: true,
@@ -120,6 +145,7 @@ export function normalizeContent(row: { [K in keyof CommContent]: CommContent[K]
     direction: row.direction ?? "before",
     offset_days: row.offset_days ?? 0,
     send_time: (row.send_time ?? "09:00").slice(0, 5),
+    offset_minutes: row.offset_minutes ?? null,
     repeat_every_days: row.repeat_every_days ?? null,
     repeat_until_days: row.repeat_until_days ?? null,
     catch_up: row.catch_up ?? true,
@@ -165,10 +191,23 @@ export function resolveRetreatComms(templates: CommTemplateRow[], rows: RetreatC
 /** Where on the retreat's timeline a communication falls, for sorting:
  * balance due and registration first, then before the start, then after
  * the end; within each, earliest first. */
-function timelineRank(c: Pick<CommContent, "anchor" | "direction" | "offset_days" | "send_time">): number {
+function timelineRank(c: Pick<CommContent, "anchor" | "direction" | "offset_days" | "send_time" | "offset_minutes">): number {
+  // The meetings, roughly where they fall: the briefings the Monday before
+  // the start, the group the Tuesday after the end.
+  const base = {
+    registration: 0,
+    balance_due: 1_000_000,
+    leadership_briefing: 2_000_000 - 4 * 1440,
+    team_briefing: 2_000_000 - 4 * 1440 + 30,
+    start: 2_000_000,
+    end: 3_000_000,
+    post_retreat_group: 3_000_000 + 2 * 1440,
+  }[c.anchor];
+  if (c.offset_minutes != null && isMeetingAnchor(c.anchor)) {
+    return base + 17 * 60 + (c.direction === "before" ? -c.offset_minutes : c.offset_minutes);
+  }
   const signed = c.direction === "before" ? -c.offset_days : c.offset_days;
   const minutes = Number(c.send_time.slice(0, 2)) * 60 + Number(c.send_time.slice(3, 5));
-  const base = { registration: 0, balance_due: 1_000_000, start: 2_000_000, end: 3_000_000 }[c.anchor];
   return base + signed * 1440 + minutes;
 }
 
@@ -184,13 +223,28 @@ export function clockLabel(time: string): string {
 }
 
 function daysLabel(days: number, direction: "before" | "after", anchor: CommAnchor): string {
-  if (days === 0) return `the day ${ANCHOR_LABELS[anchor]}`;
+  if (days === 0) return `the day ${isMeetingAnchor(anchor) ? "of " : ""}${ANCHOR_LABELS[anchor]}`;
   return `${days} day${days === 1 ? "" : "s"} ${direction} ${ANCHOR_LABELS[anchor]}`;
+}
+
+/** "1 hour 30 minutes", "45 minutes", "2 days". */
+export function minutesLabel(total: number): string {
+  if (total === 0) return "0 minutes";
+  const d = Math.floor(total / 1440);
+  const h = Math.floor((total % 1440) / 60);
+  const m = total % 60;
+  const part = (n: number, unit: string) => (n ? [`${n} ${unit}${n === 1 ? "" : "s"}`] : []);
+  return [...part(d, "day"), ...part(h, "hour"), ...part(m, "minute")].join(" ");
 }
 
 /** "21 days before the retreat starts, at 9:00 AM; again every 2 days
  * until 16 days before". */
 export function describeTiming(c: CommContent): string {
+  if (c.offset_minutes != null && isMeetingAnchor(c.anchor)) {
+    return c.offset_minutes === 0
+      ? `when ${ANCHOR_LABELS[c.anchor]} starts`
+      : `${minutesLabel(c.offset_minutes)} ${c.direction} ${ANCHOR_LABELS[c.anchor]} starts`;
+  }
   const first = `${daysLabel(c.offset_days, c.direction, c.anchor)}, at ${clockLabel(c.send_time)}`;
   if (c.repeat_every_days == null || c.repeat_until_days == null) return first;
   const until = c.repeat_until_days === 0 ? `the day ${ANCHOR_LABELS[c.anchor]}` : `${c.repeat_until_days} days ${c.direction}`;
@@ -211,15 +265,36 @@ export function sendOffsets(c: Pick<CommContent, "direction" | "offset_days" | "
   return out.slice(0, 60);
 }
 
-/** The local dates a retreat's anchors fall on ("2027-05-14"). */
-export type RetreatAnchors = { start: string; end: string; balance_due: string | null };
+/** The local dates a retreat's anchors fall on ("2027-05-14"), and when
+ * each standard meeting starts (an instant), if it's scheduled. */
+export type RetreatAnchors = {
+  start: string;
+  end: string;
+  balance_due: string | null;
+  meetings: Partial<Record<MeetingAnchor, string>>;
+};
 
-export function retreatAnchors(retreat: { starts_at: string; ends_at: string | null; timezone: string }, balanceDue: string | null): RetreatAnchors {
+export function retreatAnchors(
+  retreat: { starts_at: string; ends_at: string | null; timezone: string },
+  balanceDue: string | null,
+  sessions: { standard_key: string | null; starts_at: string }[] = [],
+): RetreatAnchors {
+  const meetings: Partial<Record<MeetingAnchor, string>> = {};
+  for (const s of sessions) if (s.standard_key && isMeetingAnchor(s.standard_key)) meetings[s.standard_key] = s.starts_at;
   return {
     start: dateInZone(new Date(retreat.starts_at), retreat.timezone),
     end: dateInZone(new Date(retreat.ends_at ?? retreat.starts_at), retreat.timezone),
     balance_due: balanceDue,
+    meetings,
   };
+}
+
+/** When the meeting it's counted from starts, for one counted from a
+ * meeting; null otherwise, or when that meeting isn't scheduled. */
+export function meetingStart(c: Pick<CommContent, "anchor">, anchors: RetreatAnchors): Date | null {
+  if (!isMeetingAnchor(c.anchor)) return null;
+  const at = anchors.meetings[c.anchor];
+  return at ? new Date(at) : null;
 }
 
 /** When it goes out at this retreat: one instant per send (the first, then
@@ -227,6 +302,14 @@ export function retreatAnchors(retreat: { starts_at: string; ends_at: string | n
  * see sendTimesFrom). */
 export function sendTimes(c: CommContent, anchors: RetreatAnchors, timeZone: string): Date[] | null {
   if (c.anchor === "registration") return null;
+  if (isMeetingAnchor(c.anchor)) {
+    const at = meetingStart(c, anchors);
+    if (!at) return [];
+    if (c.offset_minutes != null) {
+      return [new Date(at.getTime() + (c.direction === "before" ? -1 : 1) * c.offset_minutes * 60_000)];
+    }
+    return sendTimesFrom(c, dateInZone(at, timeZone), timeZone);
+  }
   const anchor = anchors[c.anchor];
   if (!anchor) return [];
   return sendTimesFrom(c, anchor, timeZone);
@@ -261,6 +344,13 @@ export function validateCommContent(c: CommContent, roleKeys: Set<string>): stri
   if (c.anchor === "registration" && c.direction !== "after") return "Counted from registration, it can only go after";
   if (!Number.isInteger(c.offset_days) || c.offset_days < 0 || c.offset_days > 365) return "Days has to be a whole number from 0 to 365";
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(c.send_time)) return "Choose a time of day";
+  if (c.offset_minutes != null) {
+    if (!isMeetingAnchor(c.anchor)) return "Hours and minutes are only for messages counted from a meeting";
+    if (!Number.isInteger(c.offset_minutes) || c.offset_minutes < 0 || c.offset_minutes > OFFSET_MINUTES_MAX) {
+      return "The time from the meeting has to be from 0 minutes to 7 days";
+    }
+    if (c.repeat_every_days != null) return "A message timed in hours and minutes can't repeat";
+  }
   if ((c.repeat_every_days == null) !== (c.repeat_until_days == null)) return "A repeat needs both how often and until when";
   if (c.repeat_every_days != null && c.repeat_until_days != null) {
     if (!Number.isInteger(c.repeat_every_days) || c.repeat_every_days < 1 || c.repeat_every_days > 60) return "Repeat every 1 to 60 days";

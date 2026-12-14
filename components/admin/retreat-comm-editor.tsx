@@ -9,7 +9,10 @@ import {
   COMM_ANCHORS,
   CONDITION_LABELS,
   describeTiming,
+  isMeetingAnchor,
   LEADERSHIP_ROLES,
+  MEETING_ANCHORS,
+  OFFSET_MINUTES_MAX,
   TEXT_MAX,
   validateCommContent,
   type CommAnchor,
@@ -73,7 +76,8 @@ export function CommEditor({
   const [tab, setTab] = useState<"write" | "preview">("write");
 
   const set = <K extends keyof CommContent>(key: K, value: CommContent[K]) => setC((prev) => ({ ...prev, [key]: value }));
-  const content: CommContent = repeat ? c : { ...c, repeat_every_days: null, repeat_until_days: null };
+  const content: CommContent =
+    repeat && c.offset_minutes == null ? c : { ...c, repeat_every_days: null, repeat_until_days: null };
   const roleKeys = useMemo(() => new Set(roles.map((r) => r.key)), [roles]);
   const problem = validateCommContent(content, roleKeys);
 
@@ -202,61 +206,144 @@ export function CommEditor({
 
         <fieldset className="flex flex-col gap-2">
           <legend className="mb-1 text-sm font-medium">When</legend>
-          <div className="flex flex-wrap items-center gap-2 text-sm">
-            <Input
-              aria-label="Days"
-              inputMode="numeric"
-              className="w-20"
-              value={String(c.offset_days)}
-              onChange={(e) => set("offset_days", Number(e.target.value.replace(/\D/g, "") || 0))}
-            />
-            <span>days</span>
-            <Select
-              aria-label="Before or after"
-              className="w-24"
-              value={c.direction}
-              onChange={(e) => set("direction", e.target.value as "before" | "after")}
-              disabled={c.anchor === "registration"}
-            >
-              <option value="before">before</option>
-              <option value="after">after</option>
-            </Select>
-            <Select
-              aria-label="Counted from"
-              className="w-56"
-              value={c.anchor}
-              onChange={(e) => {
-                const anchor = e.target.value as CommAnchor;
-                setC((prev) => ({ ...prev, anchor, direction: anchor === "registration" ? "after" : prev.direction }));
-              }}
-            >
-              {COMM_ANCHORS.map((a) => (
-                <option key={a} value={a}>
-                  {ANCHOR_LABELS[a]}
-                </option>
-              ))}
-            </Select>
-            <span>at</span>
-            <Input aria-label="Time" type="time" className="w-32" value={c.send_time} onChange={(e) => set("send_time", e.target.value)} />
-          </div>
-          <p className="text-xs text-muted-foreground">0 days means the same day. The time is the retreat&apos;s local time.</p>
-          <label className="flex items-center gap-2 text-sm">
-            <Checkbox
-              checked={repeat}
-              onCheckedChange={(v) => {
-                setRepeat(v === true);
-                if (v === true && c.repeat_every_days == null) {
+          {(() => {
+            const directionSelect = (
+              <Select
+                aria-label="Before or after"
+                className="w-24"
+                value={c.direction}
+                onChange={(e) => set("direction", e.target.value as "before" | "after")}
+                disabled={c.anchor === "registration"}
+              >
+                <option value="before">before</option>
+                <option value="after">after</option>
+              </Select>
+            );
+            const anchorSelect = (
+              <Select
+                aria-label="Counted from"
+                className="w-60"
+                value={c.anchor}
+                onChange={(e) => {
+                  const anchor = e.target.value as CommAnchor;
                   setC((prev) => ({
                     ...prev,
-                    repeat_every_days: 2,
-                    repeat_until_days: prev.direction === "before" ? Math.max(0, prev.offset_days - 4) : prev.offset_days + 4,
+                    anchor,
+                    direction: anchor === "registration" ? "after" : prev.direction,
+                    offset_minutes: isMeetingAnchor(anchor) ? prev.offset_minutes : null,
                   }));
-                }
-              }}
-            />
-            Repeat it
-          </label>
-          {repeat && (
+                }}
+              >
+                <optgroup label="The retreat">
+                  {COMM_ANCHORS.filter((a) => !isMeetingAnchor(a)).map((a) => (
+                    <option key={a} value={a}>
+                      {ANCHOR_LABELS[a]}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="Online meetings">
+                  {MEETING_ANCHORS.map((a) => (
+                    <option key={a} value={a}>
+                      {ANCHOR_LABELS[a]}
+                    </option>
+                  ))}
+                </optgroup>
+              </Select>
+            );
+            const minutes = c.offset_minutes;
+            return (
+              <>
+                {isMeetingAnchor(c.anchor) && (
+                  <div className="flex flex-wrap gap-4 text-sm">
+                    <label className="flex items-center gap-2">
+                      <input type="radio" name="timing_kind" checked={minutes == null} onChange={() => set("offset_minutes", null)} />
+                      On a day, at a time of day
+                    </label>
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="radio"
+                        name="timing_kind"
+                        checked={minutes != null}
+                        onChange={() => {
+                          setRepeat(false);
+                          setC((prev) => ({ ...prev, offset_minutes: 60, direction: "before" }));
+                        }}
+                      />
+                      Hours and minutes from when it starts
+                    </label>
+                  </div>
+                )}
+                {minutes != null && isMeetingAnchor(c.anchor) ? (
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <Input
+                      aria-label="Hours"
+                      inputMode="numeric"
+                      className="w-16"
+                      value={String(Math.floor(minutes / 60))}
+                      onChange={(e) =>
+                        set("offset_minutes", Math.min(OFFSET_MINUTES_MAX, Number(e.target.value.replace(/\D/g, "") || 0) * 60 + (minutes % 60)))
+                      }
+                    />
+                    <span>hours</span>
+                    <Input
+                      aria-label="Minutes"
+                      inputMode="numeric"
+                      className="w-16"
+                      value={String(minutes % 60)}
+                      onChange={(e) =>
+                        set("offset_minutes", Math.floor(minutes / 60) * 60 + Math.min(59, Number(e.target.value.replace(/\D/g, "") || 0)))
+                      }
+                    />
+                    <span>minutes</span>
+                    {directionSelect}
+                    {anchorSelect}
+                    <span>starts</span>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <Input
+                      aria-label="Days"
+                      inputMode="numeric"
+                      className="w-20"
+                      value={String(c.offset_days)}
+                      onChange={(e) => set("offset_days", Number(e.target.value.replace(/\D/g, "") || 0))}
+                    />
+                    <span>days</span>
+                    {directionSelect}
+                    {anchorSelect}
+                    <span>at</span>
+                    <Input aria-label="Time" type="time" className="w-32" value={c.send_time} onChange={(e) => set("send_time", e.target.value)} />
+                  </div>
+                )}
+              </>
+            );
+          })()}
+          <p className="text-xs text-muted-foreground">
+            {c.offset_minutes != null
+              ? "Counted from the meeting's start time. If the meeting moves, it goes again for the new time, and it never goes once the meeting has started."
+              : isMeetingAnchor(c.anchor)
+                ? "0 days means the day of the meeting. The time is the retreat's local time. It never goes once the meeting has started."
+                : "0 days means the same day. The time is the retreat's local time."}
+          </p>
+          {c.offset_minutes == null && (
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox
+                checked={repeat}
+                onCheckedChange={(v) => {
+                  setRepeat(v === true);
+                  if (v === true && c.repeat_every_days == null) {
+                    setC((prev) => ({
+                      ...prev,
+                      repeat_every_days: 2,
+                      repeat_until_days: prev.direction === "before" ? Math.max(0, prev.offset_days - 4) : prev.offset_days + 4,
+                    }));
+                  }
+                }}
+              />
+              Repeat it
+            </label>
+          )}
+          {repeat && c.offset_minutes == null && (
             <div className="flex flex-wrap items-center gap-2 pl-6 text-sm">
               <span>every</span>
               <Input

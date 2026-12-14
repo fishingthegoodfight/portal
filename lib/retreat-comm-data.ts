@@ -5,7 +5,9 @@ import { formatPhoneNumber } from "@/lib/phone";
 import { formatPrice, balanceDueDate, fishingAddress, fishingMapUrl, lodgingAddress, lodgingMapUrl, regionName, RETREAT_DETAILS_COLUMNS, RETREAT_SESSION_COLUMNS, STANDARD_SESSIONS, type RetreatAudience, type RetreatDetails, type RetreatSession } from "@/lib/retreats";
 import { getSiteUrl } from "@/lib/site-url";
 import {
+  ANCHOR_LABELS,
   isLeadershipRoleKey,
+  isMeetingAnchor,
   LEADERSHIP_ROLES,
   retreatAnchors,
   sendTimes,
@@ -323,7 +325,7 @@ export async function loadRetreatCommContext(supabase: SupabaseClient, eventId: 
   const d = (details as RetreatDetails | null) ?? null;
   const check = ((dates ?? []) as { opens_on: string; due_on: string }[])[0] ?? null;
   const due = balanceDueDate(r);
-  const anchors = retreatAnchors(r, due);
+  const anchors = retreatAnchors(r, due, (sessions ?? []) as RetreatSession[]);
 
   const shared: MergeValues = {
     retreat_name: r.name,
@@ -489,7 +491,12 @@ export function commIssues(c: CommContent, ctx: RetreatCommContext): { issues: C
   const recipients = recipientsFor(c, ctx);
   if (recipients.length === 0) issues.push({ level: "warn", message: "Nobody to send it to yet." });
   if (c.anchor !== "registration" && (sendTimes(c, ctx.anchors, ctx.retreat.timezone) ?? []).length === 0) {
-    issues.push({ level: "hold", message: "The date it's counted from isn't set." });
+    issues.push({
+      level: "hold",
+      message: isMeetingAnchor(c.anchor)
+        ? `${ANCHOR_LABELS[c.anchor].replace(/^the /, "The ")} isn't scheduled for this retreat yet. It goes out once it is (if that's still before the meeting).`
+        : "The date it's counted from isn't set.",
+    });
   }
 
   const missingCount = new Map<string, number>();
