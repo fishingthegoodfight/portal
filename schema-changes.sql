@@ -23681,3 +23681,56 @@ commit;
 --    order by offset_days desc, name;
 -- Expect 0:
 --   select count(*) from public.retreat_comm_templates where concat_ws(' ', name, subject, body) ~ '[Pp]re-retreat check(?!-in)';
+
+
+-- =============================================================================
+-- 2026-12-14 — Online meetings as their own merge fields in the pre-retreat emails
+--
+-- Each standard meeting now has its own day, time and link fields:
+--   {leadership_briefing_day} {leadership_briefing_time} {leadership_briefing_link}
+--   {team_briefing_day}       {team_briefing_time}       {team_briefing_link}
+--   {post_retreat_group_day}  {post_retreat_group_time}  {post_retreat_group_link}
+-- Each is filled only for the people that meeting is for. {sessions} (the
+-- whole list) is still there.
+--
+-- This swaps the {sessions} line in the eight pre-retreat templates
+-- (2026-12-11 entry) for those fields. Only the {sessions} text is replaced,
+-- so links or other edits you've made since stay as they are. In the
+-- volunteer emails the leadership briefing line is wrapped in
+-- {if leadership_briefing_day}, so volunteers don't see it and the
+-- leadership team does.
+-- =============================================================================
+begin;
+
+update public.retreat_comm_templates
+   set body = replace(body, '{sessions}',
+$m$Date: {post_retreat_group_day}
+Time: {post_retreat_group_time}
+Join: [Google Meet link]({post_retreat_group_link})$m$),
+       updated_at = now()
+ where name in ('Participants: two weeks out', 'Participants: one week out')
+   and body like '%{sessions}%';
+
+update public.retreat_comm_templates
+   set body = replace(body, '{sessions}',
+$m${if leadership_briefing_day}- Retreat Leadership Team Briefing (leadership team only): {leadership_briefing_day}, {leadership_briefing_time}, [Google Meet link]({leadership_briefing_link})
+{/if}- All-Team Briefing: {team_briefing_day}, {team_briefing_time}, [Google Meet link]({team_briefing_link})$m$),
+       updated_at = now()
+ where name in ('Volunteers: one month out', 'Volunteers: two weeks out', 'Volunteers: one week out')
+   and body like '%{sessions}%';
+
+update public.retreat_comm_templates
+   set body = replace(body, '{sessions}',
+$m$- Retreat Leadership Team Briefing: {leadership_briefing_day}, {leadership_briefing_time}, [Google Meet link]({leadership_briefing_link})
+- All-Team Briefing: {team_briefing_day}, {team_briefing_time}, [Google Meet link]({team_briefing_link})$m$),
+       updated_at = now()
+ where name in ('Leadership team: one month out', 'Leadership team: one week out checklist')
+   and body like '%{sessions}%';
+
+commit;
+
+-- Check (read-only). Expect 8 rows, every one with uses_sessions = false:
+--   select name, body like '%{sessions}%' as uses_sessions
+--     from public.retreat_comm_templates
+--    where name like 'Participants:%' or name like 'Volunteers:%' or name like 'Leadership team:%'
+--    order by name;

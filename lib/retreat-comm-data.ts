@@ -2,7 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { loadRegionsAndChapters } from "@/lib/chapters";
 import { formatPhoneNumber } from "@/lib/phone";
-import { formatPrice, balanceDueDate, fishingAddress, fishingMapUrl, lodgingAddress, lodgingMapUrl, regionName, RETREAT_DETAILS_COLUMNS, RETREAT_SESSION_COLUMNS, type RetreatAudience, type RetreatDetails, type RetreatSession } from "@/lib/retreats";
+import { formatPrice, balanceDueDate, fishingAddress, fishingMapUrl, lodgingAddress, lodgingMapUrl, regionName, RETREAT_DETAILS_COLUMNS, RETREAT_SESSION_COLUMNS, STANDARD_SESSIONS, type RetreatAudience, type RetreatDetails, type RetreatSession } from "@/lib/retreats";
 import { getSiteUrl } from "@/lib/site-url";
 import {
   isLeadershipRoleKey,
@@ -87,6 +87,20 @@ function rangeLabel(start: string, end: string): string {
 
 function timeLabel(instant: string, timeZone: string): string {
   return new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone }).format(new Date(instant));
+}
+
+/** One standard meeting's merge values: {team_briefing_day},
+ * {team_briefing_time}, {team_briefing_link}. Empty when it isn't set up
+ * yet, or isn't for this person. */
+function sessionValues(key: string, s: RetreatSession | undefined, timeZone: string): MergeValues {
+  if (!s) return { [`${key}_day`]: "", [`${key}_time`]: "", [`${key}_link`]: "" };
+  const start = new Date(s.starts_at);
+  const time = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone, timeZoneName: "short" });
+  return {
+    [`${key}_day`]: new Intl.DateTimeFormat("en-US", { weekday: "long", month: "long", day: "numeric", timeZone }).format(start),
+    [`${key}_time`]: s.ends_at ? time.formatRange(start, new Date(s.ends_at)) : time.format(start),
+    [`${key}_link`]: s.meeting_url?.trim() ?? "",
+  };
 }
 
 function sessionLine(s: RetreatSession, timeZone: string): string {
@@ -404,6 +418,11 @@ export function valuesFor(ctx: RetreatCommContext, person: CommPerson | null, se
     audiences.add("leadership");
     audiences.add("volunteers");
   }
+  // Each person's own meetings, as the calendar invites go
+  // (lib/retreat-session-invites.ts): the therapist is at the post-retreat group too.
+  const mine = ctx.sessions.filter(
+    (s) => audiences.has(s.audience) || (s.standard_key === "post_retreat_group" && !!person?.roleKeys.includes("retreat_therapist")),
+  );
   const roles = person ? [...(person.participant ? ["Participant"] : []), ...person.roleNames] : [];
   return {
     ...ctx.shared,
@@ -414,8 +433,11 @@ export function valuesFor(ctx: RetreatCommContext, person: CommPerson | null, se
     balance_owed: person?.balanceCents ? formatPrice(person.balanceCents) : "",
     own_room: person?.ownRoom ? "yes" : "",
     precheck_done: person?.precheck === "done" ? "yes" : "",
-    sessions: ctx.sessions
-      .filter((s) => audiences.has(s.audience))
+    ...Object.assign(
+      {},
+      ...STANDARD_SESSIONS.map((std) => sessionValues(std.key, mine.find((s) => s.standard_key === std.key), ctx.retreat.timezone)),
+    ),
+    sessions: mine
       .map((s) => sessionLine(s, ctx.retreat.timezone))
       .join("\n"),
     ...senderFieldValues(sender),

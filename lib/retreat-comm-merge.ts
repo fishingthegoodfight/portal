@@ -16,6 +16,8 @@
  * No server imports: the editor previews with this as you type.
  */
 
+import { STANDARD_SESSIONS } from "@/lib/retreats";
+
 export type MergeField = { key: string; label: string; example: string };
 export type MergeGroup = { label: string; fields: MergeField[] };
 
@@ -58,10 +60,20 @@ export const MERGE_GROUPS: MergeGroup[] = [
       { key: "fishing_address", label: "Fishing address", example: "County Rd 45, Salida, CO" },
       { key: "fishing_map", label: "Fishing map link", example: "https://www.google.com/maps/…" },
       { key: "photos_link", label: "Shared photos link", example: "https://photos.app.goo.gl/…" },
-      { key: "sessions", label: "Their virtual sessions (list, with links)", example: "Tue, May 4, 7:00 PM MDT: Meet your group – https://zoom.us/…" },
       { key: "balance_due_date", label: "Balance due date", example: "Monday, March 15" },
       { key: "precheck_opens", label: "Pre-retreat check-in opens", example: "Friday, April 23" },
       { key: "precheck_due", label: "Pre-retreat check-in due", example: "Friday, April 30" },
+    ],
+  },
+  {
+    label: "Online meetings (each only for the people it's for)",
+    fields: [
+      ...STANDARD_SESSIONS.flatMap((s) => [
+        { key: `${s.key}_day`, label: `${s.title}: day`, example: s.key === "post_retreat_group" ? "Tuesday, May 18" : "Monday, May 10" },
+        { key: `${s.key}_time`, label: `${s.title}: time`, example: s.key === "post_retreat_group" ? "7:00 – 8:00 PM MDT" : `${s.startTime === "17:00" ? "5:00 – 5:30" : "5:30 – 6:30"} PM MDT` },
+        { key: `${s.key}_link`, label: `${s.title}: link`, example: "https://meet.google.com/abc-defg-hij" },
+      ]),
+      { key: "sessions", label: "All their online meetings (list, with links)", example: "Mon, May 10, 5:30 PM MDT: All-team briefing – https://meet.google.com/…" },
     ],
   },
   {
