@@ -23734,3 +23734,8 @@ commit;
 --     from public.retreat_comm_templates
 --    where name like 'Participants:%' or name like 'Volunteers:%' or name like 'Leadership team:%'
 --    order by name;
+
+
+-- 2026-12-14 (later): the entry above was NOT run. The day/time/link fields it used
+-- were replaced in code by one field per meeting: {leadership_briefing},
+-- {team_briefing}, {post_retreat_group}. The templates are edited by hand.

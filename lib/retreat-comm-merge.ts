@@ -68,11 +68,11 @@ export const MERGE_GROUPS: MergeGroup[] = [
   {
     label: "Online meetings (each only for the people it's for)",
     fields: [
-      ...STANDARD_SESSIONS.flatMap((s) => [
-        { key: `${s.key}_day`, label: `${s.title}: day`, example: s.key === "post_retreat_group" ? "Tuesday, May 18" : "Monday, May 10" },
-        { key: `${s.key}_time`, label: `${s.title}: time`, example: s.key === "post_retreat_group" ? "7:00 – 8:00 PM MDT" : `${s.startTime === "17:00" ? "5:00 – 5:30" : "5:30 – 6:30"} PM MDT` },
-        { key: `${s.key}_link`, label: `${s.title}: link`, example: "https://meet.google.com/abc-defg-hij" },
-      ]),
+      ...STANDARD_SESSIONS.map((s) => ({
+        key: s.key,
+        label: `${s.title}: day, time and link`,
+        example: `${s.key === "post_retreat_group" ? "Tuesday, May 18, 7:00 – 8:00" : s.startTime === "17:00" ? "Monday, May 10, 5:00 – 5:30" : "Monday, May 10, 5:30 – 6:30"} PM MDT – [join online](https://meet.google.com/abc-defg-hij)`,
+      })),
       { key: "sessions", label: "All their online meetings (list, with links)", example: "Mon, May 10, 5:30 PM MDT: All-team briefing – https://meet.google.com/…" },
     ],
   },

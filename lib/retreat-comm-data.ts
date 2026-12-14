@@ -89,18 +89,18 @@ function timeLabel(instant: string, timeZone: string): string {
   return new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone }).format(new Date(instant));
 }
 
-/** One standard meeting's merge values: {team_briefing_day},
- * {team_briefing_time}, {team_briefing_link}. Empty when it isn't set up
- * yet, or isn't for this person. */
-function sessionValues(key: string, s: RetreatSession | undefined, timeZone: string): MergeValues {
-  if (!s) return { [`${key}_day`]: "", [`${key}_time`]: "", [`${key}_link`]: "" };
+/** One standard meeting as one merge value ({team_briefing}): "Monday,
+ * May 10, 5:30 – 6:30 PM MDT – join online", the last part a link. Empty
+ * when it isn't set up yet, or isn't for this person. */
+function sessionValue(s: RetreatSession | undefined, timeZone: string): string {
+  if (!s) return "";
   const start = new Date(s.starts_at);
+  const day = new Intl.DateTimeFormat("en-US", { weekday: "long", month: "long", day: "numeric", timeZone }).format(start);
   const time = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone, timeZoneName: "short" });
-  return {
-    [`${key}_day`]: new Intl.DateTimeFormat("en-US", { weekday: "long", month: "long", day: "numeric", timeZone }).format(start),
-    [`${key}_time`]: s.ends_at ? time.formatRange(start, new Date(s.ends_at)) : time.format(start),
-    [`${key}_link`]: s.meeting_url?.trim() ?? "",
-  };
+  const when = `${day}, ${s.ends_at ? time.formatRange(start, new Date(s.ends_at)) : time.format(start)}`;
+  const raw = s.meeting_url?.trim().replace(/[()\s]/g, encodeURIComponent);
+  if (!raw) return when;
+  return `${when} – [join online](${/^https?:\/\//i.test(raw) ? raw : `https://${raw}`})`;
 }
 
 function sessionLine(s: RetreatSession, timeZone: string): string {
@@ -433,9 +433,8 @@ export function valuesFor(ctx: RetreatCommContext, person: CommPerson | null, se
     balance_owed: person?.balanceCents ? formatPrice(person.balanceCents) : "",
     own_room: person?.ownRoom ? "yes" : "",
     precheck_done: person?.precheck === "done" ? "yes" : "",
-    ...Object.assign(
-      {},
-      ...STANDARD_SESSIONS.map((std) => sessionValues(std.key, mine.find((s) => s.standard_key === std.key), ctx.retreat.timezone)),
+    ...Object.fromEntries(
+      STANDARD_SESSIONS.map((std) => [std.key, sessionValue(mine.find((s) => s.standard_key === std.key), ctx.retreat.timezone)]),
     ),
     sessions: mine
       .map((s) => sessionLine(s, ctx.retreat.timezone))
