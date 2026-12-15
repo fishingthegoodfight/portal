@@ -261,6 +261,13 @@ async function SurveyLoader({ params }: { params: Promise<{ surveyId: string }> 
                           <Link href={`/protected/admin/people/${a.user_id}`} className="font-medium underline-offset-4 hover:underline">
                             {personName(profiles.get(a.user_id))}
                           </Link>
+                          {(() => {
+                            const prof = profiles.get(a.user_id);
+                            const missing = [!prof?.bio?.trim() && "no bio", !prof?.photo_path && "no photo"].filter(Boolean);
+                            return missing.length > 0 ? (
+                              <p className="text-xs text-amber-700 dark:text-amber-400">{missing.join(" · ")}</p>
+                            ) : null;
+                          })()}
                           {a.notes && <p className="mt-1 text-xs text-muted-foreground">“{a.notes}”</p>}
                         </td>
                         <td className="py-2 pr-3">

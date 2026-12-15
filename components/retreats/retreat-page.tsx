@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { MeetYourTeam } from "@/components/retreats/meet-your-team";
 import { CalendarDays, ExternalLink, Fish, House, Images, MapPin, Video, Wallet } from "lucide-react";
 
 import { createClient } from "@/lib/supabase/server";
@@ -578,6 +579,9 @@ export async function RetreatPage({
           Addresses, maps and links are for the people on this retreat only. Please don&apos;t share them.
         </p>
       )}
+
+      {/* ---- The team, for the people on the retreat ---- */}
+      {userId && (reg?.status === "confirmed" || onRetreat) && <MeetYourTeam supabase={supabase} eventId={eventId} />}
 
       {/* ---- About ---- */}
       {event.description && (

@@ -7,9 +7,10 @@ import { dateInZone, daysBetween } from "@/lib/format-date";
  * safe in client components.
  */
 
-/** Retreat roles the survey doesn't offer (assigned directly instead).
+/** Retreat roles the survey doesn't offer (assigned directly instead). Retreat
+ * Therapist is offered, but only to people approved for it.
  * Keep in step with retreat_survey_role_type_ids(). */
-export const SURVEY_EXCLUDED_ROLE_KEYS = ["volunteer_coach", "retreat_therapist"] as const;
+export const SURVEY_EXCLUDED_ROLE_KEYS = ["volunteer_coach"] as const;
 
 export type AssignmentStatus = "proposed" | "sent" | "confirmed" | "declined" | "removed";
 
@@ -265,3 +266,23 @@ export function retreatDateLabel(startsAt: string, endsAt: string | null, timeZo
   if (m.format(start) === m.format(end)) return `${md.format(start)}–${d.format(end)}, ${year}`;
   return `${md.format(start)} – ${md.format(end)}, ${year}`;
 }
+
+// ---- About you: the bio and photo participants see ("Meet your team") ----------------------------
+
+/** Longest bio (profiles.bio; the database checks the same). */
+export const BIO_MAX_CHARS = 800;
+/** Shortest bio that counts as "on file" for the roles that need one.
+ * Keep in step with submit_retreat_volunteer_survey(). */
+export const BIO_MIN_CHARS = 40;
+/** Roles that must have a bio and a photo to answer the survey with them. */
+export const BIO_REQUIRED_ROLE_KEYS = ["retreat_lead", "retreat_therapist"] as const;
+
+/** What to write, for most of the team. */
+export const BIO_GUIDANCE =
+  "A few sentences that the participants will read before the retreat: your connection to Fishing the Good Fight, your time on the water, and why you serve.";
+/** What to write, for a retreat therapist. */
+export const THERAPIST_BIO_GUIDANCE =
+  "A few sentences that the participants will read before the retreat: your professional background (your licensure, areas of focus, years in practice, and experience with groups like this one), and a little about you outside your work.";
+/** Who sees it, in words. */
+export const BIO_AUDIENCE =
+  "Your bio and photo are shown to the participants and the team of each retreat you're confirmed for. Never public.";

@@ -4,7 +4,14 @@ import { Suspense } from "react";
 
 import { createClient } from "@/lib/supabase/server";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { AssignmentCard, RetreatSurveyForm, type MyAssignment, type MySurvey } from "@/components/retreat-volunteer-forms";
+import {
+  AssignmentCard,
+  RetreatSurveyForm,
+  type MyAssignment,
+  type MySurvey,
+  type SurveyAbout,
+} from "@/components/retreat-volunteer-forms";
+import { initialsOf, loadPhotoUrls } from "@/lib/profile-photos";
 
 /** A volunteer's retreats: the open surveys for them, and their assignments
  * to confirm or decline. */
@@ -13,10 +20,26 @@ async function MyRetreatsLoader() {
   const { data: claims, error: authError } = await supabase.auth.getClaims();
   if (authError || !claims?.claims) redirect("/auth/login?next=/protected/volunteer/retreats");
 
-  const [{ data: surveys, error: surveysError }, { data: assignments, error: assignmentsError }] = await Promise.all([
+  const userId = claims.claims.sub as string;
+  const [
+    { data: surveys, error: surveysError },
+    { data: assignments, error: assignmentsError },
+    { data: me },
+    photos,
+  ] = await Promise.all([
     supabase.rpc("my_retreat_volunteer_surveys"),
     supabase.rpc("my_retreat_assignments"),
+    supabase.from("profiles").select("first_name, last_name, email, bio").eq("id", userId).maybeSingle(),
+    loadPhotoUrls(supabase, [userId]),
   ]);
+  const name = [me?.first_name, me?.last_name].filter(Boolean).join(" ");
+  const about: SurveyAbout = {
+    userId,
+    name,
+    initials: initialsOf(me?.first_name ?? null, me?.last_name ?? null, name || (me?.email ?? "")),
+    photoUrl: photos.get(userId) ?? null,
+    bio: (me?.bio as string | null) ?? "",
+  };
   if (surveysError || assignmentsError) {
     return <p className="text-sm text-red-500">Couldn&apos;t load your retreats: {(surveysError ?? assignmentsError)!.message}</p>;
   }
@@ -55,7 +78,7 @@ async function MyRetreatsLoader() {
             {s.response && <CardDescription>You&apos;ve answered. You can change your answers until the survey closes.</CardDescription>}
           </CardHeader>
           <CardContent>
-            <RetreatSurveyForm survey={s} />
+            <RetreatSurveyForm survey={s} about={about} />
           </CardContent>
         </Card>
       ))}

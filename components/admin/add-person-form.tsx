@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { HeartPulse, ShieldCheck } from "lucide-react";
 
 import { invitePersonAction } from "@/lib/actions/person-invite";
-import { inviteVolunteerAction } from "@/lib/actions/volunteer-invite";
+import { inviteRetreatTherapistAction, inviteVolunteerAction } from "@/lib/actions/volunteer-invite";
 import { ROLE_LABELS, SCREENING_FLAG_RULE, screeningFlagGrants, type Role } from "@/lib/roles";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -15,9 +15,11 @@ import { Label } from "@/components/ui/label";
 import { Select } from "@/components/ui/select";
 
 /** What they're joining as: the volunteer team, or a site role. */
-type JoiningAs = "volunteer" | Role;
+type JoiningAs = "volunteer" | "therapist" | Role;
 
 const JOINING_AS_HELP: Record<JoiningAs, string> = {
+  therapist:
+    "An outside therapist. They get the volunteer invite (set up their sign-in, fill in volunteer registration) and are approved for Retreat Therapist right away, with no application or screening: they get the retreat survey for their home chapter's region and can confirm their assignments.",
   volunteer:
     "They get an email to set up their sign-in and fill in the volunteer registration form. You approve their roles from their page afterwards.",
   participant:
@@ -45,6 +47,7 @@ export function AddPersonForm({
   const [name, setName] = useState("");
   const [joiningAs, setJoiningAs] = useState<JoiningAs>("volunteer");
   const [chapters, setChapters] = useState<string[]>([]);
+  const [homeChapter, setHomeChapter] = useState("");
   const [screening, setScreening] = useState(false);
   const [healthHistory, setHealthHistory] = useState(false);
   const [sending, setSending] = useState(false);
@@ -56,6 +59,7 @@ export function AddPersonForm({
     setName("");
     setJoiningAs("volunteer");
     setChapters([]);
+    setHomeChapter("");
     setScreening(false);
     setHealthHistory(false);
   };
@@ -68,7 +72,9 @@ export function AddPersonForm({
     const result =
       joiningAs === "volunteer"
         ? await inviteVolunteerAction({ email, name })
-        : await invitePersonAction({
+        : joiningAs === "therapist"
+          ? await inviteRetreatTherapistAction({ email, name, chapter: homeChapter })
+          : await invitePersonAction({
             email,
             name,
             role: joiningAs,
@@ -142,6 +148,7 @@ export function AddPersonForm({
               onChange={(e) => setJoiningAs(e.target.value as JoiningAs)}
             >
               <option value="volunteer">Volunteer</option>
+              <option value="therapist">Retreat therapist</option>
               {(Object.keys(ROLE_LABELS) as Role[]).map((r) => (
                 <option key={r} value={r}>
                   {ROLE_LABELS[r]}
@@ -150,6 +157,25 @@ export function AddPersonForm({
             </Select>
             <p className="text-xs text-muted-foreground">{JOINING_AS_HELP[joiningAs]}</p>
           </div>
+
+          {joiningAs === "therapist" && (
+            <div className="grid gap-2">
+              <Label htmlFor="person_invite_home_chapter">Home chapter (optional)</Label>
+              <Select id="person_invite_home_chapter" value={homeChapter} onChange={(e) => setHomeChapter(e.target.value)}>
+                <option value="">None: I&apos;ll add them to surveys by hand</option>
+                {chapterOptions
+                  .filter((c) => c !== "Virtual")
+                  .map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                The retreat survey goes to people by their home chapter&apos;s region.
+              </p>
+            </div>
+          )}
 
           {joiningAs === "chapter_lead" && (
             <div className="grid gap-2">
@@ -168,7 +194,7 @@ export function AddPersonForm({
             </div>
           )}
 
-          {joiningAs !== "volunteer" && (
+          {joiningAs !== "volunteer" && joiningAs !== "therapist" && (
             <div className="grid gap-2 sm:grid-cols-2">
               <label className="flex items-start gap-2 rounded-md border p-2 text-sm">
                 <Checkbox

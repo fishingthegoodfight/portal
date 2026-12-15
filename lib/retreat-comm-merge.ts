@@ -53,6 +53,7 @@ export const MERGE_GROUPS: MergeGroup[] = [
       { key: "end_time", label: "End time", example: "11:00 AM" },
       { key: "region", label: "Region", example: "Rocky Mountain" },
       { key: "retreat_link", label: "Their retreat page (link)", example: "https://…/retreats/12" },
+      { key: "team_link", label: "Meet your team (link: photos and bios on their retreat page)", example: "https://…/retreats/12#team" },
       { key: "lodging_name", label: "Lodging name", example: "Riverbend Lodge" },
       { key: "lodging_address", label: "Lodging address", example: "123 River Rd, Salida, CO 81201" },
       { key: "lodging_map", label: "Lodging map link", example: "https://www.google.com/maps/…" },

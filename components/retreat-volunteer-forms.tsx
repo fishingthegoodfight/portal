@@ -4,7 +4,12 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { respondToAssignmentAction, submitSurveyAction } from "@/lib/actions/retreat-volunteers";
+import { saveMyBioAction } from "@/lib/actions/my-bio";
+import { BioField } from "@/components/bio-editor";
+import { ProfilePhotoEditor } from "@/components/profile-photo-editor";
 import {
+  BIO_MIN_CHARS,
+  BIO_REQUIRED_ROLE_KEYS,
   briefingAsked,
   commitmentAsked,
   COMMITMENT_GROUPS,
@@ -48,9 +53,22 @@ export type MySurvey = {
 
 type YesNo = boolean | null;
 
-/** The yearly regional survey: retreats, roles, how many, commitments.
- * `preview` (admins): checks the answers the same way, but saves nothing. */
-export function RetreatSurveyForm({ survey, preview = false }: { survey: MySurvey; preview?: boolean }) {
+/** The person answering, for "About you": their photo and saved bio. */
+export type SurveyAbout = { userId: string; name: string; initials: string; photoUrl: string | null; bio: string };
+
+/** The yearly regional survey: retreats, roles, how many, commitments, and
+ * "About you" (bio and photo, required for Retreat Lead and Retreat
+ * Therapist). `preview` (admins): checks the answers the same way, but
+ * saves nothing (and there's no photo to add). */
+export function RetreatSurveyForm({
+  survey,
+  about = null,
+  preview = false,
+}: {
+  survey: MySurvey;
+  about?: SurveyAbout | null;
+  preview?: boolean;
+}) {
   const router = useRouter();
   const r = survey.response;
   const [eventIds, setEventIds] = useState<number[]>(r?.available_event_ids.map(Number) ?? []);
@@ -59,6 +77,7 @@ export function RetreatSurveyForm({ survey, preview = false }: { survey: MySurve
   const [answers, setAnswers] = useState<Record<string, YesNo>>(r?.commitment_answers ?? {});
   const [briefings, setBriefings] = useState<BriefingAnswers>(r?.briefings ?? {});
   const [notes, setNotes] = useState(r?.notes ?? "");
+  const [bio, setBio] = useState(about?.bio ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -66,6 +85,10 @@ export function RetreatSurveyForm({ survey, preview = false }: { survey: MySurve
   const leader = survey.roles.some((x) => x.leadership && roleIds.includes(x.id));
   const roleKeys = survey.roles.filter((x) => roleIds.includes(x.id)).map((x) => x.key);
   const asked = survey.commitments.filter((c) => commitmentAsked(c, { leader, roleKeys }));
+  const therapist = roleKeys.includes("retreat_therapist");
+  // Retreat Lead and Retreat Therapist introduce themselves to the participants.
+  const aboutRequired =
+    eventIds.length > 0 && roleKeys.some((k) => (BIO_REQUIRED_ROLE_KEYS as readonly string[]).includes(k));
   // For each retreat they're available for, the briefings they're asked about.
   const askedBriefings = survey.retreats
     .filter((x) => eventIds.includes(x.id))
@@ -97,11 +120,28 @@ export function RetreatSurveyForm({ survey, preview = false }: { survey: MySurve
       setError("Answer yes or no to each commitment.");
       return;
     }
+    if (aboutRequired && bio.trim().length < BIO_MIN_CHARS) {
+      setError("Retreat Lead and Retreat Therapist need a short bio: a few sentences under About you.");
+      return;
+    }
+    if (aboutRequired && !preview && !about?.photoUrl) {
+      setError("Retreat Lead and Retreat Therapist need a photo: add one under About you.");
+      return;
+    }
     if (preview) {
       setSaved(true);
       return;
     }
     setBusy(true);
+    // The bio lives on their profile: saved first, so the survey's check sees it.
+    if (bio.trim() !== (about?.bio ?? "").trim()) {
+      const saved = await saveMyBioAction(bio);
+      if (!saved.ok) {
+        setBusy(false);
+        setError(saved.error);
+        return;
+      }
+    }
     const result = await submitSurveyAction({
       surveyId: survey.id,
       eventIds,
@@ -250,6 +290,31 @@ export function RetreatSurveyForm({ survey, preview = false }: { survey: MySurve
           })}
         </div>
       )}
+
+      <fieldset className="flex flex-col gap-4 rounded-md border p-3">
+        <legend className="px-1 text-sm font-medium">About you</legend>
+        <p className="text-sm text-muted-foreground">
+          {aboutRequired
+            ? "Retreat Lead and Retreat Therapist introduce themselves to the participants, so a bio and a photo are required."
+            : "Participants like to know who they'll be with. Add a short bio and a photo, or check the ones you have."}{" "}
+          They&apos;re saved on your profile, so you only write them once and can update them any time.
+        </p>
+        <BioField value={bio} onChange={setBio} therapist={therapist} required={aboutRequired} />
+        <div className="flex flex-col gap-2">
+          <span className="text-sm font-medium">Your photo{aboutRequired ? "" : " (optional)"}</span>
+          {about ? (
+            <ProfilePhotoEditor
+              userId={about.userId}
+              name={about.name}
+              initials={about.initials}
+              photoUrl={about.photoUrl}
+              mode="self"
+            />
+          ) : (
+            <p className="text-sm text-muted-foreground">Volunteers add or replace their photo here.</p>
+          )}
+        </div>
+      </fieldset>
 
       <div className="grid gap-1.5">
         <Label htmlFor="notes">Anything we should know? (optional)</Label>

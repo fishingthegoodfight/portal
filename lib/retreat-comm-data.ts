@@ -339,6 +339,7 @@ export async function loadRetreatCommContext(supabase: SupabaseClient, eventId: 
     end_time: r.ends_at ? timeLabel(r.ends_at, r.timezone) : "",
     region: regionName(r.region_id, regions) ?? "",
     retreat_link: `${getSiteUrl()}/protected/retreats/${r.id}`,
+    team_link: `${getSiteUrl()}/protected/retreats/${r.id}#team`,
     lodging_name: d?.lodging_name ?? "",
     lodging_address: d ? (lodgingAddress(d) ?? "") : "",
     lodging_map: d ? (lodgingMapUrl(d) ?? "") : "",

@@ -24285,3 +24285,373 @@ revoke all on function public.admin_set_member_chapter(uuid, text) from public, 
 grant execute on function public.admin_set_member_chapter(uuid, text) to authenticated;
 
 commit;
+
+
+-- =============================================================================
+-- 2026-12-15 — Retreat team bios and photos; retreat therapists in the survey
+-- =============================================================================
+-- 1. profiles.bio: a short bio (up to 800 characters), kept on the profile
+--    so it carries from year to year. Asked in the retreat volunteer survey
+--    ("About you", with their photo) and editable on their profile.
+--    Required to answer the survey with Retreat Lead or Retreat Therapist
+--    (a bio of at least a few sentences, and a photo).
+-- 2. Retreat Therapist is offered in the survey, but only to people
+--    approved for it (outside therapists get an account and that approval
+--    from Members → Add a person). Volunteer Coach is still assigned
+--    directly. retreat_survey_role_type_ids() now leaves out only the coach.
+-- 3. Meet your team: retreat_team(retreat) lists its confirmed team (the
+--    roster's confirmed volunteers) with roles and bios, for whoever may see
+--    the team: the retreat's confirmed participants, its confirmed team, and
+--    the people who manage it.
+--    Photos: can_see_profile_photo(person) = the existing rule
+--    (can_view_profile_photo) or "on the confirmed team of a retreat you may
+--    see the team of". It's used for SEEING only (profile_photo_paths and
+--    the storage select policy); adding or removing a photo still follows
+--    can_view_profile_photo, unchanged.
+--
+-- Existing tables, existing grants (profiles' table-wide grants cover the
+-- new column; people update their own row as before). Safe to re-run. One
+-- transaction. RUN THIS BEFORE the code deploys.
+-- =============================================================================
+begin;
+
+-- ---- 1. Bio ----------------------------------------------------------------------------
+alter table public.profiles
+  add column if not exists bio text;
+alter table public.profiles drop constraint if exists profiles_bio_length;
+alter table public.profiles add constraint profiles_bio_length check (bio is null or char_length(bio) <= 800);
+
+-- ---- 2. Therapists in the survey --------------------------------------------------------
+create or replace function public.retreat_survey_role_type_ids()
+returns setof bigint
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select rt.id from public.volunteer_role_types rt
+   where rt.for_retreats and rt.active
+     and rt.key <> 'volunteer_coach';
+$function$;
+
+create or replace function public.my_retreat_volunteer_surveys()
+returns jsonb
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select coalesce(jsonb_agg(jsonb_build_object(
+      'id', s.id,
+      'year', s.year,
+      'region', rg.name,
+      'intro', s.intro,
+      'commitments', s.commitments,
+      'answer_by', s.answer_by,
+      'retreats', coalesce((
+        select jsonb_agg(jsonb_build_object(
+                 'id', e.id, 'name', e.name, 'starts_at', e.starts_at,
+                 'ends_at', e.ends_at, 'timezone', e.timezone,
+                 'briefings', coalesce((
+                   select jsonb_agg(jsonb_build_object(
+                            'key', rs.standard_key, 'title', rs.title,
+                            'starts_at', rs.starts_at, 'ends_at', rs.ends_at) order by rs.starts_at)
+                     from public.retreat_sessions rs
+                    where rs.event_id = e.id and rs.standard_key in ('leadership_briefing', 'team_briefing')
+                 ), '[]'::jsonb)) order by e.starts_at)
+          from public.events e
+         where e.id in (select public.retreat_survey_event_ids(s.id))
+      ), '[]'::jsonb),
+      'roles', coalesce((
+        select jsonb_agg(jsonb_build_object(
+                 'id', rt.id, 'key', rt.key, 'name', rt.name, 'leadership', rt.retreat_leadership) order by rt.sort_order)
+          from public.volunteer_role_types rt
+         where rt.id in (select public.retreat_survey_role_type_ids())
+           -- Retreat Therapist only for people approved for it.
+           and (rt.key <> 'retreat_therapist' or exists (
+                 select 1 from public.volunteer_role_approvals a
+                  where a.volunteer_id = auth.uid() and a.role_type_id = rt.id and a.revoked_at is null))
+      ), '[]'::jsonb),
+      'response', (
+        select to_jsonb(x) - 'id' - 'survey_id' - 'user_id'
+          from public.retreat_volunteer_survey_responses x
+         where x.survey_id = s.id and x.user_id = auth.uid()
+      )
+    ) order by s.year, rg.sort_order), '[]'::jsonb)
+    from public.retreat_volunteer_surveys s
+    join public.regions rg on rg.id = s.region_id
+   where auth.uid() is not null
+     and s.opened_at is not null and s.closed_at is null
+     and auth.uid() in (select public.retreat_survey_recipient_ids(s.id));
+$function$;
+
+create or replace function public.submit_retreat_volunteer_survey(
+  p_survey_id bigint,
+  p_event_ids bigint[],
+  p_role_type_ids bigint[],
+  p_retreats_wanted integer,
+  p_commitments jsonb,
+  p_briefings jsonb,
+  p_notes text
+)
+returns void
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_uid uuid := auth.uid();
+  s public.retreat_volunteer_surveys;
+  v_leader boolean;
+  v_instructor boolean;
+  v_role_keys text[];
+  v_events bigint[] := coalesce(p_event_ids, '{}');
+  v_roles bigint[] := coalesce(p_role_type_ids, '{}');
+  v_given_c jsonb := case when jsonb_typeof(p_commitments) = 'object' then p_commitments else '{}'::jsonb end;
+  v_given_b jsonb := case when jsonb_typeof(p_briefings) = 'object' then p_briefings else '{}'::jsonb end;
+  v_answers jsonb;
+  v_briefings jsonb;
+begin
+  if v_uid is null then
+    raise exception 'Not signed in' using errcode = '42501';
+  end if;
+  select * into s from public.retreat_volunteer_surveys where id = p_survey_id;
+  if not found or s.opened_at is null then
+    raise exception 'That survey isn''t open' using errcode = 'P0001';
+  end if;
+  if s.closed_at is not null then
+    raise exception 'This survey has closed. Contact us if your availability has changed.' using errcode = 'P0001';
+  end if;
+  if v_uid not in (select public.retreat_survey_recipient_ids(p_survey_id)) then
+    raise exception 'This survey isn''t one of yours' using errcode = '42501';
+  end if;
+  if not v_events <@ array(select public.retreat_survey_event_ids(p_survey_id)) then
+    raise exception 'Choose from this survey''s retreats' using errcode = 'P0001';
+  end if;
+  if not v_roles <@ array(select public.retreat_survey_role_type_ids()) then
+    raise exception 'Choose from the roles listed' using errcode = 'P0001';
+  end if;
+  if cardinality(v_events) > 0 and cardinality(v_roles) = 0 then
+    raise exception 'Choose at least one role you''d like' using errcode = 'P0001';
+  end if;
+  -- Retreat Therapist: only for people approved for it.
+  if exists (
+    select 1 from public.volunteer_role_types rt
+     where rt.id = any(v_roles) and rt.key = 'retreat_therapist'
+       and not exists (select 1 from public.volunteer_role_approvals a
+                        where a.volunteer_id = v_uid and a.role_type_id = rt.id and a.revoked_at is null)
+  ) then
+    raise exception 'Retreat Therapist is only for approved retreat therapists' using errcode = 'P0001';
+  end if;
+  -- Retreat Lead and Retreat Therapist introduce themselves to the
+  -- participants: a bio and a photo on file first (saved on their profile).
+  if cardinality(v_events) > 0 and exists (
+    select 1 from public.volunteer_role_types rt
+     where rt.id = any(v_roles) and rt.key in ('retreat_lead', 'retreat_therapist')
+  ) and exists (
+    select 1 from public.profiles p
+     where p.id = v_uid
+       and (char_length(btrim(coalesce(p.bio, ''))) < 40 or p.photo_path is null)
+  ) then
+    raise exception 'Retreat Lead and Retreat Therapist need a short bio (a few sentences) and a photo. Add them under "About you".' using errcode = 'P0001';
+  end if;
+  if p_retreats_wanted is null or p_retreats_wanted < 0 or p_retreats_wanted > 20 then
+    raise exception 'Say how many retreats you''d like to serve on' using errcode = 'P0001';
+  end if;
+
+  v_role_keys := array(select key from public.volunteer_role_types where id = any(v_roles));
+  v_leader := exists (
+    select 1 from public.volunteer_role_types where id = any(v_roles) and retreat_leadership
+  );
+  v_instructor := v_role_keys && array['fishing_instructor', 'lead_fly_fishing_instructor'];
+
+  -- Commitments: the survey's items whose "who" matches the roles they
+  -- chose (everyone, leadership, instructors, or one role's key), each a
+  -- yes or no. Stored as {"<item id>": true|false}, only what was asked.
+  if exists (
+    select 1 from jsonb_array_elements(s.commitments) c
+     where coalesce(btrim(c ->> 'text'), '') <> ''
+       and (c ->> 'who' = 'everyone'
+            or (c ->> 'who' = 'leadership' and v_leader)
+            or (c ->> 'who' = 'instructors' and v_instructor)
+            or c ->> 'who' = any(v_role_keys))
+       and jsonb_typeof(v_given_c -> (c ->> 'id')) is distinct from 'boolean'
+  ) then
+    raise exception 'Answer yes or no to each commitment' using errcode = 'P0001';
+  end if;
+  select coalesce(jsonb_object_agg(c ->> 'id', v_given_c -> (c ->> 'id')), '{}'::jsonb) into v_answers
+    from jsonb_array_elements(s.commitments) c
+   where coalesce(btrim(c ->> 'text'), '') <> ''
+     and (c ->> 'who' = 'everyone'
+          or (c ->> 'who' = 'leadership' and v_leader)
+          or (c ->> 'who' = 'instructors' and v_instructor)
+          or c ->> 'who' = any(v_role_keys));
+
+  -- Briefings: for each retreat they're available for, the all-team
+  -- briefing, and the leadership team briefing if they chose a leadership
+  -- role (only the ones that retreat has a date for). Stored as
+  -- {"<event id>": {"team_briefing": true, ...}}, only what was asked.
+  if exists (
+    select 1 from public.retreat_sessions rs
+     where rs.event_id = any(v_events)
+       and (rs.standard_key = 'team_briefing' or (v_leader and rs.standard_key = 'leadership_briefing'))
+       and jsonb_typeof(v_given_b -> (rs.event_id::text) -> rs.standard_key) is distinct from 'boolean'
+  ) then
+    raise exception 'Say whether you can make each briefing' using errcode = 'P0001';
+  end if;
+  select coalesce(jsonb_object_agg(x.event_id::text, x.answers), '{}'::jsonb) into v_briefings
+    from (
+      select rs.event_id, jsonb_object_agg(rs.standard_key, v_given_b -> (rs.event_id::text) -> rs.standard_key) as answers
+        from public.retreat_sessions rs
+       where rs.event_id = any(v_events)
+         and (rs.standard_key = 'team_briefing' or (v_leader and rs.standard_key = 'leadership_briefing'))
+       group by rs.event_id
+    ) x;
+
+  insert into public.retreat_volunteer_survey_responses as r (
+    survey_id, user_id, available_event_ids, role_type_ids, retreats_wanted,
+    commitment_answers, briefings, notes, submitted_at, updated_at
+  ) values (
+    p_survey_id, v_uid, v_events, v_roles, p_retreats_wanted,
+    v_answers, v_briefings,
+    nullif(btrim(coalesce(p_notes, '')), ''), now(), now()
+  )
+  on conflict (survey_id, user_id) do update set
+    available_event_ids = excluded.available_event_ids,
+    role_type_ids = excluded.role_type_ids,
+    retreats_wanted = excluded.retreats_wanted,
+    commitment_answers = excluded.commitment_answers,
+    briefings = excluded.briefings,
+    notes = excluded.notes,
+    updated_at = now();
+end $function$;
+
+-- ---- 3. Meet your team ------------------------------------------------------------------
+-- Whether the caller may see this retreat's team: confirmed participant,
+-- confirmed team member, or someone who manages it.
+create or replace function public.can_see_retreat_team(p_event_id bigint)
+returns boolean
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select auth.uid() is not null and (
+    public.can_manage_event(p_event_id)
+    or exists (select 1 from public.retreat_registrations rr
+                where rr.event_id = p_event_id and rr.user_id = auth.uid() and rr.status = 'confirmed')
+    or exists (select 1 from public.rsvps r
+                where r.event_id = p_event_id and r.user_id = auth.uid() and r.status = 'confirmed')
+    or exists (select 1 from public.volunteer_signups s
+                 join public.volunteer_opportunities vo on vo.id = s.opportunity_id
+                where vo.event_id = p_event_id and s.user_id = auth.uid() and s.status = 'confirmed')
+  );
+$function$;
+
+-- The confirmed team, one row per person: their roles there, whether any
+-- is a leadership role, and their bio.
+create or replace function public.retreat_team(p_event_id bigint)
+returns table (user_id uuid, first_name text, last_name text, roles text[], leadership boolean, bio text)
+language plpgsql
+security definer
+set search_path to 'public'
+stable
+as $function$
+begin
+  if not public.can_see_retreat_team(p_event_id) then
+    raise exception 'Not allowed' using errcode = '42501';
+  end if;
+  return query
+    select p.id, p.first_name, p.last_name,
+           array_agg(distinct coalesce(rt.name, vo.role) order by coalesce(rt.name, vo.role)),
+           coalesce(bool_or(rt.retreat_leadership), false),
+           nullif(btrim(p.bio), '')
+      from public.volunteer_signups s
+      join public.volunteer_opportunities vo on vo.id = s.opportunity_id
+      join public.events e on e.id = vo.event_id and e.kind = 'retreat'
+      join public.profiles p on p.id = s.user_id
+      left join public.volunteer_role_types rt on rt.id = vo.role_type_id
+     where vo.event_id = p_event_id and s.status = 'confirmed'
+     group by p.id, p.first_name, p.last_name, p.bio;
+end $function$;
+
+-- Seeing a photo: the existing rule, or a confirmed team member of a
+-- retreat whose team the caller may see.
+create or replace function public.can_see_profile_photo(p_user_id uuid)
+returns boolean
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select public.can_view_profile_photo(p_user_id)
+      or (auth.uid() is not null and exists (
+        select 1 from public.volunteer_signups s
+          join public.volunteer_opportunities vo on vo.id = s.opportunity_id
+          join public.events e on e.id = vo.event_id and e.kind = 'retreat'
+         where s.user_id = p_user_id and s.status = 'confirmed'
+           and coalesce(e.status, 'scheduled') <> 'cancelled'
+           and public.can_see_retreat_team(e.id)
+      ));
+$function$;
+
+create or replace function public.can_see_profile_photo_path(p_name text)
+returns boolean
+language sql
+stable
+set search_path to 'public'
+as $function$
+  select case
+    when (storage.foldername(p_name))[1] ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      then public.can_see_profile_photo(((storage.foldername(p_name))[1])::uuid)
+    else false
+  end;
+$function$;
+
+drop policy if exists profile_photos_select on storage.objects;
+create policy profile_photos_select on storage.objects
+  for select to authenticated
+  using (bucket_id = 'profile-photos' and public.can_see_profile_photo_path(name));
+
+create or replace function public.profile_photo_paths(p_user_ids uuid[])
+returns table (user_id uuid, photo_path text)
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select p.id, p.photo_path
+    from public.profiles p
+   where p.id = any(p_user_ids)
+     and p.photo_path is not null
+     and public.can_see_profile_photo(p.id);
+$function$;
+
+-- ---- Function grants ----------------------------------------------------------------------
+revoke all on function public.retreat_survey_role_type_ids() from public, anon, authenticated;
+grant execute on function public.retreat_survey_role_type_ids() to service_role;
+revoke all on function public.my_retreat_volunteer_surveys() from public, anon;
+grant execute on function public.my_retreat_volunteer_surveys() to authenticated;
+revoke all on function public.submit_retreat_volunteer_survey(bigint, bigint[], bigint[], integer, jsonb, jsonb, text) from public, anon;
+grant execute on function public.submit_retreat_volunteer_survey(bigint, bigint[], bigint[], integer, jsonb, jsonb, text) to authenticated;
+revoke all on function public.can_see_retreat_team(bigint) from public, anon;
+grant execute on function public.can_see_retreat_team(bigint) to authenticated, service_role;
+revoke all on function public.retreat_team(bigint) from public, anon;
+grant execute on function public.retreat_team(bigint) to authenticated;
+revoke all on function public.can_see_profile_photo(uuid) from public, anon;
+grant execute on function public.can_see_profile_photo(uuid) to authenticated, service_role;
+revoke all on function public.can_see_profile_photo_path(text) from public, anon;
+grant execute on function public.can_see_profile_photo_path(text) to authenticated, service_role;
+revoke all on function public.profile_photo_paths(uuid[]) from public, anon;
+grant execute on function public.profile_photo_paths(uuid[]) to authenticated;
+
+commit;
+
+notify pgrst, 'reload schema';
+
+-- Check (read-only). Expect 1 row (bio, text):
+--   select column_name, data_type from information_schema.columns
+--    where table_schema = 'public' and table_name = 'profiles' and column_name = 'bio';
+-- Expect Retreat Therapist among the survey roles (and not Volunteer Coach):
+--   select rt.key from public.volunteer_role_types rt
+--    where rt.id in (select public.retreat_survey_role_type_ids()) order by rt.sort_order;

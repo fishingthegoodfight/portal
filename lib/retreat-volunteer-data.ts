@@ -9,6 +9,9 @@ export type ProfileLite = {
   last_name: string | null;
   email: string | null;
   chapter: string | null;
+  /** For the "no bio / no photo" flags (participants see both). */
+  bio?: string | null;
+  photo_path?: string | null;
 };
 
 export const personName = (p: ProfileLite | undefined | null): string =>
@@ -22,7 +25,7 @@ export async function loadProfiles(supabase: SupabaseClient, ids: string[]): Pro
   for (let i = 0; i < unique.length; i += IN_CHUNK) {
     const { data } = await supabase
       .from("profiles")
-      .select("id, first_name, last_name, email, chapter")
+      .select("id, first_name, last_name, email, chapter, bio, photo_path")
       .in("id", unique.slice(i, i + IN_CHUNK));
     for (const p of (data ?? []) as ProfileLite[]) map.set(p.id, p);
   }

@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { homeChapterOption, loadChapters } from "@/lib/chapters";
 import { ProfileForm } from "@/components/profile-form";
 import { ProfilePhotoEditor } from "@/components/profile-photo-editor";
+import { BioEditor } from "@/components/bio-editor";
 import { initialsOf, loadPhotoUrls } from "@/lib/profile-photos";
 import { formatPhoneNumber } from "@/lib/phone";
 import {
@@ -41,11 +42,20 @@ async function ProfileFormLoader({
   // select("*") rather than an explicit column list so a new registration
   // section's profile column (see lib/registration-sections.ts) is picked up
   // here automatically, same as the RSVP page loader does.
-  const [{ data: profile }, { data: volunteer }, chapters] = await Promise.all([
+  const [{ data: profile }, { data: volunteer }, chapters, { data: roleKeys }] = await Promise.all([
     supabase.from("profiles").select("*").eq("id", userId).maybeSingle(),
     supabase.from("volunteers").select("status").eq("user_id", userId).maybeSingle(),
     loadChapters(supabase),
+    // Their approved roles: a retreat therapist's bio asks for more.
+    supabase
+      .from("volunteer_role_approvals")
+      .select("role_type:volunteer_role_types(key)")
+      .eq("volunteer_id", userId)
+      .is("revoked_at", null),
   ]);
+  const isTherapist = ((roleKeys ?? []) as unknown as { role_type: { key: string } | null }[]).some(
+    (a) => a.role_type?.key === "retreat_therapist",
+  );
 
   // Every registration field's current value, keyed by its profile column —
   // formatted (e.g. the phone mask) in case a stored value predates that
@@ -65,7 +75,8 @@ async function ProfileFormLoader({
       <h2 className="font-semibold">Your photo (optional)</h2>
       <p className="text-sm text-muted-foreground">
         Helps your chapter leaders put a name to your face. Only leaders who look after events you come to see it, never
-        the public. You can remove it any time.
+        the public{volunteer ? ", and if you serve on a retreat team, that retreat's participants and team" : ""}. You can
+        remove it any time.
       </p>
       <ProfilePhotoEditor
         userId={userId}
@@ -75,6 +86,12 @@ async function ProfileFormLoader({
         mode="self"
       />
     </section>
+    {volunteer && (
+      <section className="flex flex-col gap-2 rounded-md border p-4">
+        <h2 className="font-semibold">Your bio for retreats</h2>
+        <BioEditor initial={(profile?.bio as string | null) ?? ""} therapist={isTherapist} />
+      </section>
+    )}
     <ProfileForm
       userId={userId}
       loginEmail={profile?.email ?? userEmail ?? ""}

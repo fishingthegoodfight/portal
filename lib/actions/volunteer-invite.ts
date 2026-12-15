@@ -191,3 +191,65 @@ async function inviteOne(
 
   return { ok: true, wasResend };
 }
+
+/**
+ * Members → Add a person → Retreat therapist (admins): an outside therapist
+ * who won't otherwise volunteer with us. The volunteer invite (an account,
+ * and the email to set up their sign-in and fill in volunteer
+ * registration), then straight to an approved volunteer approved for
+ * Retreat Therapist, with no application or screening: so they get the
+ * regional retreat survey (by their home chapter's region, or added to a
+ * survey by hand) and can confirm their assignments. A home chapter, if
+ * given, is set only when they have none.
+ */
+export async function inviteRetreatTherapistAction(input: {
+  email: string;
+  name: string;
+  chapter: string;
+}): Promise<InviteVolunteerResult> {
+  const supabase = await createClient();
+  const adminCheck = await requireAdmin(supabase);
+  if ("error" in adminCheck) return { ok: false, error: adminCheck.error };
+
+  const { data: roleType } = await supabase
+    .from("volunteer_role_types")
+    .select("id")
+    .eq("key", "retreat_therapist")
+    .maybeSingle();
+  if (!roleType) return { ok: false, error: "There's no Retreat Therapist role type" };
+
+  const invited = await inviteOne(supabase, lazyAdminClient(), input);
+  if (!invited.ok) return invited;
+
+  const email = input.email.trim().toLowerCase();
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("id, chapter")
+    .ilike("email", profileEmailPattern(email))
+    .maybeSingle();
+  if (!profile) return { ok: false, error: "The invite went out, but their profile wasn't found to approve them" };
+  const userId = profile.id as string;
+  const now = new Date().toISOString();
+
+  const chapter = input.chapter.trim();
+  if (chapter && !((profile.chapter as string | null) ?? "").trim()) {
+    const { error } = await supabase.rpc("admin_set_member_chapter", { p_user_id: userId, p_chapter: chapter });
+    if (error) console.error(`[therapist-invite] setting chapter for ${email} failed:`, error);
+  }
+  const { error: statusError } = await supabase
+    .from("volunteers")
+    .update({ status: "approved", approved_at: now, updated_at: now })
+    .eq("user_id", userId)
+    .neq("status", "approved");
+  if (statusError) return { ok: false, error: `The invite went out, but approving them failed: ${statusError.message}` };
+  const { error: approvalError } = await supabase.from("volunteer_role_approvals").insert({
+    volunteer_id: userId,
+    role_type_id: roleType.id,
+    approved_by: adminCheck.actor.userId,
+    approved_at: now,
+  });
+  if (approvalError && approvalError.code !== "23505") {
+    return { ok: false, error: `The invite went out, but approving Retreat Therapist failed: ${approvalError.message}` };
+  }
+  return invited;
+}
