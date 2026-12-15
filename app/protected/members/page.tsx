@@ -122,6 +122,32 @@ async function MembersLoader({ searchParams }: { searchParams: Promise<MembersSe
     .map((row) => describeMember(row, settings, today));
   const photos = Object.fromEntries(await loadPhotoUrls(supabase, members.map((m) => m.user_id)));
 
+  // Unassigned only: each person's address on their row, to pick a chapter
+  // without opening them (admins read every profile). In batches, so a long
+  // list doesn't overflow the request URL.
+  let addresses: Record<string, { text: string; state: string }> | null = null;
+  if (selected === UNASSIGNED) {
+    addresses = {};
+    const ids = members.map((m) => m.user_id);
+    for (let i = 0; i < ids.length; i += 100) {
+      const { data: rows } = await supabase
+        .from("profiles")
+        .select("id, address_line1, address_line2, city, state, postal_code")
+        .in("id", ids.slice(i, i + 100));
+      for (const p of rows ?? []) {
+        const str = (key: string) => ((p as Record<string, string | null>)[key] ?? "").trim();
+        const text = [
+          str("address_line1"),
+          str("address_line2"),
+          [str("city"), [str("state"), str("postal_code")].filter(Boolean).join(" ")].filter(Boolean).join(", "),
+        ]
+          .filter(Boolean)
+          .join(", ");
+        addresses[p.id as string] = { text, state: str("state").toUpperCase() };
+      }
+    }
+  }
+
   return (
     <div className="flex flex-col gap-6">
       {isAdmin && <AddPersonForm chapterOptions={eventChapterNames(chapters)} />}
@@ -140,6 +166,8 @@ async function MembersLoader({ searchParams }: { searchParams: Promise<MembersSe
         isAdmin={isAdmin}
         profileBase={profileBase}
         chapterNames={allChapterNames}
+        addresses={addresses}
+        chapterStates={Object.fromEntries(chapters.filter((c) => c.active).map((c) => [c.name, c.state]))}
         tags={adminTags?.tags ?? null}
         roleTypeNames={adminTags?.roleTypeNames ?? []}
         team={

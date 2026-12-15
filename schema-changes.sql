@@ -24248,3 +24248,40 @@ commit;
 --   select count(*) from public.retreat_registrations
 --    where welcome_call_needed and welcome_call_at is null
 --      and status in ('pending_payment', 'confirmed', 'waitlisted', 'offered');
+
+
+-- =============================================================================
+-- 2026-12-15 — Members: "No local chapter" can be set from Unassigned
+-- =============================================================================
+-- admin_set_member_chapter (the 2026-10-08 "Members" entry) sets someone's
+-- home chapter from their row on Members. It accepted only a chapter; it
+-- now also accepts "No local chapter" (lib/chapters.ts NOT_LOCAL_CHAPTER),
+-- so someone under Unassigned who isn't near any chapter can be sorted in
+-- one step too. Nothing else changes.
+--
+-- No new tables. Safe to re-run. One transaction. Run before the code
+-- deploys (until then, picking "No local chapter" there is refused).
+-- =============================================================================
+begin;
+
+create or replace function public.admin_set_member_chapter(p_user_id uuid, p_chapter text)
+returns void
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+begin
+  if not public.is_admin() then
+    raise exception 'Only an admin can set someone''s home chapter here' using errcode = '42501';
+  end if;
+  if p_chapter is distinct from 'No local chapter'
+     and not exists (select 1 from public.chapters c where c.name = p_chapter) then
+    raise exception 'That isn''t a chapter' using errcode = 'P0001';
+  end if;
+  update public.profiles set chapter = p_chapter where id = p_user_id;
+end $function$;
+
+revoke all on function public.admin_set_member_chapter(uuid, text) from public, anon;
+grant execute on function public.admin_set_member_chapter(uuid, text) to authenticated;
+
+commit;

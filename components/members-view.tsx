@@ -98,7 +98,14 @@ export function MembersView({
   profileBase,
   chapterLabels,
   mixedChapters,
+  addresses,
+  chapterStates,
 }: {
+  /** Unassigned only (admins): each person's mailing address and its state,
+   * shown on their row to pick a chapter from. Null elsewhere. */
+  addresses: Record<string, { text: string; state: string }> | null;
+  /** Active chapters' states, to put a person's own state's chapters first. */
+  chapterStates: Record<string, string>;
   /** Switcher labels for values that aren't chapter names (All, No local
    * chapter, Unassigned). */
   chapterLabels: Record<string, string>;
@@ -183,6 +190,8 @@ export function MembersView({
       tags={tags?.[m.user_id]}
       photoUrl={photos[m.user_id] ?? null}
       chapterNames={chapterNames}
+      address={addresses ? (addresses[m.user_id] ?? { text: "", state: "" }) : null}
+      chapterStates={chapterStates}
       picked={picked.has(m.user_id)}
       onTogglePicked={() => togglePicked(m.user_id)}
       onEmail={() => setComposing({ userIds: [m.user_id], audience: `${m.name} (${chapterLabel})` })}
@@ -374,6 +383,8 @@ function MemberRow({
   isAdmin,
   tags,
   chapterNames,
+  address,
+  chapterStates,
   picked,
   onTogglePicked,
   onEmail,
@@ -388,13 +399,20 @@ function MemberRow({
   isAdmin: boolean;
   tags: PersonTags | undefined;
   chapterNames: string[];
+  /** Unassigned only: their address, to pick a chapter from. */
+  address: { text: string; state: string } | null;
+  chapterStates: Record<string, string>;
   picked: boolean;
   onTogglePicked: () => void;
   onEmail: () => void;
 }) {
   const router = useRouter();
   const [logging, setLogging] = useState(false);
-  const [chapter, setChapter] = useState("");
+  // Chapters in their address's state come first; with just one, it's
+  // picked already, so assigning is one click on Save.
+  const sameState = address?.state ? chapterNames.filter((c) => chapterStates[c] === address.state) : [];
+  const otherChapters = chapterNames.filter((c) => !sameState.includes(c));
+  const [chapter, setChapter] = useState(sameState.length === 1 ? sameState[0] : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Unassigned: no home chapter, or one that isn't a chapter (an old
@@ -485,13 +503,41 @@ function MemberRow({
 
       {isAdmin && (unassigned || notLocal) && (
         <div className="flex flex-wrap items-center gap-2">
+          {address && (
+            <span className={`w-full ${address.text ? "" : "text-muted-foreground"}`}>
+              {address.text || "No address on file"}
+            </span>
+          )}
           <Select value={chapter} onChange={(e) => setChapter(e.target.value)} aria-label="Home chapter" className="w-auto">
             <option value="">{notLocal ? "Move to a chapter…" : "Set home chapter…"}</option>
-            {chapterNames.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
+            {sameState.length > 0 && (
+              <optgroup label={`In ${address?.state}`}>
+                {sameState.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {(sameState.length > 0 ? [{ label: "Other chapters", names: otherChapters }] : [{ label: "", names: chapterNames }]).map(
+              (group) =>
+                group.label ? (
+                  <optgroup key={group.label} label={group.label}>
+                    {group.names.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : (
+                  group.names.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))
+                ),
+            )}
+            {!notLocal && <option value={NOT_LOCAL_CHAPTER}>{NOT_LOCAL_CHAPTER}</option>}
           </Select>
           <Button size="sm" variant="outline" disabled={!chapter || busy} onClick={saveChapter}>
             Save
