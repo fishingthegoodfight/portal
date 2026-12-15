@@ -9,8 +9,13 @@ type SupabaseServerClient = Awaited<ReturnType<typeof createClient>>;
  * "Sensitive-data flags" and "Health history form" entries in
  * schema-changes.sql), never re-derived here:
  *
- *   profiles.can_view_health_history AND can_manage_event(event)
+ *   ( profiles.can_view_health_history AND can_manage_event(event)
+ *     OR the caller is the retreat's confirmed Retreat Therapist )
  *   AND the subject is on that event's roster.
+ *
+ * The therapist's access is automatic with the assignment and ends with it
+ * (is_retreat_therapist_for, the 2026-12-15 "Retreat therapists review the
+ * pre-retreat check-ins" entry); their reads are logged like anyone's.
  *
  * The flag never grants scope of its own: a retreat's lead with the flag sees
  * that retreat's roster only; an admin with it sees every event's, because

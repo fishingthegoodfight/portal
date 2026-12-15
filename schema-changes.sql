@@ -24655,3 +24655,146 @@ notify pgrst, 'reload schema';
 -- Expect Retreat Therapist among the survey roles (and not Volunteer Coach):
 --   select rt.key from public.volunteer_role_types rt
 --    where rt.id in (select public.retreat_survey_role_type_ids()) order by rt.sort_order;
+
+
+-- =============================================================================
+-- 2026-12-15 — Retreat therapists review the pre-retreat check-ins
+-- =============================================================================
+-- A retreat's therapist reviews its participants' pre-retreat check-ins and
+-- health forms. Automatic: the access comes with being the retreat's
+-- confirmed Retreat Therapist (a confirmed survey assignment, or a
+-- confirmed sign-up in that role on its roster), and ends when they're
+-- removed from it. No flag to turn on.
+--
+-- 1. is_retreat_therapist_for(retreat): the caller is its confirmed
+--    Retreat Therapist (access not removed).
+-- 2. can_view_event_health_history (THE event-level health rule): was "the
+--    health flag, within events the caller manages"; now also "or the
+--    retreat's confirmed therapist". Every health read already goes through
+--    it and through the logged read functions (health_history_for_staff,
+--    health_histories_for_print, ...), so a therapist's reads are checked
+--    and written to health_access_log exactly like a manager's. Their scope
+--    is that retreat's roster (its registrants and confirmed team), nothing
+--    else. No grants change: health_histories still has none for anyone.
+-- 3. retreat_checkin_review(retreat): the therapist's list (managers' too):
+--    each live registrant with phone and email, whether a health form
+--    covers the retreat, and where their pre-retreat check-in stands. No
+--    health content, so not logged (like retreat_registration_health).
+-- 4. my_therapist_retreats(): the retreats the caller is therapist for, to
+--    link to from their Retreat volunteering page.
+--
+-- No new tables. Safe to re-run. One transaction. RUN THIS BEFORE the code
+-- deploys.
+-- =============================================================================
+begin;
+
+-- ---- 1. ---------------------------------------------------------------------------------
+create or replace function public.is_retreat_therapist_for(p_event_id bigint)
+returns boolean
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select auth.uid() is not null
+     and exists (select 1 from public.profiles p where p.id = auth.uid() and p.access_removed_at is null)
+     and (
+       exists (
+         select 1 from public.retreat_volunteer_assignments a
+           join public.volunteer_role_types rt on rt.id = a.role_type_id
+          where a.event_id = p_event_id and a.user_id = auth.uid()
+            and a.status = 'confirmed' and rt.key = 'retreat_therapist'
+       )
+       or exists (
+         select 1 from public.volunteer_signups s
+           join public.volunteer_opportunities vo on vo.id = s.opportunity_id
+           join public.volunteer_role_types rt on rt.id = vo.role_type_id
+          where vo.event_id = p_event_id and s.user_id = auth.uid()
+            and s.status = 'confirmed' and rt.key = 'retreat_therapist'
+       )
+     );
+$function$;
+
+-- ---- 2. THE health rule, at event level -------------------------------------------------
+create or replace function public.can_view_event_health_history(p_event_id bigint)
+returns boolean
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select auth.uid() is not null
+     and (
+       (
+         coalesce((select can_view_health_history from public.profiles where id = auth.uid()), false)
+         and public.can_manage_event(p_event_id)
+       )
+       or public.is_retreat_therapist_for(p_event_id)
+     );
+$function$;
+
+-- ---- 3. The check-in list ---------------------------------------------------------------
+create or replace function public.retreat_checkin_review(p_event_id bigint)
+returns table (
+  user_id uuid,
+  first_name text,
+  last_name text,
+  phone text,
+  email text,
+  status text,
+  has_form boolean,
+  precheck text
+)
+language plpgsql
+security definer
+set search_path to 'public'
+stable
+as $function$
+#variable_conflict use_column
+begin
+  if not public.can_view_event_health_history(p_event_id) then
+    raise exception 'You can''t review this retreat''s check-ins' using errcode = '42501';
+  end if;
+  return query
+  select r.user_id, p.first_name, p.last_name, p.phone, p.email, r.status,
+         public.health_history_covering(r.user_id, p_event_id) is not null,
+         public.retreat_precheck_state(r.user_id, p_event_id)
+    from public.retreat_registrations r
+    join public.profiles p on p.id = r.user_id
+   where r.event_id = p_event_id
+     and r.status in ('pending_payment', 'confirmed', 'waitlisted', 'offered');
+end $function$;
+
+-- ---- 4. Their retreats ------------------------------------------------------------------
+create or replace function public.my_therapist_retreats()
+returns table (event_id bigint, name text, starts_at timestamptz, ends_at timestamptz, timezone text)
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select e.id, e.name, e.starts_at, e.ends_at, e.timezone
+    from public.events e
+   where e.kind = 'retreat'
+     and coalesce(e.status, 'scheduled') <> 'cancelled'
+     and coalesce(e.ends_at, e.starts_at) > now() - interval '30 days'
+     and public.is_retreat_therapist_for(e.id)
+   order by e.starts_at;
+$function$;
+
+revoke all on function public.is_retreat_therapist_for(bigint) from public, anon;
+grant execute on function public.is_retreat_therapist_for(bigint) to authenticated, service_role;
+revoke all on function public.can_view_event_health_history(bigint) from public, anon;
+grant execute on function public.can_view_event_health_history(bigint) to authenticated, service_role;
+revoke all on function public.retreat_checkin_review(bigint) from public, anon;
+grant execute on function public.retreat_checkin_review(bigint) to authenticated;
+revoke all on function public.my_therapist_retreats() from public, anon;
+grant execute on function public.my_therapist_retreats() to authenticated;
+
+commit;
+
+-- Check (read-only). Expect 4 rows:
+--   select proname from pg_proc
+--    where proname in ('is_retreat_therapist_for', 'can_view_event_health_history',
+--                      'retreat_checkin_review', 'my_therapist_retreats')
+--      and pronamespace = 'public'::regnamespace order by 1;

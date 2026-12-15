@@ -12,6 +12,7 @@ import {
   type SurveyAbout,
 } from "@/components/retreat-volunteer-forms";
 import { initialsOf, loadPhotoUrls } from "@/lib/profile-photos";
+import { retreatDateLabel } from "@/lib/retreat-volunteers";
 
 /** A volunteer's retreats: the open surveys for them, and their assignments
  * to confirm or decline. */
@@ -26,12 +27,22 @@ async function MyRetreatsLoader() {
     { data: assignments, error: assignmentsError },
     { data: me },
     photos,
+    { data: therapistRetreats },
   ] = await Promise.all([
     supabase.rpc("my_retreat_volunteer_surveys"),
     supabase.rpc("my_retreat_assignments"),
     supabase.from("profiles").select("first_name, last_name, email, bio").eq("id", userId).maybeSingle(),
     loadPhotoUrls(supabase, [userId]),
+    // Retreats they're the confirmed therapist for: the check-ins to review.
+    supabase.rpc("my_therapist_retreats"),
   ]);
+  const reviews = (therapistRetreats ?? []) as {
+    event_id: number;
+    name: string;
+    starts_at: string;
+    ends_at: string | null;
+    timezone: string;
+  }[];
   const name = [me?.first_name, me?.last_name].filter(Boolean).join(" ");
   const about: SurveyAbout = {
     userId,
@@ -49,6 +60,30 @@ async function MyRetreatsLoader() {
 
   return (
     <div className="flex flex-col gap-6">
+      {reviews.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Pre-retreat check-ins to review</CardTitle>
+            <CardDescription>As the retreat therapist, you review each participant&apos;s check-in and health form.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <ul className="flex flex-col gap-2 text-sm">
+              {reviews.map((r) => (
+                <li key={r.event_id}>
+                  <Link
+                    href={`/protected/volunteer/retreats/${r.event_id}/checkins`}
+                    className="font-medium underline-offset-4 hover:underline"
+                  >
+                    {r.name}
+                  </Link>{" "}
+                  <span className="text-muted-foreground">{retreatDateLabel(r.starts_at, r.ends_at, r.timezone)}</span>
+                </li>
+              ))}
+            </ul>
+          </CardContent>
+        </Card>
+      )}
+
       {assignmentList.length > 0 && (
         <Card>
           <CardHeader>
@@ -83,7 +118,7 @@ async function MyRetreatsLoader() {
         </Card>
       ))}
 
-      {assignmentList.length === 0 && surveyList.length === 0 && (
+      {assignmentList.length === 0 && surveyList.length === 0 && reviews.length === 0 && (
         <p className="text-sm text-muted-foreground">
           Nothing here right now. When it&apos;s time to plan the retreat teams, you&apos;ll get a survey by email, and your
           assignments will show up here.
