@@ -74,9 +74,9 @@ export default function MemberSettingsPage() {
           How Members works out engagement bands and who needs outreach. Someone new needs one welcome, and someone
           who came once gets one nudge to come back if they haven&apos;t returned in 8 weeks. A regular who stops coming needs outreach sooner than their band
           alone would say. A check-in is any event someone
-          was checked in at, as an attendee or a volunteer, including imported attendance. Who can see Members is set
-          by role: admins, chapter leads, and anyone approved for a role type ticked &quot;Chapter leadership team&quot;
-          (Volunteers → Role types).
+          was checked in at, as an attendee or a volunteer, including imported attendance, and any retreat they were
+          confirmed for (registered or as a volunteer) once it has started. Who can see Members is set
+          by role: admins see every chapter, and chapter leads see the chapters they lead (Members → Team &amp; access).
         </p>
       </div>
       <Suspense fallback={<p className="text-sm text-muted-foreground">Loading...</p>}>

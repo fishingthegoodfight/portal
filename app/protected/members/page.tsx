@@ -6,7 +6,7 @@ import { createClient } from "@/lib/supabase/server";
 import { MembersView, type PersonTags } from "@/components/members-view";
 import { AddPersonForm } from "@/components/admin/add-person-form";
 import { TeamAccess } from "@/components/admin/team-access";
-import { eventChapterNames, loadChapters } from "@/lib/chapters";
+import { eventChapterNames, homeChapterOption, loadChapters, NOT_LOCAL_CHAPTER } from "@/lib/chapters";
 import type { VolunteerStatus } from "@/lib/volunteers";
 import { todayInZone } from "@/lib/format-date";
 import {
@@ -23,6 +23,10 @@ export const maxDuration = 300;
 
 /** "All chapters" in the switcher (admins). */
 const ALL = "all";
+/** Admins: people whose home chapter is "No local chapter" (any spelling). */
+const NOT_LOCAL = "not-local";
+/** Admins: people with no home chapter, or one that isn't a chapter. */
+const UNASSIGNED = "unassigned";
 
 type MembersSearchParams = { chapter?: string; view?: string };
 
@@ -65,7 +69,7 @@ async function MembersLoader({ searchParams }: { searchParams: Promise<MembersSe
   if (!userId) redirect("/auth/login");
 
   const [{ data: profile }, { data: myChapters }, { data: settingsRow }, chapters] = await Promise.all([
-    supabase.from("profiles").select("role").eq("id", userId).maybeSingle(),
+    supabase.from("profiles").select("role, led_chapters").eq("id", userId).maybeSingle(),
     supabase.rpc("my_member_chapters"),
     supabase.from("app_settings").select("*").maybeSingle(),
     loadChapters(supabase),
@@ -80,14 +84,29 @@ async function MembersLoader({ searchParams }: { searchParams: Promise<MembersSe
   const selected =
     isAdmin && (requested === ALL || !requested)
       ? ALL
+      : isAdmin && (requested === NOT_LOCAL || requested === UNASSIGNED)
+        ? requested
       : requested && visible.includes(requested)
         ? requested
         : visible[0];
 
+  // Names open the person's page: admins' editable one, or a chapter lead's
+  // read-only one for a chapter they lead (member_details checks it again).
+  const ledChapters = profile?.role === "chapter_lead" ? ((profile.led_chapters as string[] | null) ?? []) : [];
+  const profileBase = isAdmin
+    ? "/protected/admin/people/"
+    : ledChapters.includes(selected)
+      ? "/protected/members/"
+      : null;
+
+  // No local chapter and Unassigned are everyone's list, picked down here:
+  // older spellings and chapters that no longer exist can't be matched by
+  // name in the database.
+  const everyone = selected === ALL || selected === NOT_LOCAL || selected === UNASSIGNED;
   const [{ data, error }, adminTags] = await Promise.all([
     supabase.rpc("members_list", {
-      p_chapter: selected === ALL ? null : selected,
-      p_all: selected === ALL,
+      p_chapter: everyone ? null : selected,
+      p_all: everyone,
     }),
     isAdmin ? loadPersonTags(supabase) : null,
   ]);
@@ -95,7 +114,12 @@ async function MembersLoader({ searchParams }: { searchParams: Promise<MembersSe
 
   const settings = memberSettingsFrom(settingsRow as Record<string, unknown> | null);
   const today = todayInZone("America/Denver");
-  const members = ((data ?? []) as MemberStats[]).map((row) => describeMember(row, settings, today));
+  const homeOf = (row: MemberStats) => homeChapterOption(row.chapter, chapters);
+  const members = ((data ?? []) as MemberStats[])
+    .filter((row) =>
+      selected === NOT_LOCAL ? homeOf(row) === NOT_LOCAL_CHAPTER : selected === UNASSIGNED ? homeOf(row) === "" : true,
+    )
+    .map((row) => describeMember(row, settings, today));
   const photos = Object.fromEntries(await loadPhotoUrls(supabase, members.map((m) => m.user_id)));
 
   return (
@@ -108,10 +132,13 @@ async function MembersLoader({ searchParams }: { searchParams: Promise<MembersSe
         photos={photos}
         today={today}
         view={view}
-        chapterOptions={isAdmin ? [ALL, ...allChapterNames] : visible}
+        chapterOptions={isAdmin ? [ALL, ...allChapterNames, NOT_LOCAL, UNASSIGNED] : visible}
+        chapterLabels={{ [ALL]: "All chapters", [NOT_LOCAL]: NOT_LOCAL_CHAPTER, [UNASSIGNED]: "Unassigned" }}
         selected={selected}
         allValue={ALL}
+        mixedChapters={everyone}
         isAdmin={isAdmin}
+        profileBase={profileBase}
         chapterNames={allChapterNames}
         tags={adminTags?.tags ?? null}
         roleTypeNames={adminTags?.roleTypeNames ?? []}
@@ -129,9 +156,8 @@ async function MembersLoader({ searchParams }: { searchParams: Promise<MembersSe
 
 /**
  * Members: who needs outreach, and everyone whose home chapter is a chapter,
- * with how engaged they are and who last reached out (lib/members.ts). For admins, chapter leads
- * (the chapters they lead) and the chapter leadership team (their home
- * chapter); the database enforces it (members_list). Not the participant
+ * with how engaged they are and who last reached out (lib/members.ts). For admins and chapter leads
+ * (the chapters they lead); the database enforces it (members_list). Not the participant
  * directory, which is a separate, opt-in idea.
  *
  * Admins also manage people here: Add a person (volunteer or site role),

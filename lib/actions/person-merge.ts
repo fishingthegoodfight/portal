@@ -3,7 +3,7 @@
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { requireAdmin } from "@/lib/admin/require-admin";
-import { formatPhoneNumber } from "@/lib/phone";
+import { searchPeople } from "@/lib/people-search";
 import { sendMergedAccountsEmail } from "@/lib/email/send";
 import { getSiteUrl } from "@/lib/site-url";
 import { emailWaitlistOffersByEvent, type EventOfferedSpot } from "@/lib/waitlist";
@@ -180,40 +180,10 @@ export async function searchMergeCandidatesAction(
   const gate = await requireAdmin(supabase);
   if ("error" in gate) return { ok: false, error: gate.error };
 
-  // Characters that mean something in a PostgREST filter, or in LIKE.
-  const q = query.replace(/[,()*%_\\]/g, " ").trim();
-  if (q.length < 2) return { ok: true, people: [] };
-  const words = q.split(/\s+/).filter(Boolean);
-  const filters = [
-    `first_name.ilike.%${q}%`,
-    `last_name.ilike.%${q}%`,
-    `email.ilike.%${q}%`,
-    // "Jane Smith": first and last name.
-    ...(words.length >= 2
-      ? [`and(first_name.ilike.%${words[0]}%,last_name.ilike.%${words.slice(1).join(" ")}%)`]
-      : []),
-  ];
-  const columns = "id, first_name, last_name, email, phone, chapter";
-  // Phones are stored formatted ("(303) 555-0100"), and the parentheses
-  // can't go inside .or(), so a number is its own query.
-  const digits = q.replace(/\D/g, "");
-  const [byText, byPhone] = await Promise.all([
-    supabase.from("profiles").select(columns).or(filters.join(",")).neq("id", excludeId).limit(10),
-    digits.length >= 3 && digits.length === q.replace(/[\s().-]/g, "").length
-      ? supabase.from("profiles").select(columns).ilike("phone", `%${formatPhoneNumber(digits)}%`).neq("id", excludeId).limit(10)
-      : Promise.resolve({ data: [], error: null }),
-  ]);
-  const error = byText.error ?? byPhone.error;
-  if (error) return { ok: false, error: error.message };
-  const rows = new Map([...(byText.data ?? []), ...(byPhone.data ?? [])].map((p) => [p.id as string, p]));
+  const found = await searchPeople(supabase, query, excludeId);
+  if ("error" in found) return { ok: false, error: found.error };
   return {
     ok: true,
-    people: [...rows.values()].slice(0, 10).map((p) => ({
-      id: p.id as string,
-      name: [p.first_name, p.last_name].filter(Boolean).join(" ") || (p.email as string) || "Unnamed",
-      email: (p.email as string | null) ?? "",
-      phone: (p.phone as string | null) ?? null,
-      chapter: (p.chapter as string | null) ?? null,
-    })),
+    people: found.people.map(({ id, name, email, phone, chapter }) => ({ id, name, email, phone, chapter })),
   };
 }

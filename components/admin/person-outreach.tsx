@@ -6,6 +6,7 @@ import { agoLabel, outcomeLabel, TOUCH_TYPE_LABELS, type TouchType } from "@/lib
 import { formatCertDate } from "@/lib/certifications";
 import { LogOutreachForm } from "@/components/log-outreach-form";
 import { Button } from "@/components/ui/button";
+import { ShowMoreList } from "@/components/person/show-more";
 
 export type OutreachEntry = {
   id: number;
@@ -16,8 +17,9 @@ export type OutreachEntry = {
   outcome: string | null;
 };
 
-/** The contact profile's outreach: Log outreach, then every logged one,
- * newest first. Logged outreach can't be edited or deleted. */
+/** A member's outreach: Log outreach, then the latest few logged, newest
+ * first, with the rest behind "Show all". Logged outreach can't be edited
+ * or deleted. Admins and chapter leads alike. */
 export function PersonOutreach({
   memberId,
   today,
@@ -40,8 +42,10 @@ export function PersonOutreach({
       {entries.length === 0 ? (
         <p className="text-muted-foreground">No outreach logged yet.</p>
       ) : (
-        <ul className="flex flex-col divide-y">
-          {entries.map((e) => (
+        <ShowMoreList
+          initial={3}
+          className="flex flex-col divide-y"
+          items={entries.map((e) => (
             <li key={e.id} className="py-2">
               <span className="font-medium">{formatCertDate(e.on)}</span>
               <span className="text-muted-foreground">
@@ -52,7 +56,7 @@ export function PersonOutreach({
               {e.note && <span className="block whitespace-pre-line">{e.note}</span>}
             </li>
           ))}
-        </ul>
+        />
       )}
     </div>
   );

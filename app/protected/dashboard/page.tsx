@@ -27,8 +27,7 @@ async function DashboardLoader({ searchParams }: { searchParams: Promise<Dashboa
   const userId = claims?.claims?.sub as string | undefined;
   if (!userId) redirect("/auth/login");
 
-  // Admins: everything. Chapter leads (and the chapter leadership team, as
-  // in Members): the whole organization's figures and their own chapters,
+  // Admins: everything. Chapter leads: the whole organization's figures and their own chapters,
   // never another chapter's or a region's.
   const [{ data: profile }, { data: myChapters }] = await Promise.all([
     supabase.from("profiles").select("role").eq("id", userId).maybeSingle(),

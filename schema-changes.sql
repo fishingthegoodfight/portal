@@ -23803,3 +23803,343 @@ commit;
 -- Expect 2 rows (offset_minutes, integer):
 --   select table_name, column_name, data_type from information_schema.columns
 --    where table_schema = 'public' and column_name = 'offset_minutes' order by 1;
+
+
+-- =============================================================================
+-- 2026-12-15 — Chapter leads are the chapter leadership team; member pages
+-- for chapter leads; attendance is actual attendance, retreats included
+-- =============================================================================
+-- Chapter lead (profiles.role, led_chapters) is now the one way someone
+-- gets a chapter's leader access. The "Chapter leadership team" tick on
+-- volunteer role types, which also let approved volunteers see Members for
+-- their home chapter, was never used and goes: my_member_chapters() is
+-- just the chapters a lead leads. Admins add and remove each chapter's
+-- leads on Members → Team & access as the team changes each year.
+--
+-- A chapter lead can open the page of anyone whose home chapter they lead
+-- (from Members): contact details, address, emergency contacts, dietary
+-- needs, fly fishing experience and gear sizes, outreach, and attendance.
+-- Read-only for them; editing, waivers, the health form, the volunteer
+-- record and site roles stay with admins.
+--
+-- Profiles and RSVPs aren't opened up for this: a lead could otherwise read
+-- far more than these columns. SECURITY DEFINER functions instead, each
+-- checking can_view_member_details():
+--
+-- 0. my_member_chapters(): chapter leads' led_chapters only.
+-- 1. can_view_member_details(person): admins, or an active chapter lead
+--    whose led_chapters include the person's home chapter.
+-- 2. member_details(person): just the columns the page shows, as jsonb, or
+--    null if the caller may not see them.
+-- 3. member_attendance(person): their actual attendance, for admins and
+--    leads alike, from every chapter, cancelled events left out:
+--      - events: a checked-in RSVP or volunteer shift (imported ones
+--        included), or a confirmed upcoming one;
+--      - retreats: a confirmed registration, or a confirmed retreat
+--        volunteer assignment (retreats have no check-in).
+--    No-shows, cancellations, waitlist places and unpaid holds aren't
+--    returned at all.
+-- 4. members_list(): Members counts retreat attendance the same way (so a
+--    live retreat moves someone's band, last seen and "Needs outreach").
+--
+-- No new tables, so no new table grants. Safe to re-run. One transaction.
+-- RUN THIS BEFORE the code deploys: the person page reads member_attendance.
+-- The column drop at the very end is separate: run it AFTER the deploy.
+-- =============================================================================
+begin;
+
+-- ---- 0. Members access: chapter leads only ------------------------------------------
+create or replace function public.my_member_chapters()
+returns text[]
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select coalesce(array_agg(distinct c) filter (where nullif(btrim(c), '') is not null), '{}'::text[])
+    from public.profiles p, unnest(p.led_chapters) as c
+   where p.id = auth.uid() and p.role = 'chapter_lead' and p.access_removed_at is null;
+$function$;
+
+revoke all on function public.my_member_chapters() from public, anon;
+grant execute on function public.my_member_chapters() to authenticated;
+
+-- ---- 1. Who may see a member's page -------------------------------------------------
+create or replace function public.can_view_member_details(p_user_id uuid)
+returns boolean
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select auth.uid() is not null and (
+    public.is_admin()
+    or exists (
+      select 1
+        from public.profiles me
+        join public.profiles p on p.id = p_user_id
+       where me.id = auth.uid()
+         and me.role = 'chapter_lead'
+         and me.access_removed_at is null
+         and nullif(btrim(p.chapter), '') is not null
+         and p.chapter = any(me.led_chapters)
+    )
+  );
+$function$;
+
+revoke all on function public.can_view_member_details(uuid) from public, anon;
+grant execute on function public.can_view_member_details(uuid) to authenticated;
+
+-- ---- 2. The details ---------------------------------------------------------------
+create or replace function public.member_details(p_user_id uuid)
+returns jsonb
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select jsonb_build_object(
+           'first_name', p.first_name,
+           'last_name', p.last_name,
+           'email', p.email,
+           'phone', p.phone,
+           'chapter', p.chapter,
+           'role', p.role,
+           'address_line1', p.address_line1,
+           'address_line2', p.address_line2,
+           'city', p.city,
+           'state', p.state,
+           'postal_code', p.postal_code,
+           'emergency_contact', p.emergency_contact,
+           'emergency_phone', p.emergency_phone,
+           'emergency_contact_relationship', p.emergency_contact_relationship,
+           'emergency_contact_2', p.emergency_contact_2,
+           'emergency_phone_2', p.emergency_phone_2,
+           'emergency_contact_2_relationship', p.emergency_contact_2_relationship,
+           'dietary_notes', p.dietary_notes,
+           'fly_fishing_experience', p.fly_fishing_experience,
+           'casting_hand', p.casting_hand,
+           'needs_boots', p.needs_boots,
+           'boot_size', p.boot_size,
+           'needs_waders', p.needs_waders,
+           'wader_size', p.wader_size,
+           'needs_rod_reel', p.needs_rod_reel
+         )
+    from public.profiles p
+   where p.id = p_user_id
+     and public.can_view_member_details(p_user_id);
+$function$;
+
+revoke all on function public.member_details(uuid) from public, anon;
+grant execute on function public.member_details(uuid) to authenticated;
+
+-- ---- 3. Attendance ----------------------------------------------------------------
+create or replace function public.member_attendance(p_user_id uuid)
+returns table (
+  kind text,
+  event_id bigint,
+  event_name text,
+  starts_at timestamptz,
+  timezone text,
+  chapter text,
+  volunteer_role text,
+  imported boolean,
+  upcoming boolean
+)
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select 'rsvp'::text, e.id::bigint, e.name::text, e.starts_at, e.timezone::text, e.chapter::text,
+         null::text, r.imported_at is not null, e.starts_at > now()
+    from public.rsvps r
+    join public.events e on e.id = r.event_id
+   where r.user_id = p_user_id
+     and public.can_view_member_details(p_user_id)
+     and r.status = 'confirmed'
+     and e.status is distinct from 'cancelled'
+     and (r.checked_in_at is not null or e.starts_at > now())
+  union all
+  select 'shift'::text, e.id::bigint, e.name::text, e.starts_at, e.timezone::text, e.chapter::text,
+         vo.role::text, s.imported_at is not null, e.starts_at > now()
+    from public.volunteer_signups s
+    join public.volunteer_opportunities vo on vo.id = s.opportunity_id
+    join public.events e on e.id = vo.event_id
+   where s.user_id = p_user_id
+     and public.can_view_member_details(p_user_id)
+     and s.status = 'confirmed'
+     and e.status is distinct from 'cancelled'
+     and (s.checked_in_at is not null or e.starts_at > now())
+  union all
+  -- Retreats: a confirmed registration. Retreats have no check-in, so a
+  -- confirmed registration on a retreat that has started is attendance; a
+  -- cancelled one, a waitlist place or an unpaid hold never shows.
+  select 'retreat'::text, e.id::bigint, e.name::text, e.starts_at, e.timezone::text, e.chapter::text,
+         null::text, false, e.starts_at > now()
+    from public.retreat_registrations rr
+    join public.events e on e.id = rr.event_id
+   where rr.user_id = p_user_id
+     and public.can_view_member_details(p_user_id)
+     and rr.status = 'confirmed'
+     and e.status is distinct from 'cancelled'
+  union all
+  -- Retreat volunteers: an assignment they confirmed.
+  select 'retreat_staff'::text, e.id::bigint, e.name::text, e.starts_at, e.timezone::text, e.chapter::text,
+         rt.name::text, false, e.starts_at > now()
+    from public.retreat_volunteer_assignments a
+    join public.events e on e.id = a.event_id
+    join public.volunteer_role_types rt on rt.id = a.role_type_id
+   where a.user_id = p_user_id
+     and public.can_view_member_details(p_user_id)
+     and a.status = 'confirmed'
+     and e.status is distinct from 'cancelled';
+$function$;
+
+revoke all on function public.member_attendance(uuid) from public, anon;
+grant execute on function public.member_attendance(uuid) to authenticated;
+
+-- ---- 4. Members counts retreats -----------------------------------------------------
+-- members_list as it was (the 2026-10-08 "Members: the weekly outreach
+-- email" entry), with retreats added to attendance: a confirmed
+-- registration or confirmed volunteer assignment on a retreat that has
+-- started. So engagement bands, first/last seen, check-in counts and
+-- "Needs outreach" count a live retreat like an event check-in.
+create or replace function public.members_list(p_chapter text, p_all boolean default false)
+returns table (
+  user_id uuid,
+  first_name text,
+  last_name text,
+  email text,
+  phone text,
+  chapter text,
+  first_seen date,
+  last_seen date,
+  last_seen_event text,
+  total_checkins integer,
+  checkins_6mo integer,
+  checkins_6mo_before_last integer,
+  last_touch_on date,
+  last_touch_type text,
+  last_touch_by text,
+  last_touch_note text,
+  touches_since_seen date[]
+)
+language plpgsql
+security definer
+set search_path to 'public'
+stable
+as $function$
+begin
+  -- The service role (the weekly outreach email, run by the daily cron) may
+  -- read any chapter. The role comes from the signed JWT, so it can't be
+  -- claimed by a signed-in user.
+  if coalesce(auth.jwt() ->> 'role', '') = 'service_role' then
+    null;
+  elsif p_all then
+    if not public.is_admin() then
+      raise exception 'Not allowed' using errcode = '42501';
+    end if;
+  elsif not (public.is_admin() or p_chapter = any(public.my_member_chapters())) then
+    raise exception 'Not allowed' using errcode = '42501';
+  end if;
+
+  return query
+    with scope as (
+      select p.*
+        from public.profiles p
+       where p.access_removed_at is null
+         and (p_all or p.chapter = p_chapter)
+    ),
+    att as (
+      select r.user_id, e.id as event_id, e.name, (e.starts_at at time zone e.timezone)::date as on_date
+        from public.rsvps r
+        join public.events e on e.id = r.event_id
+       where r.user_id in (select s.id from scope s)
+         and r.status = 'confirmed' and r.checked_in_at is not null
+         and e.starts_at <= now() and coalesce(e.status, 'scheduled') <> 'cancelled'
+      union
+      select s.user_id, e.id, e.name, (e.starts_at at time zone e.timezone)::date
+        from public.volunteer_signups s
+        join public.volunteer_opportunities vo on vo.id = s.opportunity_id
+        join public.events e on e.id = vo.event_id
+       where s.user_id in (select sc.id from scope sc)
+         and s.status = 'confirmed' and s.checked_in_at is not null
+         and e.starts_at <= now() and coalesce(e.status, 'scheduled') <> 'cancelled'
+      union
+      -- Retreats have no check-in: a confirmed registration on a retreat
+      -- that has started counts, as on the person's page (member_attendance).
+      select rr.user_id, e.id, e.name, (e.starts_at at time zone e.timezone)::date
+        from public.retreat_registrations rr
+        join public.events e on e.id = rr.event_id
+       where rr.user_id in (select sc.id from scope sc)
+         and rr.status = 'confirmed'
+         and e.starts_at <= now() and coalesce(e.status, 'scheduled') <> 'cancelled'
+      union
+      select a.user_id, e.id, e.name, (e.starts_at at time zone e.timezone)::date
+        from public.retreat_volunteer_assignments a
+        join public.events e on e.id = a.event_id
+       where a.user_id in (select sc.id from scope sc)
+         and a.status = 'confirmed'
+         and e.starts_at <= now() and coalesce(e.status, 'scheduled') <> 'cancelled'
+    ),
+    per_event as (
+      select a.user_id, a.event_id, min(a.name) as name, min(a.on_date) as on_date
+        from att a group by a.user_id, a.event_id
+    ),
+    stats as (
+      select pe.user_id,
+             min(pe.on_date) as first_seen,
+             max(pe.on_date) as last_seen,
+             count(*)::int as total,
+             count(*) filter (where pe.on_date > (now() at time zone 'America/Denver')::date - 182)::int as six_months
+        from per_event pe group by pe.user_id
+    )
+    select sc.id,
+           sc.first_name,
+           sc.last_name,
+           sc.email,
+           sc.phone,
+           sc.chapter,
+           st.first_seen,
+           st.last_seen,
+           (select pe.name from per_event pe where pe.user_id = sc.id order by pe.on_date desc, pe.event_id desc limit 1),
+           coalesce(st.total, 0),
+           coalesce(st.six_months, 0),
+           coalesce((select count(*)::int from per_event pe
+                      where pe.user_id = sc.id and pe.on_date > st.last_seen - 182), 0),
+           t.touched_on,
+           t.touch_type,
+           t.logged_by_name,
+           t.note,
+           coalesce((select array_agg(mt.touched_on order by mt.touched_on desc)
+                       from public.member_touches mt
+                      where mt.member_id = sc.id and mt.touched_on >= st.last_seen), '{}'::date[])
+      from scope sc
+      left join stats st on st.user_id = sc.id
+      left join lateral (
+        select mt.touched_on, mt.touch_type, mt.logged_by_name, mt.note
+          from public.member_touches mt
+         where mt.member_id = sc.id
+         order by mt.touched_on desc, mt.created_at desc
+         limit 1
+      ) t on true;
+end $function$;
+
+revoke all on function public.members_list(text, boolean) from public, anon;
+grant execute on function public.members_list(text, boolean) to authenticated;
+grant execute on function public.members_list(text, boolean) to service_role;
+
+commit;
+
+-- Check (read-only). Expect 4 rows:
+--   select proname from pg_proc
+--    where proname in ('my_member_chapters', 'can_view_member_details', 'member_details', 'member_attendance')
+--      and pronamespace = 'public'::regnamespace order by 1;
+
+
+-- =============================================================================
+-- AFTER the code has deployed: the unused tick's column. (Before, the
+-- running site still reads it.)
+-- =============================================================================
+-- alter table public.volunteer_role_types drop column if exists leadership_team;

@@ -65,7 +65,7 @@ async function HeaderContent() {
     supabase.from("profiles").select("role, first_name, last_name, photo_path").eq("id", userId).maybeSingle(),
     supabase.from("volunteers").select("user_id").eq("user_id", userId).maybeSingle(),
     supabase.rpc("has_event_admin_access"),
-    // Members: admins, chapter leads, and the chapter leadership team.
+    // Members: admins and chapter leads.
     supabase.rpc("my_member_chapters"),
   ]);
   const items: NavItem[] = [

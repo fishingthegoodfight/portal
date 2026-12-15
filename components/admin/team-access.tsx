@@ -5,6 +5,7 @@ import {
   type RolePerson,
 } from "@/components/admin/roles-manager";
 import type { Role } from "@/lib/roles";
+import { ChapterLeads } from "@/components/admin/chapter-leads";
 import { eventChapterNames, loadChapters } from "@/lib/chapters";
 
 const PERSON_COLUMNS =
@@ -61,7 +62,8 @@ function toRemoval(row: RemovalLogRow): RemovalLogEntry {
 }
 
 /**
- * Members → Team & access (admins only): everyone who's an admin or chapter
+ * Members → Team & access (admins only): each chapter's leads, to add and
+ * remove as the leadership team changes; then everyone who's an admin or chapter
  * lead or has either sensitive-data flag, everyone whose access is removed,
  * and the removal history.
  */
@@ -121,6 +123,17 @@ export async function TeamAccess() {
           says what it grants them.
         </p>
       </div>
+      <ChapterLeads
+        chapters={eventChapterNames(chapters)}
+        leads={((staff ?? []) as PersonRow[])
+          .filter((p) => p.role === "chapter_lead")
+          .map((p) => ({
+            id: p.id,
+            name: [p.first_name, p.last_name].filter(Boolean).join(" "),
+            email: p.email ?? "",
+            ledChapters: p.led_chapters ?? [],
+          }))}
+      />
       <RolesManager
         currentUserId={(claims?.claims.sub as string | undefined) ?? ""}
         staff={((staff ?? []) as PersonRow[]).map(toPerson)}

@@ -1,5 +1,7 @@
 "use client";
 
+import { currentHomeChapterName, NOT_LOCAL_CHAPTER } from "@/lib/chapters";
+
 import { PersonAvatar } from "@/components/person-avatar";
 import { initialsOf } from "@/lib/profile-photos";
 import Link from "next/link";
@@ -72,7 +74,9 @@ function matchesWho(tags: PersonTags | undefined, who: string): boolean {
  *  - Everyone: the chapter's full list, searchable, filterable by band, and
  *    for admins tagged and filterable by site role and volunteer role;
  *  - Team & access (admins): `team`, rendered by the page.
- * Admins' names open the person's page (/protected/admin/people/[id]).
+ * Names open the person's page: an admin's (/protected/admin/people/[id]),
+ * or a chapter lead's read-only one for a chapter they lead
+ * (/protected/members/[id]), as profileBase says.
  * Tick people (or "select all shown") and Email them, or email one person
  * from their row (components/email-composer.tsx). The selection stays
  * through view and filter changes; a different chapter is a new page
@@ -91,7 +95,18 @@ export function MembersView({
   roleTypeNames,
   team,
   photos,
+  profileBase,
+  chapterLabels,
+  mixedChapters,
 }: {
+  /** Switcher labels for values that aren't chapter names (All, No local
+   * chapter, Unassigned). */
+  chapterLabels: Record<string, string>;
+  /** The list spans chapters (All, No local chapter, Unassigned): rows show
+   * their chapter. */
+  mixedChapters: boolean;
+  /** Where a name links, with the person's id appended; null = no link. */
+  profileBase: string | null;
   /** Signed photo links by user id (only people the viewer may see). */
   photos: Record<string, string>;
   members: Member[];
@@ -155,15 +170,16 @@ export function MembersView({
       }
       return next;
     });
-  const chapterLabel = showAll ? "all chapters" : selected;
+  const chapterLabel = showAll ? "all chapters" : (chapterLabels[selected] ?? selected);
 
   const row = (m: Member) => (
     <MemberRow
       key={m.user_id}
       member={m}
       today={today}
-      showChapter={showAll}
+      showChapter={mixedChapters}
       isAdmin={isAdmin}
+      profileBase={profileBase}
       tags={tags?.[m.user_id]}
       photoUrl={photos[m.user_id] ?? null}
       chapterNames={chapterNames}
@@ -182,7 +198,7 @@ export function MembersView({
             <div role="group" aria-label="Chapter" className="flex flex-wrap gap-2">
               {chapterOptions.map((c) => (
                 <FilterPill key={c} href={href(c, view)} active={c === selected}>
-                  {c === allValue ? "All chapters" : c}
+                  {chapterLabels[c] ?? c}
                 </FilterPill>
               ))}
             </div>
@@ -362,8 +378,10 @@ function MemberRow({
   onTogglePicked,
   onEmail,
   photoUrl,
+  profileBase,
 }: {
   photoUrl: string | null;
+  profileBase: string | null;
   member: Member;
   today: string;
   showChapter: boolean;
@@ -379,7 +397,12 @@ function MemberRow({
   const [chapter, setChapter] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const noChapter = !m.chapter?.trim();
+  // Unassigned: no home chapter, or one that isn't a chapter (an old
+  // spelling is mapped first). Admins can set one here, and move someone
+  // with "No local chapter" into a chapter.
+  const home = currentHomeChapterName(m.chapter);
+  const notLocal = home === NOT_LOCAL_CHAPTER;
+  const unassigned = !home || (!notLocal && !chapterNames.includes(home));
 
   const saveChapter = async () => {
     if (!chapter) return;
@@ -399,8 +422,8 @@ function MemberRow({
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
         <div className="flex min-w-0 flex-col gap-0.5 [overflow-wrap:anywhere]">
           <span className="flex flex-wrap items-center gap-2">
-            {isAdmin ? (
-              <Link href={`/protected/admin/people/${m.user_id}`} className="font-medium hover:underline">
+            {profileBase ? (
+              <Link href={`${profileBase}${m.user_id}`} className="font-medium hover:underline">
                 {m.name}
               </Link>
             ) : (
@@ -414,7 +437,8 @@ function MemberRow({
                 {tags.volunteer.status !== "approved" && ` · ${VOLUNTEER_STATUS_LABELS[tags.volunteer.status]}`}
               </Badge>
             )}
-            {showChapter && !noChapter && <ChapterTag chapter={m.chapter as string} />}
+            {showChapter && m.chapter?.trim() && <ChapterTag chapter={m.chapter} />}
+            {showChapter && !m.chapter?.trim() && <Badge variant="outline">No chapter</Badge>}
           </span>
           {tags?.volunteer && tags.volunteer.roles.length > 0 && (
             <span className="text-muted-foreground">{tags.volunteer.roles.join(", ")}</span>
@@ -459,10 +483,10 @@ function MemberRow({
         )}
       </div>
 
-      {isAdmin && noChapter && (
+      {isAdmin && (unassigned || notLocal) && (
         <div className="flex flex-wrap items-center gap-2">
           <Select value={chapter} onChange={(e) => setChapter(e.target.value)} aria-label="Home chapter" className="w-auto">
-            <option value="">Set home chapter…</option>
+            <option value="">{notLocal ? "Move to a chapter…" : "Set home chapter…"}</option>
             {chapterNames.map((c) => (
               <option key={c} value={c}>
                 {c}

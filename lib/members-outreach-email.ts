@@ -84,54 +84,23 @@ const personOf = (p: Record<string, unknown>): OutreachCandidate | null => {
 
 /**
  * Who can be picked for each chapter: the people who can open it on
- * Members (my_member_chapters): its chapter leads, and anyone approved for
- * a "Chapter leadership team" role type whose home chapter it is. Access
- * not removed, with an email. Sorted by name.
+ * Members (my_member_chapters), i.e. its chapter leads. Access not
+ * removed, with an email. Sorted by name.
  */
 export async function loadOutreachCandidates(client: SupabaseClient): Promise<Map<string, OutreachCandidate[]>> {
   const byChapter = new Map<string, OutreachCandidate[]>();
-  const add = (chapter: string, person: OutreachCandidate) => {
-    const list = byChapter.get(chapter) ?? [];
-    if (!list.some((c) => c.userId === person.userId)) byChapter.set(chapter, [...list, person]);
-  };
-
-  const [{ data: leads, error }, { data: teamTypes }] = await Promise.all([
-    client
-      .from("profiles")
-      .select("id, email, first_name, last_name, led_chapters")
-      .eq("role", "chapter_lead")
-      .is("access_removed_at", null),
-    client.from("volunteer_role_types").select("id").eq("leadership_team", true),
-  ]);
+  const { data: leads, error } = await client
+    .from("profiles")
+    .select("id, email, first_name, last_name, led_chapters")
+    .eq("role", "chapter_lead")
+    .is("access_removed_at", null);
   if (error) throw new Error(`loading chapter leads: ${error.message}`);
   for (const p of leads ?? []) {
     const person = personOf(p);
-    if (person) for (const chapter of (p.led_chapters as string[] | null) ?? []) add(chapter, person);
-  }
-
-  const typeIds = (teamTypes ?? []).map((t) => t.id as number);
-  if (typeIds.length > 0) {
-    const { data: approvals } = await client
-      .from("volunteer_role_approvals")
-      .select("volunteer_id")
-      .in("role_type_id", typeIds)
-      .is("revoked_at", null);
-    const ids = [...new Set((approvals ?? []).map((a) => a.volunteer_id as string))];
-    if (ids.length > 0) {
-      const [{ data: volunteers }, { data: profiles }] = await Promise.all([
-        client.from("volunteers").select("user_id").in("user_id", ids).eq("status", "approved"),
-        client
-          .from("profiles")
-          .select("id, email, first_name, last_name, chapter")
-          .in("id", ids)
-          .is("access_removed_at", null),
-      ]);
-      const approved = new Set((volunteers ?? []).map((v) => v.user_id as string));
-      for (const p of profiles ?? []) {
-        const person = personOf(p);
-        const chapter = ((p.chapter as string | null) ?? "").trim();
-        if (person && chapter && approved.has(p.id as string)) add(chapter, person);
-      }
+    if (!person) continue;
+    for (const chapter of (p.led_chapters as string[] | null) ?? []) {
+      const list = byChapter.get(chapter) ?? [];
+      if (!list.some((c) => c.userId === person.userId)) byChapter.set(chapter, [...list, person]);
     }
   }
   for (const list of byChapter.values()) list.sort((a, b) => a.name.localeCompare(b.name));
