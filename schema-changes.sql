@@ -24143,3 +24143,108 @@ commit;
 -- running site still reads it.)
 -- =============================================================================
 -- alter table public.volunteer_role_types drop column if exists leadership_team;
+
+
+-- =============================================================================
+-- 2026-12-15 — Retreat welcome calls; references in the digest only once overdue
+-- =============================================================================
+-- Every retreat registration gets a welcome call. The admin digest lists
+-- yesterday's registrations (new, waitlist, unfinished checkouts,
+-- cancellations) and, every day until it's done, each registration still
+-- waiting on its call.
+--
+-- 1. retreat_registrations.welcome_call_at / welcome_call_by: when the call
+--    was made, and by whom (null = not yet). welcome_call_needed is false
+--    for everything registered before today, so the digest doesn't list
+--    everyone who ever registered.
+-- 2. A trigger on member_touches: logging outreach on someone (Members or
+--    their page) as a call where you talked or left a message, or an
+--    in-person conversation, marks every live registration of theirs still
+--    waiting on a welcome call as done. Texts and emails don't count.
+-- 3. admin_set_welcome_call(registration, done): an admin marks one done
+--    (or not done) by hand, for a call that wasn't logged as outreach.
+--
+-- Existing table, existing grants: the new columns are covered by the
+-- grants it already has (authenticated can only select). Safe to re-run.
+-- One transaction. RUN THIS BEFORE the code deploys.
+-- =============================================================================
+begin;
+
+-- ---- 1. Columns ---------------------------------------------------------------------
+alter table public.retreat_registrations
+  add column if not exists welcome_call_needed boolean not null default true,
+  add column if not exists welcome_call_at timestamptz,
+  add column if not exists welcome_call_by uuid references public.profiles(id) on delete set null;
+
+-- Everything registered before today (Denver) is history: no call owed.
+update public.retreat_registrations
+   set welcome_call_needed = false
+ where welcome_call_needed
+   and welcome_call_at is null
+   and registered_at < ((now() at time zone 'America/Denver')::date)::timestamp at time zone 'America/Denver';
+
+create index if not exists retreat_registrations_welcome_call_idx
+  on public.retreat_registrations (registered_at)
+  where welcome_call_needed and welcome_call_at is null;
+
+-- ---- 2. Logged outreach marks the call done -------------------------------------------------
+create or replace function public.member_touches_welcome_call()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+begin
+  if (new.touch_type = 'call' and new.outcome in ('reached', 'message'))
+     or new.touch_type = 'in_person' then
+    update public.retreat_registrations
+       set welcome_call_at = now(), welcome_call_by = new.logged_by
+     where user_id = new.member_id
+       and welcome_call_needed
+       and welcome_call_at is null
+       and status in ('pending_payment', 'confirmed', 'waitlisted', 'offered');
+  end if;
+  return new;
+end $function$;
+
+revoke all on function public.member_touches_welcome_call() from public, anon, authenticated;
+
+drop trigger if exists member_touches_welcome_call on public.member_touches;
+create trigger member_touches_welcome_call
+  after insert on public.member_touches
+  for each row execute function public.member_touches_welcome_call();
+
+-- ---- 3. By hand -------------------------------------------------------------------------------
+create or replace function public.admin_set_welcome_call(p_registration_id bigint, p_done boolean)
+returns void
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+begin
+  if not public.is_admin() then
+    raise exception 'Only an admin can change a welcome call' using errcode = '42501';
+  end if;
+  update public.retreat_registrations
+     set welcome_call_needed = true,
+         welcome_call_at = case when p_done then coalesce(welcome_call_at, now()) else null end,
+         welcome_call_by = case when p_done then coalesce(welcome_call_by, auth.uid()) else null end
+   where id = p_registration_id;
+  if not found then
+    raise exception 'No such registration' using errcode = 'P0002';
+  end if;
+end $function$;
+
+revoke all on function public.admin_set_welcome_call(bigint, boolean) from public, anon;
+grant execute on function public.admin_set_welcome_call(bigint, boolean) to authenticated;
+
+commit;
+
+-- Check (read-only). Expect 3 rows (the new columns):
+--   select column_name, data_type from information_schema.columns
+--    where table_schema = 'public' and table_name = 'retreat_registrations'
+--      and column_name like 'welcome_call%' order by 1;
+-- How many are owed a call right now (registered today, not called):
+--   select count(*) from public.retreat_registrations
+--    where welcome_call_needed and welcome_call_at is null
+--      and status in ('pending_payment', 'confirmed', 'waitlisted', 'offered');

@@ -38,6 +38,7 @@ export async function MemberProfile({
   canEdit,
   managedEventIds,
   badges,
+  beforeOutreach,
   children,
 }: {
   supabase: SupabaseServerClient;
@@ -51,6 +52,9 @@ export async function MemberProfile({
   managedEventIds: Set<number> | null;
   /** Extra badges beside the name (site role, access removed). */
   badges?: ReactNode;
+  /** Between the header and Outreach (admins: their retreat registrations,
+   * for the welcome call). */
+  beforeOutreach?: ReactNode;
   /** Admin-only sections, after the details. */
   children?: ReactNode;
 }) {
@@ -173,6 +177,8 @@ export async function MemberProfile({
           )}
         </div>
       </div>
+
+      {beforeOutreach}
 
       {/* ---- Outreach ---- */}
       <Card id="outreach" className="scroll-mt-24">

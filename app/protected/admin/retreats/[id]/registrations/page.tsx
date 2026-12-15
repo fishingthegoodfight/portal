@@ -338,6 +338,17 @@ async function RegistrationsLoader({ params }: { params: Promise<{ id: string }>
                               {r.cancel_requested_at && r.status !== "cancelled" && (
                                 <div className="text-xs font-medium text-red-700 dark:text-red-400">Asked to cancel</div>
                               )}
+                              {r.welcome_call_needed &&
+                                !r.welcome_call_at &&
+                                ["pending_payment", "confirmed", "waitlisted", "offered"].includes(r.status) &&
+                                r.user_id && (
+                                  <Link
+                                    href={`/protected/admin/people/${r.user_id}#retreats`}
+                                    className="block text-xs font-medium text-amber-700 hover:underline dark:text-amber-400"
+                                  >
+                                    Welcome call to make
+                                  </Link>
+                                )}
                             </td>
                             <td className="py-2 pr-3">
                               {r.price_label}

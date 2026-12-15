@@ -3,7 +3,8 @@ import type { AdminDigestSection } from "@/lib/email/templates";
 import { getSiteUrl } from "@/lib/site-url";
 import { formatDateInZone } from "@/lib/format-date";
 import { formatCheckDate } from "@/lib/practical-checks";
-import { denverDaysBetween, REFERENCE_MAX_REMINDERS } from "@/lib/volunteer-references";
+import { denverDaysBetween, REFERENCE_MAX_REMINDERS, REFERENCE_RESPONSE_DAYS } from "@/lib/volunteer-references";
+import { retreatRegistrationsYesterday, retreatWelcomeCallsDue } from "@/lib/retreat-call-digest";
 import { loadChapters } from "@/lib/chapters";
 import { eventYear, waiverStateForEvent } from "@/lib/waivers";
 
@@ -204,15 +205,20 @@ function referenceItem(row: OutstandingReferenceRow, extra: string) {
   };
 }
 
-/** Reference requests still out, reminders still going. Listed every day
- * until answered, replaced, or given up — this is the one that gets
- * forgotten. */
-const outstandingReferences: DigestSource = async (admin) => {
-  const rows = (await loadOutstandingReferences(admin)).filter((r) => r.gave_up_at == null);
+/** Reference requests past the date the reference was asked to answer by
+ * (REFERENCE_RESPONSE_DAYS after the request), reminders still going.
+ * Before that a request isn't listed at all: it's just waiting, and the
+ * weekly reminders take care of it. Listed every day once overdue, until
+ * answered, replaced, or given up (then it moves to "needs a replacement"). */
+const overdueReferences: DigestSource = async (admin) => {
+  const now = new Date();
+  const rows = (await loadOutstandingReferences(admin)).filter(
+    (r) => r.gave_up_at == null && denverDaysBetween(new Date(r.requested_at), now) > REFERENCE_RESPONSE_DAYS,
+  );
   return {
     section: {
-      title: "Reference requests still out",
-      intro: "Reminders go out weekly, up to three. Nothing to do yet unless you want to nudge someone yourself.",
+      title: "Overdue references",
+      intro: `Not answered within ${REFERENCE_RESPONSE_DAYS} days. Reminders go out weekly, up to ${REFERENCE_MAX_REMINDERS}; nudge them yourself if you'd like.`,
       items: rows.map((row) => referenceItem(row, "")),
     },
     markSent: async () => {},
@@ -436,6 +442,8 @@ const attendedWithoutWaiver: DigestSource = async (admin) => {
 };
 
 export const DIGEST_SOURCES: DigestSource[] = [
+  retreatRegistrationsYesterday,
+  retreatWelcomeCallsDue,
   attendedWithoutWaiver,
   readyApplications,
   screeningDecisions,
@@ -444,6 +452,6 @@ export const DIGEST_SOURCES: DigestSource[] = [
   awaitingApproval,
   pausedToRevisit,
   screenedAwaitingReferences,
-  outstandingReferences,
+  overdueReferences,
   longWaitingOnAttendance,
 ];

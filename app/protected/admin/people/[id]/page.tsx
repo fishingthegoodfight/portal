@@ -10,6 +10,7 @@ import { ROLE_LABELS, type Role } from "@/lib/roles";
 import { CollapsibleCard } from "@/components/collapsible-card";
 import { PersonRoles } from "@/components/admin/person-roles";
 import { AdminSections, MemberProfile } from "@/components/person/member-profile";
+import { RetreatsCard } from "@/components/person/retreats-card";
 import { VolunteerSection } from "./volunteer-section";
 import { Badge } from "@/components/ui/badge";
 
@@ -53,6 +54,7 @@ async function PersonLoader({ userId }: { userId: string }) {
       chapters={chapters}
       canEdit
       managedEventIds={null}
+      beforeOutreach={<RetreatsCard supabase={supabase} userId={userId} />}
       badges={
         <>
           {role !== "participant" && <Badge variant="outline">{ROLE_LABELS[role]}</Badge>}

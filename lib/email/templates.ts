@@ -1752,7 +1752,7 @@ export function referenceRequestEmail({
 }
 
 /** One section of the daily admin digest — e.g. "Applications now ready to
- * screen" or "Reference requests still out". */
+ * screen" or "Overdue references". */
 export type AdminDigestSection = {
   title: string;
   /** One line under the title, optional. */

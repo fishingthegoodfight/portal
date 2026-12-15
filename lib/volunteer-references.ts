@@ -31,7 +31,7 @@ export const REFERENCE_MAX_REMINDERS = 3;
 /** Day number (from the request) a reference is flagged as gone quiet. */
 const REFERENCE_GIVE_UP_DAY = REFERENCE_REMINDER_INTERVAL_DAYS * (REFERENCE_MAX_REMINDERS + 1);
 /** How long we ask a reference to take, for the email's "by" date. */
-const REFERENCE_RESPONSE_DAYS = 7;
+export const REFERENCE_RESPONSE_DAYS = 7;
 
 const REFERENCE_ZONE = "America/Denver";
 

@@ -57,7 +57,7 @@ export const PRECHECK_OPENS_DAYS = 21;
 export const PRECHECK_DUE_DAYS = 14;
 
 export const REGISTRATION_COLUMNS =
-  "id, event_id, user_id, status, price_option_id, custom_price_id, price_label, price_cents, true_cost_cents, donation_cents, room_request, room_request_reason, room_request_status, room_decided_at, registered_at, joined_waitlist_at, offered_at, offer_expires_at, hold_expires_at, confirmed_at, cancelled_at, cancel_note, payment_plan, payment_processing_at, payment_problem, payment_problem_at, cancel_requested_at, cancel_request_note, payment_round, share_contact";
+  "id, event_id, user_id, status, price_option_id, custom_price_id, price_label, price_cents, true_cost_cents, donation_cents, room_request, room_request_reason, room_request_status, room_decided_at, registered_at, joined_waitlist_at, offered_at, offer_expires_at, hold_expires_at, confirmed_at, cancelled_at, cancel_note, payment_plan, payment_processing_at, payment_problem, payment_problem_at, cancel_requested_at, cancel_request_note, payment_round, share_contact, welcome_call_needed, welcome_call_at";
 
 export type RegistrationRow = {
   id: number;
@@ -95,6 +95,10 @@ export type RegistrationRow = {
   payment_round: number;
   /** Said yes to sharing their contact info with the others from this retreat. */
   share_contact: boolean;
+  /** Owed a welcome call (false for registrations from before calls were
+   * tracked), and when it was made (null = not yet). */
+  welcome_call_needed: boolean;
+  welcome_call_at: string | null;
 };
 
 /** Registered but never paid, and nothing clearing: not a registration yet
