@@ -57,14 +57,18 @@ export type PersonTags = {
   /** Only when above participant. */
   role?: Exclude<Role, "participant">;
   volunteer?: { status: VolunteerStatus; roles: string[] };
+  /** In the member directory. */
+  listed?: boolean;
 };
 
 /** Everyone's "Who" filter (admins): "" for everyone, "staff", "volunteers",
- * or "role:<role type name>". */
+ * "listed" / "not_listed" (the member directory), or "role:<role type name>". */
 function matchesWho(tags: PersonTags | undefined, who: string): boolean {
   if (!who) return true;
   if (who === "staff") return tags?.role != null;
   if (who === "volunteers") return tags?.volunteer != null;
+  if (who === "listed") return tags?.listed === true;
+  if (who === "not_listed") return tags?.listed !== true;
   return tags?.volunteer?.roles.includes(who.slice("role:".length)) ?? false;
 }
 
@@ -80,7 +84,9 @@ function matchesWho(tags: PersonTags | undefined, who: string): boolean {
  * Tick people (or "select all shown") and Email them, or email one person
  * from their row (components/email-composer.tsx). The selection stays
  * through view and filter changes; a different chapter is a new page
- * (the page keys this on the chapter), so it clears.
+ * (the page keys this on the chapter), so it clears. Chapters are
+ * multi-select (Atlanta and Rome together); All, No local chapter and
+ * Unassigned stand alone. Bands are multi-select too.
  */
 export function MembersView({
   members,
@@ -89,6 +95,7 @@ export function MembersView({
   chapterOptions,
   selected,
   allValue,
+  exclusiveValues,
   isAdmin,
   chapterNames,
   tags,
@@ -120,8 +127,11 @@ export function MembersView({
   today: string;
   view: MemberView;
   chapterOptions: string[];
-  selected: string;
+  /** The chapters shown: one or more names, or one exclusive value. */
+  selected: string[];
   allValue: string;
+  /** Values that stand alone (All, No local chapter, Unassigned). */
+  exclusiveValues: string[];
   isAdmin: boolean;
   chapterNames: string[];
   /** Admins only (null otherwise): tags by user id. */
@@ -131,15 +141,29 @@ export function MembersView({
   /** The Team & access content, when that's the view. */
   team: React.ReactNode;
 }) {
-  const [band, setBand] = useState<MemberBand | null>(null);
+  const [bands, setBands] = useState<MemberBand[]>([]);
   const [who, setWho] = useState("");
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [composing, setComposing] = useState<null | { userIds: string[]; audience: string }>(null);
 
-  const showAll = selected === allValue;
-  const href = (chapter: string, v: MemberView) =>
-    filterHref("/protected/members", { chapter, view: v === "outreach" ? undefined : v });
+  const showAll = selected[0] === allValue;
+  const isExclusive = selected.length === 1 && exclusiveValues.includes(selected[0]);
+  const single = selected.length === 1 ? selected[0] : null;
+  const href = (chapters: string[], v: MemberView) =>
+    filterHref("/protected/members", {
+      chapter: chapters.length === 1 && chapters[0] === allValue ? undefined : chapters.join(","),
+      view: v === "outreach" ? undefined : v,
+    });
+  // Tapping a chapter adds or removes it; an exclusive value replaces the
+  // lot. Removing the last chapter goes back to All (admins) or stays put.
+  const toggledChapters = (c: string): string[] => {
+    if (exclusiveValues.includes(c)) return [c];
+    if (isExclusive) return [c];
+    if (!selected.includes(c)) return [...selected, c];
+    const rest = selected.filter((x) => x !== c);
+    return rest.length > 0 ? rest : chapterOptions.includes(allValue) ? [allValue] : selected;
+  };
 
   const due = useMemo(() => members.filter((m) => m.needsOutreach), [members]);
   const counts = useMemo(() => {
@@ -153,11 +177,11 @@ export function MembersView({
   const everyone = useMemo(() => {
     const q = query.trim().toLowerCase();
     return members
-      .filter((m) => !band || m.band === band)
+      .filter((m) => bands.length === 0 || bands.includes(m.band))
       .filter((m) => !tags || matchesWho(tags[m.user_id], who))
       .filter((m) => !q || [m.name, m.email, m.phone, m.chapter].join(" ").toLowerCase().includes(q))
       .sort(byName);
-  }, [members, band, query, tags, who]);
+  }, [members, bands, query, tags, who]);
 
   const shown = view === "outreach" ? due : view === "everyone" ? everyone : [];
   const allShownPicked = shown.length > 0 && shown.every((m) => picked.has(m.user_id));
@@ -177,7 +201,7 @@ export function MembersView({
       }
       return next;
     });
-  const chapterLabel = showAll ? "all chapters" : (chapterLabels[selected] ?? selected);
+  const chapterLabel = showAll ? "all chapters" : selected.map((c) => chapterLabels[c] ?? c).join(", ");
 
   const row = (m: Member) => (
     <MemberRow
@@ -206,7 +230,7 @@ export function MembersView({
             <span className="text-xs font-medium text-muted-foreground">Chapter</span>
             <div role="group" aria-label="Chapter" className="flex flex-wrap gap-2">
               {chapterOptions.map((c) => (
-                <FilterPill key={c} href={href(c, view)} active={c === selected}>
+                <FilterPill key={c} href={href(toggledChapters(c), view)} active={selected.includes(c)}>
                   {chapterLabels[c] ?? c}
                 </FilterPill>
               ))}
@@ -274,6 +298,8 @@ export function MembersView({
               <option value="">Anyone</option>
               <option value="staff">Admins and chapter leads</option>
               <option value="volunteers">Volunteers</option>
+              <option value="listed">In the member directory</option>
+              <option value="not_listed">Not in the member directory</option>
               {roleTypeNames.map((name) => (
                 <option key={name} value={`role:${name}`}>
                   Volunteers: {name}
@@ -282,11 +308,15 @@ export function MembersView({
             </Select>
           )}
           <div role="group" aria-label="Filter by band" className="flex flex-wrap gap-2">
-            <BandPill active={band == null} onClick={() => setBand(null)}>
+            <BandPill active={bands.length === 0} onClick={() => setBands([])}>
               All
             </BandPill>
             {MEMBER_BANDS.filter((b) => counts[b] > 0).map((b) => (
-              <BandPill key={b} active={band === b} onClick={() => setBand(band === b ? null : b)}>
+              <BandPill
+                key={b}
+                active={bands.includes(b)}
+                onClick={() => setBands(bands.includes(b) ? bands.filter((x) => x !== b) : [...bands, b])}
+              >
                 {BAND_LABELS[b]} ({counts[b]})
               </BandPill>
             ))}
@@ -302,10 +332,10 @@ export function MembersView({
       {view !== "team" && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
           <Link
-            href={filterHref("/protected/emails", { chapter: showAll ? undefined : selected })}
+            href={filterHref("/protected/emails", { chapter: single && !showAll ? single : undefined })}
             className="underline underline-offset-4"
           >
-            Emails sent{showAll ? "" : ` to ${selected}`}
+            Emails sent{single && !showAll ? ` to ${chapterLabels[single] ?? single}` : ""}
           </Link>
         </div>
       )}
@@ -330,7 +360,7 @@ export function MembersView({
       {composing && (
         <EmailComposer
           source="members"
-          chapter={showAll ? null : selected}
+          chapter={single && !isExclusive ? single : null}
           audience={composing.audience}
           userIds={composing.userIds}
           onClose={() => setComposing(null)}

@@ -1,4 +1,5 @@
 import { formatPhoneNumber } from "@/lib/phone";
+import { DIRECTORY_CONSENT_HELP, DIRECTORY_CONSENT_LABEL } from "@/lib/member-directory";
 
 /**
  * Catalog of optional RSVP registration sections — e.g. dietary notes today,
@@ -277,7 +278,7 @@ export const REGISTRATION_SECTIONS: RegistrationSection[] = [
   },
   {
     id: "directory",
-    title: "Participant directory",
+    title: "Member directory",
     alwaysEditable: true,
     profileOnly: true,
     fields: [
@@ -285,16 +286,15 @@ export const REGISTRATION_SECTIONS: RegistrationSection[] = [
         // Boolean column, held as "true"/"false" strings in form state like
         // every other field (see profileValueFromColumn / columnValueFromProfile).
         key: "directory_opt_in",
-        label: "Include me in the FTGF participant directory",
+        label: DIRECTORY_CONSENT_LABEL,
         type: "checkbox",
-        helpText:
-          "This publishes your name, chapter, email, and phone in a directory that is intended to be public and searchable. You can change this any time from your profile.",
+        helpText: DIRECTORY_CONSENT_HELP,
       },
     ],
     summary: (profileFields) =>
       profileFields.directory_opt_in === "true"
-        ? "Included in the directory"
-        : "Not included in the directory",
+        ? "In the member directory"
+        : "Not in the member directory",
   },
 ];
 

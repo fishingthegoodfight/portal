@@ -4,6 +4,8 @@ import { Suspense } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { homeChapterOption, loadChapters } from "@/lib/chapters";
 import { ProfileForm } from "@/components/profile-form";
+import { DirectorySettingsForm } from "@/components/directory-settings-form";
+import { directorySettingsFrom } from "@/lib/member-directory";
 import { ProfilePhotoEditor } from "@/components/profile-photo-editor";
 import { BioEditor } from "@/components/bio-editor";
 import { initialsOf, loadPhotoUrls } from "@/lib/profile-photos";
@@ -75,8 +77,8 @@ async function ProfileFormLoader({
       <h2 className="font-semibold">Your photo (optional)</h2>
       <p className="text-sm text-muted-foreground">
         Helps your chapter leaders put a name to your face. Only leaders who look after events you come to see it, never
-        the public{volunteer ? ", and if you serve on a retreat team, that retreat's participants and team" : ""}. You can
-        remove it any time.
+        the public{volunteer ? ", and if you serve on a retreat team, that retreat's participants and team" : ""}. If
+        you&apos;re in the member directory, other signed-in members see it there too. You can remove it any time.
       </p>
       <ProfilePhotoEditor
         userId={userId}
@@ -85,6 +87,10 @@ async function ProfileFormLoader({
         photoUrl={photoUrl}
         mode="self"
       />
+    </section>
+    <section id="directory" className="flex scroll-mt-20 flex-col gap-2 rounded-md border p-4">
+      <h2 className="font-semibold">Member directory</h2>
+      <DirectorySettingsForm userId={userId} initial={directorySettingsFrom(profile)} />
     </section>
     {volunteer && (
       <section className="flex flex-col gap-2 rounded-md border p-4">

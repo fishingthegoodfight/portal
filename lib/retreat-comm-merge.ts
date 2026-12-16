@@ -106,8 +106,8 @@ export const MERGE_GROUPS: MergeGroup[] = [
       },
       {
         key: "participant_roster",
-        label: "Participants who chose to share their contact info (anyone may get this)",
-        example: "Alex Rivera, (303) 555-0101, alex@example.com",
+        label: "Participants and team who chose to share their contact info (anyone may get this)",
+        example: "Alex Rivera, (303) 555-0101, alex@example.com\nDana Lee (Retreat Lead), (720) 555-0142, dana@example.com",
       },
       {
         key: "participant_list",

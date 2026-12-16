@@ -3,7 +3,12 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
-import { respondToAssignmentAction, submitSurveyAction } from "@/lib/actions/retreat-volunteers";
+import {
+  respondToAssignmentAction,
+  setAssignmentContactSharingAction,
+  setSurveyContactSharingAction,
+  submitSurveyAction,
+} from "@/lib/actions/retreat-volunteers";
 import { saveMyBioAction } from "@/lib/actions/my-bio";
 import { BioField } from "@/components/bio-editor";
 import { ProfilePhotoEditor } from "@/components/profile-photo-editor";
@@ -64,10 +69,13 @@ export function RetreatSurveyForm({
   survey,
   about = null,
   preview = false,
+  shareContact = null,
 }: {
   survey: MySurvey;
   about?: SurveyAbout | null;
   preview?: boolean;
+  /** Their answer to the roster question so far (null = not answered). */
+  shareContact?: boolean | null;
 }) {
   const router = useRouter();
   const r = survey.response;
@@ -77,6 +85,7 @@ export function RetreatSurveyForm({
   const [answers, setAnswers] = useState<Record<string, YesNo>>(r?.commitment_answers ?? {});
   const [briefings, setBriefings] = useState<BriefingAnswers>(r?.briefings ?? {});
   const [notes, setNotes] = useState(r?.notes ?? "");
+  const [share, setShare] = useState<YesNo>(shareContact);
   const [bio, setBio] = useState(about?.bio ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -120,6 +129,10 @@ export function RetreatSurveyForm({
       setError("Answer yes or no to each commitment.");
       return;
     }
+    if (eventIds.length > 0 && share == null) {
+      setError("Say whether to share your contact info with the people at your retreats.");
+      return;
+    }
     if (aboutRequired && bio.trim().length < BIO_MIN_CHARS) {
       setError("Retreat Lead and Retreat Therapist need a short bio: a few sentences under About you.");
       return;
@@ -158,6 +171,14 @@ export function RetreatSurveyForm({
         ]),
       ),
     });
+    if (result.ok && share != null && share !== shareContact) {
+      const shared = await setSurveyContactSharingAction(survey.id, share);
+      if (!shared.ok) {
+        setBusy(false);
+        setError(shared.error);
+        return;
+      }
+    }
     setBusy(false);
     if (!result.ok) {
       setError(result.error);
@@ -316,6 +337,24 @@ export function RetreatSurveyForm({
         </div>
       </fieldset>
 
+      {eventIds.length > 0 && (
+        <fieldset className="flex flex-col gap-1.5 rounded-md border p-3">
+          <legend className="px-1 text-sm font-medium">The retreat roster</legend>
+          <p className="text-sm text-muted-foreground">{TEAM_SHARE_TEXT}</p>
+          <div className="flex flex-wrap gap-4 text-sm">
+            {[
+              { v: true, label: "Yes, share my contact info" },
+              { v: false, label: "No, thanks" },
+            ].map((o) => (
+              <label key={String(o.v)} className="flex items-center gap-2">
+                <input type="radio" name="share_contact" checked={share === o.v} onChange={() => setShare(o.v)} />
+                {o.label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      )}
+
       <div className="grid gap-1.5">
         <Label htmlFor="notes">Anything we should know? (optional)</Label>
         <Textarea id="notes" rows={3} maxLength={2000} value={notes} onChange={(e) => setNotes(e.target.value)} />
@@ -350,7 +389,41 @@ export type MyAssignment = {
   timezone: string;
   region: string | null;
   event_cancelled: boolean;
+  /** Merged in by the page (my_contact_sharing). */
+  share_contact?: boolean;
 };
+
+const TEAM_SHARE_TEXT =
+  "After each retreat, participants who choose to get a roster of everyone from their retreat who agreed to share their name, phone and email, so they can stay in touch. Would you like to be on it as part of the team? Participants and team members who were there can also find you under \"Guys from my retreats\" in the member directory.";
+
+/** On or off the roster for one assignment. */
+function TeamContactSharing({ assignmentId, initial }: { assignmentId: number; initial: boolean }) {
+  const [on, setOn] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="flex flex-col gap-1">
+      <label className="flex items-start gap-2">
+        <Checkbox
+          className="mt-0.5"
+          checked={on}
+          disabled={busy}
+          onCheckedChange={async (v) => {
+            const next = v === true;
+            setBusy(true);
+            setError(null);
+            const result = await setAssignmentContactSharingAction(assignmentId, next);
+            setBusy(false);
+            if (!result.ok) return setError(result.error);
+            setOn(next);
+          }}
+        />
+        <span>Share my name, phone and email with the people at this retreat (the retreat roster)</span>
+      </label>
+      {error && <span className="text-red-500">{error}</span>}
+    </div>
+  );
+}
 
 /** One assignment: confirm (firm) or "I can't commit". */
 export function AssignmentCard({ a }: { a: MyAssignment }) {
@@ -400,6 +473,9 @@ export function AssignmentCard({ a }: { a: MyAssignment }) {
 
       {a.status === "confirmed" && problem && (
         <p className="rounded-md border border-amber-500/50 bg-amber-500/10 p-3">{problem}</p>
+      )}
+      {a.status !== "declined" && !a.event_cancelled && a.share_contact !== undefined && (
+        <TeamContactSharing assignmentId={a.id} initial={a.share_contact} />
       )}
       {a.status === "confirmed" && a.leadership && (
         <p className="text-muted-foreground">Thank you for taking on a leadership role. We&apos;ll be in touch about the prep work.</p>

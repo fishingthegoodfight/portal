@@ -123,7 +123,9 @@ export function ProfileForm({
   // mid-edit.
   const alwaysOpenSections = REGISTRATION_SECTIONS.filter(
     (section) =>
-      (section.alwaysRequired || section.alwaysEditable) && section.kind !== "waiver",
+      (section.alwaysRequired || section.alwaysEditable) &&
+      section.kind !== "waiver" &&
+      section.id !== "directory",
   );
   const [collapsibleSections] = useState(() =>
     REGISTRATION_SECTIONS.filter(
@@ -243,7 +245,9 @@ export function ProfileForm({
         .from("profiles")
         .update({
           ...profile,
-          ...columnValuesFromProfile(withHiddenFieldsCleared(registrationFields)),
+          // The member directory has its own form on this page (it saves
+          // itself), so this one never writes its consent back.
+          ...withoutDirectory(columnValuesFromProfile(withHiddenFieldsCleared(registrationFields))),
           ...(opportunitiesEmail === null ? {} : { volunteer_opportunities_email: opportunitiesEmail }),
           chapter_emails: chapterEmails,
           // The wording shown is stored with the consent (the database
@@ -636,4 +640,11 @@ function CollapsibleSectionCard({
       {open && <CardContent>{children}</CardContent>}
     </Card>
   );
+}
+
+/** Drops the member directory's consent: Profile edits it in its own form. */
+function withoutDirectory<T extends Record<string, unknown>>(values: T): T {
+  const rest = { ...values };
+  delete rest.directory_opt_in;
+  return rest;
 }

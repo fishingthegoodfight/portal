@@ -18,6 +18,8 @@ import { formatPhoneNumber, toE164 } from "@/lib/phone";
 import { initialsOf, loadPhotoUrls } from "@/lib/profile-photos";
 import { DIETARY_NONE, profileValueFromColumn, REGISTRATION_SECTIONS } from "@/lib/registration-sections";
 import type { createClient } from "@/lib/supabase/server";
+import { DirectorySettingsForm } from "@/components/directory-settings-form";
+import { directorySettingsFrom } from "@/lib/member-directory";
 
 type SupabaseServerClient = Awaited<ReturnType<typeof createClient>>;
 
@@ -240,7 +242,10 @@ export async function MemberProfile({
                       postal_code: str("postal_code"),
                     }}
                   />
-                  <ProfileSectionForm userId={userId} sectionId="directory" initial={fields} />
+                  <div className="flex flex-col gap-2">
+                    <span className="text-sm font-medium">Member directory</span>
+                    <DirectorySettingsForm userId={userId} initial={directorySettingsFrom(profile)} />
+                  </div>
                 </div>
               ) : undefined
             }
@@ -252,7 +257,7 @@ export async function MemberProfile({
               <Detail label="Home chapter" value={chapter ?? ""} />
               {canEdit && (
                 <Detail
-                  label="Participant directory"
+                  label="Member directory"
                   value={fields.directory_opt_in === "true" ? "Included" : "Not included"}
                 />
               )}

@@ -27283,3 +27283,352 @@ commit;
 --   select p.first_name, p.last_name, p.email
 --     from public.profiles p
 --    where p.id in (select public.therapist_only_profile_ids());
+
+
+-- =============================================================================
+-- 2026-12-16 — Member directory; retreat team in the retreat roster
+-- =============================================================================
+-- 1. "Glad to hear from you": optional profile fields shown in the member
+--    directory. profiles.open_to_calls (a welcome to call or text),
+--    call_times (weekday mornings / daytime / evenings, weekends),
+--    call_or_text (call, text, either), call_note (his own line, up to 200
+--    characters). Existing table: authenticated's table-wide update grant and
+--    the profiles policies (own row, admins) already cover them.
+--
+-- 2. member_directory(): the directory for any signed-in member. Everyone
+--    who chose to be in it (profiles.directory_opt_in), except removed
+--    accounts and therapist-only accounts: name, chapter and region, phone,
+--    email, whether they have a photo, the "glad to hear from you" fields,
+--    and badges (chapter lead, approved volunteer, retreat team). Plus the
+--    viewer's own retreats (ones that have started, where he had a confirmed
+--    registration or confirmed team assignment) with who else was there and
+--    agreed to be seen: the directory, or that retreat's contact sharing
+--    (retreat_registrations.share_contact for participants,
+--    retreat_volunteer_assignments.share_contact for the team). Someone
+--    only on a retreat roster appears only to fellow attendees, with only
+--    name, phone and email.
+--
+-- 3. Photos: can_see_profile_photo also lets any signed-in member see the
+--    photo of someone in the directory.
+--
+-- 4. The retreat team's contact sharing:
+--    - retreat_volunteer_survey_responses.share_contact: the survey's
+--      answer (null = not asked yet).
+--    - retreat_volunteer_assignments.share_contact (+ _at): per retreat. A
+--      new assignment takes the person's answer from that region and
+--      year's survey (trigger), and they can change it on each assignment.
+--    - set_survey_contact_sharing(survey, share): saves the survey answer
+--      and applies it to their live assignments for that survey's retreats.
+--    - retreat_set_team_contact_sharing(assignment, share): one assignment.
+--    - my_contact_sharing(): their answers, for the volunteer pages.
+--    The retreat emails' {participant_roster} now also lists team members
+--    who said yes (app code).
+--
+-- No new tables, so no new grants. Safe to re-run. One transaction.
+
+begin;
+
+-- ---- 1. Profile fields -------------------------------------------------------------------------
+alter table public.profiles
+  add column if not exists open_to_calls boolean not null default false,
+  add column if not exists call_times text[] not null default '{}',
+  add column if not exists call_or_text text,
+  add column if not exists call_note text;
+
+alter table public.profiles drop constraint if exists profiles_call_times_check;
+alter table public.profiles add constraint profiles_call_times_check
+  check (call_times <@ array['weekday_mornings', 'weekday_daytime', 'weekday_evenings', 'weekends']::text[]);
+alter table public.profiles drop constraint if exists profiles_call_or_text_check;
+alter table public.profiles add constraint profiles_call_or_text_check
+  check (call_or_text is null or call_or_text in ('call', 'text', 'either'));
+alter table public.profiles drop constraint if exists profiles_call_note_check;
+alter table public.profiles add constraint profiles_call_note_check
+  check (call_note is null or char_length(call_note) <= 200);
+
+-- ---- 4a. Team contact sharing: columns -----------------------------------------------------------
+alter table public.retreat_volunteer_survey_responses
+  add column if not exists share_contact boolean;
+
+alter table public.retreat_volunteer_assignments
+  add column if not exists share_contact boolean not null default false,
+  add column if not exists share_contact_at timestamptz;
+
+-- A new assignment takes the answer from the survey for that retreat's
+-- region and year (no survey, or not answered: not shared).
+create or replace function public.retreat_assignment_default_sharing()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_share boolean;
+begin
+  select r.share_contact into v_share
+    from public.events e
+    join public.retreat_volunteer_surveys s
+      on s.region_id = e.region_id
+     and s.year = extract(year from (e.starts_at at time zone e.timezone))::integer
+    join public.retreat_volunteer_survey_responses r
+      on r.survey_id = s.id and r.user_id = new.user_id
+   where e.id = new.event_id;
+  new.share_contact := coalesce(v_share, false);
+  return new;
+end $function$;
+
+revoke all on function public.retreat_assignment_default_sharing() from public, anon, authenticated, service_role;
+
+drop trigger if exists retreat_assignment_default_sharing on public.retreat_volunteer_assignments;
+create trigger retreat_assignment_default_sharing
+  before insert on public.retreat_volunteer_assignments
+  for each row execute function public.retreat_assignment_default_sharing();
+
+-- ---- 4b. Team contact sharing: setting it ------------------------------------------------------
+create or replace function public.set_survey_contact_sharing(p_survey_id bigint, p_share boolean)
+returns void
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_survey public.retreat_volunteer_surveys%rowtype;
+begin
+  if auth.uid() is null then
+    raise exception 'Please sign in' using errcode = '42501';
+  end if;
+  if p_share is null then
+    raise exception 'Say yes or no' using errcode = '22023';
+  end if;
+  select * into v_survey from public.retreat_volunteer_surveys where id = p_survey_id;
+  if not found then
+    raise exception 'Survey not found' using errcode = 'P0002';
+  end if;
+  update public.retreat_volunteer_survey_responses
+     set share_contact = p_share
+   where survey_id = p_survey_id and user_id = auth.uid();
+  if not found then
+    raise exception 'Send your survey answers first' using errcode = 'P0002';
+  end if;
+  -- Their live assignments to this survey's retreats follow the answer.
+  update public.retreat_volunteer_assignments a
+     set share_contact = p_share,
+         share_contact_at = now()
+    from public.events e
+   where a.event_id = e.id
+     and a.user_id = auth.uid()
+     and a.status in ('proposed', 'sent', 'confirmed')
+     and a.share_contact is distinct from p_share
+     and e.region_id = v_survey.region_id
+     and extract(year from (e.starts_at at time zone e.timezone))::integer = v_survey.year;
+end $function$;
+
+create or replace function public.retreat_set_team_contact_sharing(p_assignment_id bigint, p_share boolean)
+returns void
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+begin
+  if auth.uid() is null then
+    raise exception 'Please sign in' using errcode = '42501';
+  end if;
+  update public.retreat_volunteer_assignments
+     set share_contact = coalesce(p_share, false),
+         share_contact_at = now()
+   where id = p_assignment_id and user_id = auth.uid();
+  if not found then
+    raise exception 'Assignment not found' using errcode = 'P0002';
+  end if;
+end $function$;
+
+-- Their own answers: survey id → yes/no/null, assignment id → yes/no.
+create or replace function public.my_contact_sharing()
+returns jsonb
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select jsonb_build_object(
+    'surveys', coalesce((
+      select jsonb_object_agg(r.survey_id::text, r.share_contact)
+        from public.retreat_volunteer_survey_responses r
+       where r.user_id = auth.uid()), '{}'::jsonb),
+    'assignments', coalesce((
+      select jsonb_object_agg(a.id::text, a.share_contact)
+        from public.retreat_volunteer_assignments a
+       where a.user_id = auth.uid()), '{}'::jsonb));
+$function$;
+
+-- ---- 2. The member directory ---------------------------------------------------------------------
+create or replace function public.member_directory()
+returns jsonb
+language plpgsql
+security definer
+set search_path to 'public'
+stable
+as $function$
+declare
+  v_me uuid := auth.uid();
+  v_result jsonb;
+begin
+  if v_me is null then
+    raise exception 'Please sign in' using errcode = '42501';
+  end if;
+
+  with listed as (
+    select p.id
+      from public.profiles p
+     where p.directory_opt_in
+       and p.access_removed_at is null
+       and p.id not in (select public.therapist_only_profile_ids())
+  ),
+  -- Retreats that have started and weren't cancelled.
+  retreats as (
+    select e.id, e.name, e.starts_at, e.ends_at, e.timezone
+      from public.events e
+     where e.kind = 'retreat'
+       and e.starts_at <= now()
+       and coalesce(e.status, 'scheduled') <> 'cancelled'
+  ),
+  attendees as (
+    select rr.event_id, rr.user_id, null::text as team_role, rr.share_contact
+      from public.retreat_registrations rr
+      join retreats rt on rt.id = rr.event_id
+     where rr.status = 'confirmed' and rr.user_id is not null
+    union all
+    select a.event_id, a.user_id, coalesce(t.name, 'Retreat team'), a.share_contact
+      from public.retreat_volunteer_assignments a
+      join retreats rt on rt.id = a.event_id
+      left join public.volunteer_role_types t on t.id = a.role_type_id
+     where a.status = 'confirmed'
+  ),
+  my_retreats as (
+    select distinct at.event_id from attendees at where at.user_id = v_me
+  ),
+  -- Who the viewer may see at his retreats: in the directory, or shared
+  -- their contact with that retreat.
+  retreat_people as (
+    select at.event_id, at.user_id, min(at.team_role) as team_role
+      from attendees at
+      join public.profiles p on p.id = at.user_id and p.access_removed_at is null
+     where at.event_id in (select m.event_id from my_retreats m)
+       and at.user_id <> v_me
+       and (at.share_contact or at.user_id in (select l.id from listed l))
+     group by at.event_id, at.user_id
+  ),
+  team_ever as (
+    select distinct at.user_id from attendees at where at.team_role is not null
+  ),
+  people as (
+    select l.id, true as listed from listed l
+    union
+    select rp.user_id, false from retreat_people rp
+     where rp.user_id not in (select l.id from listed l)
+  )
+  select jsonb_build_object(
+    'me', (select jsonb_build_object(
+              'listed', p.id in (select l.id from listed l),
+              'chapter', p.chapter,
+              'region', rg.name)
+             from public.profiles p
+             left join public.chapters c on c.name = p.chapter
+             left join public.regions rg on rg.id = c.region_id
+            where p.id = v_me),
+    'people', coalesce((
+      select jsonb_agg(
+               case when pe.listed then jsonb_build_object(
+                 'id', p.id,
+                 'listed', true,
+                 'first_name', p.first_name,
+                 'last_name', p.last_name,
+                 'chapter', p.chapter,
+                 'region', rg.name,
+                 'phone', p.phone,
+                 'email', p.email,
+                 'has_photo', p.photo_path is not null,
+                 'open_to_calls', p.open_to_calls,
+                 'call_times', to_jsonb(p.call_times),
+                 'call_or_text', p.call_or_text,
+                 'call_note', p.call_note,
+                 'chapter_lead', p.role = 'chapter_lead',
+                 'volunteer', exists (select 1 from public.volunteers v where v.user_id = p.id and v.status = 'approved'),
+                 'retreat_team', p.id in (select t.user_id from team_ever t))
+               else jsonb_build_object(
+                 'id', p.id,
+                 'listed', false,
+                 'first_name', p.first_name,
+                 'last_name', p.last_name,
+                 'phone', p.phone,
+                 'email', p.email)
+               end
+               order by lower(coalesce(p.first_name, '')), lower(coalesce(p.last_name, '')))
+        from people pe
+        join public.profiles p on p.id = pe.id
+        left join public.chapters c on c.name = p.chapter
+        left join public.regions rg on rg.id = c.region_id
+    ), '[]'::jsonb),
+    'retreats', coalesce((
+      select jsonb_agg(jsonb_build_object(
+               'id', rt.id,
+               'name', rt.name,
+               'starts_at', rt.starts_at,
+               'ends_at', rt.ends_at,
+               'timezone', rt.timezone,
+               'people', coalesce((
+                 select jsonb_agg(jsonb_build_object('id', rp.user_id, 'team_role', rp.team_role))
+                   from retreat_people rp where rp.event_id = rt.id), '[]'::jsonb))
+             order by rt.starts_at desc)
+        from retreats rt
+       where rt.id in (select m.event_id from my_retreats m)
+    ), '[]'::jsonb)
+  ) into v_result;
+
+  return v_result;
+end $function$;
+
+-- ---- 3. Photos of people in the directory ------------------------------------------------------
+create or replace function public.can_see_profile_photo(p_user_id uuid)
+returns boolean
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select public.can_view_profile_photo(p_user_id)
+      or (auth.uid() is not null and exists (
+        select 1 from public.volunteer_signups s
+          join public.volunteer_opportunities vo on vo.id = s.opportunity_id
+          join public.events e on e.id = vo.event_id and e.kind = 'retreat'
+         where s.user_id = p_user_id and s.status = 'confirmed'
+           and coalesce(e.status, 'scheduled') <> 'cancelled'
+           and public.can_see_retreat_team(e.id)
+      ))
+      or (auth.uid() is not null and exists (
+        select 1 from public.therapy_therapists t
+         where t.user_id = p_user_id and t.show_photo and public.therapy_therapist_listed(t)
+      ))
+      -- Anyone in the member directory, to any signed-in member.
+      or (auth.uid() is not null and exists (
+        select 1 from public.profiles p
+         where p.id = p_user_id and p.directory_opt_in and p.access_removed_at is null
+           and p.id not in (select public.therapist_only_profile_ids())
+      ));
+$function$;
+
+-- ---- Grants ------------------------------------------------------------------------------------
+revoke all on function public.set_survey_contact_sharing(bigint, boolean) from public, anon;
+grant execute on function public.set_survey_contact_sharing(bigint, boolean) to authenticated;
+revoke all on function public.retreat_set_team_contact_sharing(bigint, boolean) from public, anon;
+grant execute on function public.retreat_set_team_contact_sharing(bigint, boolean) to authenticated;
+revoke all on function public.my_contact_sharing() from public, anon;
+grant execute on function public.my_contact_sharing() to authenticated;
+revoke all on function public.member_directory() from public, anon;
+grant execute on function public.member_directory() to authenticated;
+
+commit;
+
+-- Check (read-only): how many are in the directory, and who's open to calls.
+--   select count(*) filter (where directory_opt_in) as listed,
+--          count(*) filter (where directory_opt_in and open_to_calls) as open_to_calls
+--     from public.profiles where access_removed_at is null;

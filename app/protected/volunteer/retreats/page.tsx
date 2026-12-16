@@ -28,6 +28,7 @@ async function MyRetreatsLoader() {
     { data: me },
     photos,
     { data: therapistRetreats },
+    { data: sharingData },
   ] = await Promise.all([
     supabase.rpc("my_retreat_volunteer_surveys"),
     supabase.rpc("my_retreat_assignments"),
@@ -35,7 +36,13 @@ async function MyRetreatsLoader() {
     loadPhotoUrls(supabase, [userId]),
     // Retreats they're the confirmed therapist for: the check-ins to review.
     supabase.rpc("my_therapist_retreats"),
+    // Their retreat-roster answers: per survey, and per assignment.
+    supabase.rpc("my_contact_sharing"),
   ]);
+  const sharing = (sharingData ?? { surveys: {}, assignments: {} }) as {
+    surveys: Record<string, boolean | null>;
+    assignments: Record<string, boolean>;
+  };
   const reviews = (therapistRetreats ?? []) as {
     event_id: number;
     name: string;
@@ -55,7 +62,10 @@ async function MyRetreatsLoader() {
     return <p className="text-sm text-red-500">Couldn&apos;t load your retreats: {(surveysError ?? assignmentsError)!.message}</p>;
   }
   const surveyList = (surveys ?? []) as MySurvey[];
-  const assignmentList = (assignments ?? []) as MyAssignment[];
+  const assignmentList = ((assignments ?? []) as MyAssignment[]).map((a) => ({
+    ...a,
+    share_contact: sharing.assignments[String(a.id)] ?? false,
+  }));
   const waiting = assignmentList.filter((a) => a.status === "sent" && !a.event_cancelled);
 
   return (
@@ -113,7 +123,7 @@ async function MyRetreatsLoader() {
             {s.response && <CardDescription>You&apos;ve answered. You can change your answers until the survey closes.</CardDescription>}
           </CardHeader>
           <CardContent>
-            <RetreatSurveyForm survey={s} about={about} />
+            <RetreatSurveyForm survey={s} about={about} shareContact={sharing.surveys[String(s.id)] ?? null} />
           </CardContent>
         </Card>
       ))}

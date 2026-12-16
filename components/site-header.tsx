@@ -81,6 +81,7 @@ async function HeaderContent() {
     { href: "/protected/events", label: "Events" },
     { href: "/retreats", label: "Retreats" },
     { href: "/protected/profile", label: "Profile" },
+    { href: "/protected/directory", label: "Directory" },
     { href: "/protected/support", label: "Support" },
     ...(volunteer ? [{ href: "/protected/volunteer", label: "Volunteer" }] : []),
     ...(isTherapist ? [{ href: "/protected/therapist", label: "Therapist" }] : []),

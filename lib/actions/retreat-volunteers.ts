@@ -366,3 +366,23 @@ export async function respondToAssignmentAction(
   }
   return { ok: true, data: { status: result.status, rosterProblem: result.roster_problem } };
 }
+
+/** Their answer to the survey's roster question: applies to their
+ * assignments to that survey's retreats, now and later. */
+export async function setSurveyContactSharingAction(surveyId: number, share: boolean): Promise<Result> {
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("set_survey_contact_sharing", { p_survey_id: surveyId, p_share: share });
+  if (error) return fail(error.message);
+  return { ok: true, data: null };
+}
+
+/** One assignment's roster sharing. */
+export async function setAssignmentContactSharingAction(assignmentId: number, share: boolean): Promise<Result> {
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("retreat_set_team_contact_sharing", {
+    p_assignment_id: assignmentId,
+    p_share: share,
+  });
+  if (error) return fail(error.message);
+  return { ok: true, data: null };
+}
