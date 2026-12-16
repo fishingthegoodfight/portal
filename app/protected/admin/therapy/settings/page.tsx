@@ -92,6 +92,8 @@ async function SettingsLoader() {
                       "loaded a page listing participants"
                     ) : entry.action === "export" ? (
                       "exported the report with names"
+                    ) : entry.action === "w9" ? (
+                      `opened ${entry.subjectName ?? "a therapist"}'s W-9`
                     ) : (
                       <>
                         opened{" "}

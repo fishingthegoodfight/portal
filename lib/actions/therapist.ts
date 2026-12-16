@@ -1,6 +1,8 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { W9_BUCKET } from "@/lib/therapist-w9";
 import { formatPhoneNumber } from "@/lib/phone";
 import { parseDollarsToCents } from "@/lib/therapy-support";
 import type { TherapistProfileInput } from "@/lib/therapist-directory";
@@ -36,7 +38,18 @@ const cleanUrl = (value: string): string => {
   return /^https?:\/\//i.test(v) ? v : `https://${v}`;
 };
 
-export type SaveProfileResult = TherapistActionResult<{ status: string; needsVerifying: boolean; w9Requested: boolean }>;
+export type SaveProfileResult = TherapistActionResult<{ status: string; needsVerifying: boolean }>;
+
+/** Deletes a replaced W-9 (no one has a delete policy on the bucket). */
+async function removeOldW9(path: string | null | undefined): Promise<void> {
+  if (!path) return;
+  try {
+    const { error } = await createAdminClient().storage.from(W9_BUCKET).remove([path]);
+    if (error) console.error(`[therapist] removing old W-9: ${error.message}`);
+  } catch (err) {
+    console.error("[therapist] removing old W-9:", err);
+  }
+}
 
 /**
  * The onboarding form (new or edit). therapist_save_profile() holds the
@@ -75,15 +88,39 @@ export async function saveTherapistProfileAction(
     p_invite_token: inviteToken && /^[0-9a-f]{64}$/.test(inviteToken) ? inviteToken : null,
   });
   if (error) return { ok: false, error: error.message };
-  const result = data as { id: number; status: string; needs_verifying: boolean; w9_requested: boolean; advanced: number[] };
+  const result = data as { id: number; status: string; needs_verifying: boolean; old_w9_path: string | null; advanced: number[] };
 
-  if (result.needs_verifying) await notifyVerifiersSubmitted(result.id);
-  if (result.needs_verifying || result.w9_requested) await notifyTherapistReceived(result.id, result.w9_requested);
+  await removeOldW9(result.old_w9_path);
+  if (result.needs_verifying) {
+    await notifyVerifiersSubmitted(result.id);
+    await notifyTherapistReceived(result.id);
+  }
   await notifyAdvanced(result.advanced);
-  return {
-    ok: true,
-    data: { status: result.status, needsVerifying: result.needs_verifying, w9Requested: result.w9_requested },
-  };
+  return { ok: true, data: { status: result.status, needsVerifying: result.needs_verifying } };
+}
+
+/** A new W-9 from the therapist page (already uploaded to their folder). */
+export async function setMyW9Action(path: string): Promise<TherapistActionResult> {
+  const s = await signedIn();
+  if ("error" in s) return { ok: false, error: s.error };
+  const { data, error } = await s.supabase.rpc("therapist_set_w9", { p_path: path });
+  if (error) return { ok: false, error: error.message };
+  const result = data as { old_path: string | null; advanced: number[] };
+  await removeOldW9(result.old_path);
+  await notifyAdvanced(result.advanced);
+  return { ok: true, data: null };
+}
+
+/** A one-minute link to their own W-9 (their folder's storage policy). */
+export async function myW9LinkAction(): Promise<TherapistActionResult<{ url: string }>> {
+  const s = await signedIn();
+  if ("error" in s) return { ok: false, error: s.error };
+  const { data: profile } = await s.supabase.rpc("my_therapist_profile");
+  const path = (profile as { w9_path?: string | null } | null)?.w9_path;
+  if (!path) return { ok: false, error: "No W-9 uploaded yet." };
+  const { data, error } = await s.supabase.storage.from(W9_BUCKET).createSignedUrl(path, 60);
+  if (error || !data) return { ok: false, error: error?.message ?? "Couldn't open it." };
+  return { ok: true, data: { url: data.signedUrl } };
 }
 
 /** An invite to someone who already has a therapist profile. */

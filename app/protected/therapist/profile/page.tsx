@@ -30,6 +30,8 @@ async function ProfileLoader() {
       inviteToken={null}
       inviteFrom={null}
       isNew={false}
+      userId={userId}
+      w9OnFile={profile.w9_received ? { uploadedAt: profile.w9_uploaded_at ?? "" } : null}
       photo={
         <ProfilePhotoEditor
           userId={userId}

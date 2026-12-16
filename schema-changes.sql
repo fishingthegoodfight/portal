@@ -27632,3 +27632,394 @@ commit;
 --   select count(*) filter (where directory_opt_in) as listed,
 --          count(*) filter (where directory_opt_in and open_to_calls) as open_to_calls
 --     from public.profiles where access_removed_at is null;
+
+
+-- =============================================================================
+-- 2026-12-16 — Therapists upload their W-9 in the portal (required for scholarships)
+-- =============================================================================
+-- A therapist who sees FTGF scholarship clients must have a W-9 on file:
+-- they upload it in the onboarding form, and the profile can't be saved
+-- with "Yes" to the scholarship without one. No email step, no reminders.
+--
+-- 1. therapy_therapists.w9_path ("<their user id>/<random>.pdf|jpg|png" in
+--    the therapist-w9 bucket) and w9_uploaded_at. The check keeps the path
+--    in the therapist's own folder.
+-- 2. Bucket therapist-w9: PRIVATE, PDF/JPEG/PNG up to 10 MB. Storage
+--    policies: a therapist may upload to and read their own folder only.
+--    No one else has a storage policy: Therapy Support managers open a
+--    W-9 through therapy_admin_w9_path(), which checks they're a manager
+--    and writes therapy_access_log ('w9') first; the app then makes a
+--    one-minute signed link with the service role. No update or delete
+--    policy: replaced files are deleted by the app with the service role.
+-- 3. therapist_save_profile: 'w9_path' in the form replaces the
+--    'w9_ack' checkbox. Scholarship "Yes" needs a new upload or a W-9
+--    already received. An upload marks it received. Returns old_w9_path.
+--    therapist_set_w9(path): replace it from the therapist page.
+-- 4. therapy_therapist_ready also needs the W-9 received. A manager
+--    unticking "W-9 received" (a bad form) stops new clients until they
+--    upload a new one (the app emails them).
+-- 5. therapy_access_log: action 'w9' (who opened whose W-9).
+--
+-- No new tables, so no new table grants. Safe to re-run. One transaction.
+
+begin;
+
+-- ---- 1. Columns -----------------------------------------------------------------------------
+alter table public.therapy_therapists
+  add column if not exists w9_path text,
+  add column if not exists w9_uploaded_at timestamptz;
+
+alter table public.therapy_therapists drop constraint if exists therapy_therapists_w9_path_own_folder;
+alter table public.therapy_therapists add constraint therapy_therapists_w9_path_own_folder check (
+  w9_path is null
+  or (user_id is not null and w9_path ~ ('^' || user_id::text || '/[A-Za-z0-9_-]{1,80}\.(pdf|jpg|png)$'))
+);
+
+-- ---- 2. Bucket and storage policies -------------------------------------------------------------
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('therapist-w9', 'therapist-w9', false, 10485760, array['application/pdf', 'image/jpeg', 'image/png'])
+on conflict (id) do update
+  set public = excluded.public,
+      file_size_limit = excluded.file_size_limit,
+      allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists therapist_w9_own_insert on storage.objects;
+create policy therapist_w9_own_insert on storage.objects
+  for insert to authenticated
+  with check (bucket_id = 'therapist-w9' and (storage.foldername(name))[1] = auth.uid()::text);
+
+drop policy if exists therapist_w9_own_select on storage.objects;
+create policy therapist_w9_own_select on storage.objects
+  for select to authenticated
+  using (bucket_id = 'therapist-w9' and (storage.foldername(name))[1] = auth.uid()::text);
+
+-- ---- 3. Saving the profile, and replacing the W-9 ------------------------------------------------
+create or replace function public.therapist_save_profile(p jsonb, p_invite_token text default null)
+returns jsonb
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_uid uuid := auth.uid();
+  v_tid bigint := public.therapy_my_therapist_id();
+  v_old public.therapy_therapists%rowtype;
+  v_inv public.therapy_invites%rowtype;
+  v_name text := nullif(btrim(p->>'name'), '');
+  v_licenses jsonb := coalesce(p->'licenses', '[]'::jsonb);
+  v_offices jsonb := coalesce(p->'offices', '[]'::jsonb);
+  v_listed boolean := coalesce((p->>'listed')::boolean, false);
+  v_sch boolean := coalesce((p->>'accepts_scholarship')::boolean, false);
+  v_in_person boolean := coalesce((p->>'in_person')::boolean, false);
+  v_tele boolean := coalesce((p->>'telehealth')::boolean, false);
+  v_focus text[] := array(select jsonb_array_elements_text(coalesce(p->'focus_areas', '[]'::jsonb)));
+  v_approaches text[] := array(select jsonb_array_elements_text(coalesce(p->'approaches', '[]'::jsonb)));
+  v_sees text[] := array(select jsonb_array_elements_text(coalesce(p->'sees', '[]'::jsonb)));
+  v_compact text[] := array(select upper(jsonb_array_elements_text(coalesce(p->'compact_states', '[]'::jsonb))));
+  v_contact_first text := nullif(p->>'contact_first', '');
+  v_email text := nullif(btrim(p->>'email'), '');
+  v_phone text := nullif(btrim(p->>'phone'), '');
+  v_booking text := nullif(btrim(p->>'booking_url'), '');
+  v_status text;
+  v_new boolean := false;
+  v_w9_path text := nullif(btrim(p->>'w9_path'), '');
+  v_advanced bigint[] := '{}';
+  l jsonb;
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated' using errcode = '42501';
+  end if;
+
+  -- Checks. The form checks the same; these are the rules.
+  if v_name is null then
+    raise exception 'Add your name' using errcode = '22023';
+  end if;
+  if jsonb_typeof(v_licenses) <> 'array' or jsonb_array_length(v_licenses) = 0 then
+    raise exception 'Add your license (state, type and number)' using errcode = '22023';
+  end if;
+  if jsonb_array_length(v_licenses) > 10 then
+    raise exception 'Up to 10 licenses' using errcode = '22023';
+  end if;
+  for l in select * from jsonb_array_elements(v_licenses) loop
+    if coalesce(l->>'state', '') !~ '^[A-Z]{2}$'
+       or nullif(btrim(l->>'type'), '') is null
+       or nullif(btrim(l->>'number'), '') is null then
+      raise exception 'Each license needs its state, type and number' using errcode = '22023';
+    end if;
+    if nullif(l->>'expires_on', '') is not null and (l->>'expires_on') !~ '^\d{4}-\d{2}-\d{2}$' then
+      raise exception 'A license expiry date isn''t a date' using errcode = '22023';
+    end if;
+  end loop;
+  if coalesce((p->>'pre_licensed')::boolean, false)
+     and (nullif(btrim(p->>'supervisor_name'), '') is null or nullif(btrim(p->>'supervisor_license'), '') is null) then
+    raise exception 'Add your supervisor''s name and license' using errcode = '22023';
+  end if;
+  if not v_in_person and not v_tele then
+    raise exception 'Choose in person, telehealth, or both' using errcode = '22023';
+  end if;
+  if v_in_person and (jsonb_typeof(v_offices) <> 'array' or jsonb_array_length(v_offices) = 0) then
+    raise exception 'Add your office''s city and state' using errcode = '22023';
+  end if;
+  if jsonb_array_length(v_offices) > 3 then
+    raise exception 'Up to 3 offices' using errcode = '22023';
+  end if;
+  for l in select * from jsonb_array_elements(v_offices) loop
+    if nullif(btrim(l->>'city'), '') is null or coalesce(l->>'state', '') !~ '^[A-Z]{2}$' then
+      raise exception 'Each office needs its city and state' using errcode = '22023';
+    end if;
+  end loop;
+  if exists (select 1 from unnest(v_compact) c where c !~ '^[A-Z]{2}$') then
+    raise exception 'Unknown state in the compact states' using errcode = '22023';
+  end if;
+  if coalesce(p->>'accepting', '') not in ('yes', 'waitlist', 'no') then
+    raise exception 'Say whether you''re accepting new clients' using errcode = '22023';
+  end if;
+  if cardinality(v_focus) = 0 or cardinality(v_focus) > 5 then
+    raise exception 'Choose 1 to 5 focus areas' using errcode = '22023';
+  end if;
+  if cardinality(v_approaches) > 20 or cardinality(v_sees) > 5
+     or exists (select 1 from unnest(v_focus || v_approaches || v_sees) x where char_length(x) > 60) then
+    raise exception 'Too many choices' using errcode = '22023';
+  end if;
+  if v_email is null and v_phone is null and v_booking is null then
+    raise exception 'Add at least one way to reach you: email, phone or a booking link' using errcode = '22023';
+  end if;
+  if v_contact_first is null
+     or (v_contact_first = 'email' and v_email is null)
+     or (v_contact_first = 'phone' and v_phone is null)
+     or (v_contact_first = 'booking' and v_booking is null) then
+    raise exception 'Choose how guys should reach you first (and fill it in)' using errcode = '22023';
+  end if;
+  if not coalesce((p->>'license_attested')::boolean, false) then
+    raise exception 'Confirm your license is active and in good standing' using errcode = '22023';
+  end if;
+  if not v_listed and not v_sch then
+    raise exception 'Choose to be listed in the directory, to see FTGF scholarship clients, or both' using errcode = '22023';
+  end if;
+  if v_listed then
+    if not coalesce((p->>'directory_agreed')::boolean, false) then
+      raise exception 'Check the directory agreements to be listed' using errcode = '22023';
+    end if;
+    if nullif(btrim(p->>'about'), '') is null then
+      raise exception 'Tell guys what they should know before reaching out' using errcode = '22023';
+    end if;
+  end if;
+  if v_sch then
+    if not coalesce((p->>'scholarship_agreed')::boolean, false) then
+      raise exception 'Check the scholarship terms to see FTGF scholarship clients' using errcode = '22023';
+    end if;
+    if nullif(btrim(p->>'payment_email'), '') is null then
+      raise exception 'Add where payment notices should go' using errcode = '22023';
+    end if;
+    if coalesce(p->>'payment_method', '') not in ('ach', 'check') then
+      raise exception 'Choose how you''d like to be paid' using errcode = '22023';
+    end if;
+  end if;
+  -- A new W-9 must be their own upload, in their own folder.
+  if v_w9_path is not null then
+    if v_w9_path !~ ('^' || v_uid::text || '/[A-Za-z0-9_-]{1,80}\.(pdf|jpg|png)$') then
+      raise exception 'That W-9 file isn''t yours' using errcode = '42501';
+    end if;
+    if not exists (select 1 from storage.objects where bucket_id = 'therapist-w9' and name = v_w9_path) then
+      raise exception 'Your W-9 didn''t upload. Try again.' using errcode = 'P0001';
+    end if;
+  end if;
+
+  -- A new profile with a renewal's invite takes over that admin-made record.
+  if v_tid is null and p_invite_token is not null then
+    select * into v_inv from public.therapy_invites
+     where token = p_invite_token and claimed_at is null and cancelled_at is null;
+    if found and v_inv.legacy_therapist_id is not null
+       and exists (select 1 from public.therapy_therapists where id = v_inv.legacy_therapist_id and user_id is null) then
+      v_tid := v_inv.legacy_therapist_id;
+      update public.therapy_therapists set user_id = v_uid where id = v_tid;
+    end if;
+  end if;
+
+  if v_tid is null then
+    insert into public.therapy_therapists (name, user_id, created_by, onboarding_status)
+    values (v_name, v_uid, v_uid, 'submitted')
+    returning id into v_tid;
+    v_new := true;
+  end if;
+  select * into v_old from public.therapy_therapists where id = v_tid for update;
+
+  v_status := case
+    when v_new then 'submitted'
+    when v_old.onboarding_status in ('legacy', 'needs_changes') then 'submitted'
+    when v_old.onboarding_status = 'verified'
+         and (v_old.name is distinct from v_name or v_old.licenses is distinct from v_licenses
+              or v_old.pre_licensed is distinct from coalesce((p->>'pre_licensed')::boolean, false)) then 'submitted'
+    else v_old.onboarding_status
+  end;
+  -- Scholarship clients need a W-9 on file: a new upload, or one already
+  -- received (and not marked as needing replacing).
+  if v_sch and v_w9_path is null and not coalesce(v_old.w9_received, false) then
+    raise exception 'Upload your completed, signed W-9 to see FTGF scholarship clients' using errcode = '22023';
+  end if;
+
+  update public.therapy_therapists set
+    name = v_name,
+    credentials = nullif(btrim(p->>'credentials'), ''),
+    practice = nullif(btrim(p->>'practice'), ''),
+    website = nullif(btrim(p->>'website'), ''),
+    email = v_email,
+    phone = v_phone,
+    booking_url = v_booking,
+    contact_first = v_contact_first,
+    licenses = (select jsonb_agg(jsonb_build_object(
+                  'state', l2->>'state', 'type', btrim(l2->>'type'), 'number', btrim(l2->>'number'),
+                  'expires_on', nullif(l2->>'expires_on', '')))
+                  from jsonb_array_elements(v_licenses) l2),
+    license_type = (select string_agg(distinct btrim(l2->>'type'), ', ') from jsonb_array_elements(v_licenses) l2),
+    license_state = (v_licenses->0->>'state'),
+    pre_licensed = coalesce((p->>'pre_licensed')::boolean, false),
+    supervisor_name = case when coalesce((p->>'pre_licensed')::boolean, false) then nullif(btrim(p->>'supervisor_name'), '') end,
+    supervisor_license = case when coalesce((p->>'pre_licensed')::boolean, false) then nullif(btrim(p->>'supervisor_license'), '') end,
+    in_person = v_in_person,
+    offices = case when v_in_person then (select jsonb_agg(jsonb_build_object(
+                'city', btrim(o->>'city'), 'state', o->>'state', 'zip', nullif(btrim(o->>'zip'), '')))
+                from jsonb_array_elements(v_offices) o) else '[]'::jsonb end,
+    telehealth = v_tele,
+    compact_states = case when v_tele then v_compact else '{}' end,
+    sees = v_sees,
+    languages = nullif(btrim(p->>'languages'), ''),
+    accepting = p->>'accepting',
+    free_consult = (p->>'free_consult')::boolean,
+    rate_min_cents = nullif(p->>'rate_min_cents', '')::integer,
+    rate_max_cents = nullif(p->>'rate_max_cents', '')::integer,
+    sliding_scale = (p->>'sliding_scale')::boolean,
+    insurance_plans = nullif(btrim(p->>'insurance_plans'), ''),
+    superbills = (p->>'superbills')::boolean,
+    focus_areas = v_focus,
+    approaches = v_approaches,
+    about = nullif(btrim(p->>'about'), ''),
+    first_session = nullif(btrim(p->>'first_session'), ''),
+    show_photo = coalesce((p->>'show_photo')::boolean, false),
+    listed = v_listed,
+    directory_agreed_at = case when v_listed then coalesce(v_old.directory_agreed_at, now()) end,
+    license_attested_at = now(),
+    accepts_scholarship = v_sch,
+    scholarship_agreed_at = case when v_sch then coalesce(v_old.scholarship_agreed_at, now()) end,
+    payment_email = case when v_sch then nullif(btrim(p->>'payment_email'), '') end,
+    payment_method = case when v_sch then p->>'payment_method' end,
+    liability_insurance = (p->>'liability_insurance')::boolean,
+    w9_path = coalesce(v_w9_path, v_old.w9_path),
+    w9_uploaded_at = case when v_w9_path is not null then now() else v_old.w9_uploaded_at end,
+    w9_received = case when v_w9_path is not null then true else v_old.w9_received end,
+    w9_received_at = case when v_w9_path is not null then now() else v_old.w9_received_at end,
+    onboarding_status = v_status,
+    submitted_at = case when v_status = 'submitted' and v_old.onboarding_status is distinct from 'submitted' then now()
+                        else coalesce(v_old.submitted_at, now()) end,
+    verification_note = case when v_status = 'submitted' then null else v_old.verification_note end,
+    confirmed_current_at = now(),
+    updated_at = now()
+  where id = v_tid;
+
+  if p_invite_token is not null then
+    v_advanced := public.therapy_claim_invite(p_invite_token, v_tid);
+  end if;
+  -- Already verified and just opted in: anyone waiting on them moves on.
+  v_advanced := v_advanced || public.therapy_advance_requests(v_tid);
+
+  return jsonb_build_object(
+    'id', v_tid,
+    'status', v_status,
+    'needs_verifying', v_status = 'submitted' and (v_new or v_old.onboarding_status is distinct from 'submitted'),
+    'w9_requested', false,
+    -- The W-9 this one replaced, for the app to delete.
+    'old_w9_path', case when v_w9_path is not null and v_old.w9_path is distinct from v_w9_path then v_old.w9_path end,
+    'advanced', to_jsonb(array(select distinct unnest(v_advanced))));
+end $function$;
+
+-- Replace their W-9 from the therapist page. Returns the old path (for
+-- the app to delete) and any requests that moved on because of it.
+drop function if exists public.therapist_set_w9(text);
+create or replace function public.therapist_set_w9(p_path text)
+returns jsonb
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_uid uuid := auth.uid();
+  v_tid bigint := public.therapy_my_therapist_id();
+  v_old text;
+  v_advanced bigint[];
+begin
+  if v_uid is null or v_tid is null then
+    raise exception 'Set up your therapist profile first' using errcode = '42501';
+  end if;
+  if p_path is null or p_path !~ ('^' || v_uid::text || '/[A-Za-z0-9_-]{1,80}\.(pdf|jpg|png)$') then
+    raise exception 'That W-9 file isn''t yours' using errcode = '42501';
+  end if;
+  if not exists (select 1 from storage.objects where bucket_id = 'therapist-w9' and name = p_path) then
+    raise exception 'Your W-9 didn''t upload. Try again.' using errcode = 'P0001';
+  end if;
+  select w9_path into v_old from public.therapy_therapists where id = v_tid for update;
+  update public.therapy_therapists
+     set w9_path = p_path,
+         w9_uploaded_at = now(),
+         w9_received = true,
+         w9_received_at = now(),
+         updated_at = now()
+   where id = v_tid;
+  -- Already verified and opted in: anyone waiting on them moves on.
+  v_advanced := public.therapy_advance_requests(v_tid);
+  return jsonb_build_object(
+    'old_path', case when v_old is distinct from p_path then v_old end,
+    'advanced', to_jsonb(coalesce(v_advanced, '{}')));
+end $function$;
+
+-- ---- 4. Ready for scholarship clients: the W-9 too -------------------------------------------------
+create or replace function public.therapy_therapist_ready(p_therapist_id bigint)
+returns boolean
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select coalesce((
+    select t.onboarding_status = 'verified' and t.accepts_scholarship and t.scholarship_agreed_at is not null
+           and t.w9_received
+      from public.therapy_therapists t where t.id = p_therapist_id), false);
+$function$;
+
+-- ---- 5. Managers open a W-9 (logged) ---------------------------------------------------------------
+alter table public.therapy_access_log drop constraint if exists therapy_access_log_action_check;
+alter table public.therapy_access_log
+  add constraint therapy_access_log_action_check check (action in ('view', 'list', 'export', 'w9'));
+alter table public.therapy_access_log drop constraint if exists therapy_access_log_subject;
+alter table public.therapy_access_log
+  add constraint therapy_access_log_subject check (action in ('list', 'export', 'w9') or request_id is not null);
+
+create or replace function public.therapy_admin_w9_path(p_id bigint)
+returns text
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_t public.therapy_therapists%rowtype;
+begin
+  perform public.therapy_require_manager();
+  select * into v_t from public.therapy_therapists where id = p_id;
+  if not found or v_t.w9_path is null then
+    raise exception 'No W-9 uploaded' using errcode = 'P0002';
+  end if;
+  perform public.therapy_log_access(v_t.user_id, null, 'w9');
+  return v_t.w9_path;
+end $function$;
+
+-- ---- Grants ------------------------------------------------------------------------------------
+revoke all on function public.therapist_set_w9(text) from public, anon;
+grant execute on function public.therapist_set_w9(text) to authenticated;
+revoke all on function public.therapy_admin_w9_path(bigint) from public, anon;
+grant execute on function public.therapy_admin_w9_path(bigint) to authenticated;
+
+commit;
+
+-- Check (read-only): verified scholarship therapists still without a W-9
+-- (they won't get new clients until they upload one).
+--   select name, email from public.therapy_therapists
+--    where onboarding_status = 'verified' and accepts_scholarship and not w9_received;

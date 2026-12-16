@@ -11,6 +11,7 @@ import { withNext } from "@/lib/safe-next";
 import { CONTACT_EMAIL } from "@/lib/contact";
 import { ONBOARDING_STATUS_LABELS } from "@/lib/therapy-support";
 import { TherapistProfileForm } from "@/components/therapist-profile-form";
+import { ReplaceW9Form, ViewMyW9Button } from "@/components/therapist-w9";
 import { TherapistClients } from "@/components/therapist-clients";
 import { ClaimInviteButton, ConfirmCurrentButton } from "@/components/therapist-buttons";
 import { ProfilePhotoEditor } from "@/components/profile-photo-editor";
@@ -77,6 +78,8 @@ async function TherapistLoader({ searchParams }: { searchParams: Promise<SearchP
           inviteToken={preview?.open ? token : null}
           inviteFrom={preview?.open && preview.kind === "member" ? preview.from || "One of our members" : null}
           isNew
+          userId={userId}
+          w9OnFile={null}
           photo={
             <ProfilePhotoEditor
               userId={userId}
@@ -179,10 +182,28 @@ async function TherapistLoader({ searchParams }: { searchParams: Promise<SearchP
             </ul>
           )}
           {needConfirm && <ConfirmCurrentButton />}
-          {profile.accepts_scholarship && !profile.w9_received && (
-            <p className="text-muted-foreground">
-              W-9: please send a completed W-9 to {CONTACT_EMAIL} (by email, not here) if you haven&apos;t already.
-            </p>
+          {profile.accepts_scholarship && (
+            <div className="flex flex-col gap-2 rounded-md border p-3">
+              {profile.w9_received ? (
+                <>
+                  <p>
+                    W-9: on file
+                    {profile.w9_uploaded_at && <>, uploaded {formatDateInZone(profile.w9_uploaded_at, ZONE)}</>}.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {profile.w9_path && <ViewMyW9Button />}
+                  </div>
+                  <ReplaceW9Form userId={userId} needed={false} />
+                </>
+              ) : (
+                <>
+                  <p className="font-medium text-amber-700 dark:text-amber-400">
+                    Please upload a new W-9. New FTGF scholarship clients can&apos;t choose you until you do.
+                  </p>
+                  <ReplaceW9Form userId={userId} needed />
+                </>
+              )}
+            </div>
           )}
         </CardContent>
       </Card>

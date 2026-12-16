@@ -193,9 +193,11 @@ async function SupportLoader() {
             <CardContent className="flex flex-col gap-4 text-sm">
               <p>
                 The FTGF scholarship helps pay for sessions with a therapist you&apos;ve chosen. The session fee is{" "}
-                {formatCents(SESSION_FEE_CENTS)}: you pay your therapist your share (usually ${PARTICIPANT_SHARE_DOLLARS}),
-                and FTGF pays them the rest, up to {formatCents(FTGF_MAX_CENTS)}. It&apos;s up to {SESSIONS_PER_APPROVAL}{" "}
-                sessions at a time, and you can ask for more after that.
+                {formatCents(SESSION_FEE_CENTS)}. You pay your therapist as much as you&apos;re able (at least{" "}
+                {formatCents(PARTICIPANT_SHARE_DOLLARS * 100)} a session), and FTGF pays them the rest, up to{" "}
+                {formatCents(FTGF_MAX_CENTS)}.
+                Whatever you can put in helps us help more men. It&apos;s up to {SESSIONS_PER_APPROVAL} sessions at a time,
+                and you can ask for more after that.
               </p>
               <div className="flex flex-col gap-1">
                 <p className="font-medium">Step 1: who&apos;s your therapist?</p>

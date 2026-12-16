@@ -121,7 +121,7 @@ export async function emailTherapistInvite(params: {
         ? `${from} is part of Fishing the Good Fight, a nonprofit that helps men through fly fishing and community. He'd like FTGF to help pay for his sessions with you, and for that you need to join our therapist network. It takes about 15 minutes.`
         : "Fishing the Good Fight is a nonprofit that helps men through fly fishing and community. We'd like to invite you to join our therapist network: a directory our members can browse, and, if you choose, our scholarship program. It takes about 15 minutes.",
       ...SCHOLARSHIP_SUMMARY,
-      "You'll create a portal account (or sign in), then fill in your profile. We verify your license before anything goes ahead. Being listed in the directory is up to you.",
+      "You'll create a portal account (or sign in), then fill in your profile. We verify your license before anything goes ahead. Being listed in the directory is up to you. For the scholarship, have a signed W-9 ready to upload (a PDF or a photo).",
     ],
     buttonLabel: "Join the network",
     path: `${THERAPIST_JOIN}?invite=${params.token}`,
@@ -274,8 +274,8 @@ export async function notifyVerifiersSubmitted(therapistId: number): Promise<boo
   });
 }
 
-/** Their profile was received; with the scholarship, the W-9 request. */
-export async function notifyTherapistReceived(therapistId: number, w9Requested: boolean): Promise<boolean> {
+/** Their profile was received and is waiting to be verified. */
+export async function notifyTherapistReceived(therapistId: number): Promise<boolean> {
   const db = admin();
   if (!db) return false;
   const t = await therapistTarget(db, therapistId);
@@ -286,13 +286,29 @@ export async function notifyTherapistReceived(therapistId: number, w9Requested: 
     subject: "We've received your FTGF therapist profile",
     paragraphs: [
       "Thank you for joining. We'll verify your license and let you know, usually within a few days.",
-      ...(w9Requested
-        ? [
-            `Since you'll see FTGF scholarship clients, please send us a completed W-9 by replying to this email or writing to ${CONTACT_EMAIL}. Please don't upload it to the portal.`,
-          ]
-        : []),
     ],
     buttonLabel: "See your profile",
+    path: THERAPIST_HOME,
+  });
+}
+
+/** A manager marked their W-9 as not usable (unsigned, wrong name...):
+ * they upload a new one before taking new FTGF clients. */
+export async function notifyTherapistW9Needed(therapistId: number): Promise<boolean> {
+  const db = admin();
+  if (!db) return false;
+  const t = await therapistTarget(db, therapistId);
+  if (!t?.email) return false;
+  return send(`w9 needed ${therapistId}`, {
+    to: t.email,
+    recipientName: t.first_name ?? t.name,
+    subject: "Please upload a new W-9 for FTGF",
+    paragraphs: [
+      "We weren't able to use the W-9 you uploaded (for example, it wasn't signed and dated, or the name didn't match). Please upload a new one on your therapist page.",
+      "Until then, new FTGF scholarship clients can't choose you. Clients you're already seeing aren't affected.",
+      `Questions? Write to us at ${CONTACT_EMAIL}.`,
+    ],
+    buttonLabel: "Upload a W-9",
     path: THERAPIST_HOME,
   });
 }

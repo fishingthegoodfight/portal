@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Plus, X } from "lucide-react";
 
 import { saveTherapistProfileAction } from "@/lib/actions/therapist";
+import { uploadW9, W9FileInput } from "@/components/therapist-w9";
 import {
   ACCEPTING_LABELS,
   APPROACHES,
@@ -126,7 +127,14 @@ export function TherapistProfileForm({
   inviteFrom,
   isNew,
   photo,
+  userId,
+  w9OnFile,
 }: {
+  /** Their own id: the folder their W-9 uploads to. */
+  userId: string;
+  /** A W-9 already received: when it was uploaded ("" if it came by email
+   * before uploads), or null when there isn't one (or it needs replacing). */
+  w9OnFile: { uploadedAt: string } | null;
   initial: TherapistProfileInput;
   inviteToken: string | null;
   /** "Mike M." when a member invited them. */
@@ -142,6 +150,7 @@ export function TherapistProfileForm({
   const [schAnswered, setSchAnswered] = useState(!isNew);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [w9File, setW9File] = useState<File | null>(null);
 
   const set = <K extends keyof TherapistProfileInput>(key: K, value: TherapistProfileInput[K]) =>
     setF((prev) => ({ ...prev, [key]: value }));
@@ -165,8 +174,26 @@ export function TherapistProfileForm({
       setError(`Unknown state code: ${unknown.join(", ")}. Use two letters, like WY.`);
       return;
     }
+    // Scholarship clients need a W-9 on file: upload it first, then save.
+    if (f.accepts_scholarship && !w9File && !w9OnFile) {
+      setError("Upload your completed, signed W-9 to see FTGF scholarship clients.");
+      return;
+    }
     setSaving(true);
-    const result = await saveTherapistProfileAction({ ...f, compact_states: [...new Set(compact)] }, inviteToken);
+    let w9Path = "";
+    if (f.accepts_scholarship && w9File) {
+      const up = await uploadW9(userId, w9File);
+      if ("error" in up) {
+        setSaving(false);
+        setError(up.error);
+        return;
+      }
+      w9Path = up.path;
+    }
+    const result = await saveTherapistProfileAction(
+      { ...f, compact_states: [...new Set(compact)], w9_path: w9Path },
+      inviteToken,
+    );
     setSaving(false);
     if (!result.ok) {
       setError(result.error);
@@ -505,9 +532,12 @@ export function TherapistProfileForm({
             <Check checked={f.scholarship_agreed} onChange={(v) => set("scholarship_agreed", v)}>
               I agree to these terms for every FTGF scholarship client I see.
             </Check>
-            <Check checked={f.w9_ack} onChange={(v) => set("w9_ack", v)}>
-              I&apos;ll send FTGF a completed W-9. We&apos;ll email you how (please don&apos;t upload it here).
-            </Check>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="t_w9">
+                {w9OnFile ? "W-9 (on file: upload a new one only to replace it)" : "Your W-9 (required)"}
+              </Label>
+              <W9FileInput id="t_w9" onChange={setW9File} required={!w9OnFile} />
+            </div>
           </div>
         )}
       </Section>

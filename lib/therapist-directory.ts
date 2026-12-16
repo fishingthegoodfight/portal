@@ -104,7 +104,9 @@ export type TherapistProfileInput = {
   payment_email: string;
   payment_method: "ach" | "check" | "";
   liability_insurance: boolean | null;
-  w9_ack: boolean;
+  /** A W-9 just uploaded to their folder ("" = none new): the form
+   * uploads it on save (lib/therapist-w9.ts). */
+  w9_path: string;
 };
 
 /** my_therapist_profile(): the caller's own record. */
@@ -150,6 +152,8 @@ export type MyTherapistProfile = {
   liability_insurance: boolean | null;
   w9_requested_at: string | null;
   w9_received: boolean;
+  w9_path: string | null;
+  w9_uploaded_at: string | null;
   onboarding_status: TherapistOnboardingStatus;
   submitted_at: string | null;
   verified_at: string | null;
@@ -203,7 +207,7 @@ export const EMPTY_PROFILE: TherapistProfileInput = {
   payment_email: "",
   payment_method: "",
   liability_insurance: null,
-  w9_ack: false,
+  w9_path: "",
 };
 
 /** The form, filled in from a saved profile. Agreements already given stay
@@ -252,7 +256,7 @@ export function profileToInput(p: MyTherapistProfile): TherapistProfileInput {
     payment_email: p.payment_email ?? "",
     payment_method: p.payment_method ?? "",
     liability_insurance: p.liability_insurance,
-    w9_ack: p.accepts_scholarship,
+    w9_path: "",
   };
 }
 

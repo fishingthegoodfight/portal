@@ -15,6 +15,7 @@ import {
 import {
   CONTACT_LABELS,
   formatCents,
+  FTGF_MAX_CENTS,
   ftgfShareCents,
   INSURANCE_LABELS,
   parseDollarsToCents,
@@ -244,7 +245,8 @@ export function ChooseTherapistButton({ therapistId, name }: { therapistId: numb
  */
 export function ScholarshipDetailsForm({ requestId, therapistName }: { requestId: number; therapistName: string }) {
   const [input, setInput] = useState<ScholarshipDetailsInput>({
-    contribution: String(PARTICIPANT_SHARE_DOLLARS),
+    // Blank, so no amount is suggested: he says what he's able to pay.
+    contribution: "",
     contributionNote: "",
     hasInsurance: "",
     releaseName: "",
@@ -277,15 +279,16 @@ export function ScholarshipDetailsForm({ requestId, therapistName }: { requestId
           onChange={(e) => set("contribution", e.target.value)}
         />
         <p className="text-xs text-muted-foreground">
-          The session fee is {formatCents(SESSION_FEE_CENTS)}. Most guys pay ${PARTICIPANT_SHARE_DOLLARS}, and
-          more if they can, which helps us help more people.
-          {ftgf !== null && cents !== null && ` At ${formatCents(cents)}, FTGF would pay ${formatCents(ftgf)} a session.`}
+          The session fee is {formatCents(SESSION_FEE_CENTS)}. Please put in as much as you&apos;re able, with a minimum
+          of ${PARTICIPANT_SHARE_DOLLARS}. FTGF pays the rest (up to {formatCents(FTGF_MAX_CENTS)}), and whatever you can
+          put in lets us help more men.
+          {ftgf !== null && cents !== null && cents > 0 && ` At ${formatCents(cents)}, FTGF would pay ${formatCents(ftgf)} a session.`}
         </p>
       </div>
       {under && (
         <div className="grid gap-2">
           <Label htmlFor={`contribution_note_${requestId}`}>
-            Less than ${PARTICIPANT_SHARE_DOLLARS} is OK when it has to be. A few words on why?
+            If ${PARTICIPANT_SHARE_DOLLARS} a session isn&apos;t possible right now, that&apos;s OK. A few words on why?
           </Label>
           <Textarea
             id={`contribution_note_${requestId}`}

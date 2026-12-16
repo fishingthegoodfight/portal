@@ -64,7 +64,8 @@ export default function TherapistJoinPage({ searchParams }: { searchParams: Prom
         </ul>
         <p className="text-sm text-muted-foreground">
           First, create a portal account (or sign in if you have one). Then fill in your profile: about 15
-          minutes. We verify your license before anything goes ahead.
+          minutes. We verify your license before anything goes ahead. For the scholarship, have a signed W-9 ready
+          to upload (a PDF or a photo).
         </p>
         <Suspense fallback={null}>
           <JoinLoader searchParams={searchParams} />

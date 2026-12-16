@@ -8,6 +8,7 @@ import {
   recordPaymentAction,
   saveTherapistAction,
   setTherapistW9Action,
+  viewTherapistW9Action,
   type TherapistInput,
 } from "@/lib/actions/therapy-admin";
 import {
@@ -127,8 +128,18 @@ export function TherapistRecordForm({
   );
 }
 
-/** "W-9 received", saved as soon as it's ticked. */
-export function W9Checkbox({ therapistId, received }: { therapistId: number; received: boolean }) {
+/** "W-9 received", saved as soon as it's ticked. Unticking an onboarded
+ * therapist's emails them to upload a new one (and stops new clients until
+ * they do). */
+export function W9Checkbox({
+  therapistId,
+  received,
+  onboarded,
+}: {
+  therapistId: number;
+  received: boolean;
+  onboarded: boolean;
+}) {
   const router = useRouter();
   const [value, setValue] = useState(received);
   const [busy, setBusy] = useState(false);
@@ -154,6 +165,12 @@ export function W9Checkbox({ therapistId, received }: { therapistId: number; rec
         <Checkbox checked={value} disabled={busy} onCheckedChange={(c) => void toggle(c === true)} />
         W-9 received
       </label>
+      {onboarded && value && (
+        <p className="text-xs text-muted-foreground">
+          Untick it if their upload can&apos;t be used (not signed, wrong name): they&apos;re emailed to upload a new one, and
+          new scholarship clients can&apos;t choose them until they do.
+        </p>
+      )}
       {error && <p className="text-sm text-red-500">{error}</p>}
     </div>
   );
@@ -332,5 +349,35 @@ export function VoidPaymentButton({ paymentId, label }: { paymentId: number; lab
       </Button>
       {error && <span className="text-sm text-red-500">{error}</span>}
     </span>
+  );
+}
+
+/** Opens their uploaded W-9 (logged in the access log). */
+export function ViewW9Button({ therapistId }: { therapistId: number }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="flex flex-col gap-1">
+      <div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            setError(null);
+            const result = await viewTherapistW9Action(therapistId);
+            setBusy(false);
+            if (!result.ok) return setError(result.error);
+            window.open(result.data.url, "_blank", "noopener,noreferrer");
+          }}
+        >
+          {busy ? "Opening..." : "View W-9"}
+        </Button>
+      </div>
+      <p className="text-xs text-muted-foreground">Opening it is recorded in the access log.</p>
+      {error && <p className="text-sm text-red-500">{error}</p>}
+    </div>
   );
 }

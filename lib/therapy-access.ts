@@ -225,7 +225,7 @@ export async function loadTherapyManagers(supabase: SupabaseServerClient): Promi
 export type TherapyAccessLogEntry = {
   id: number;
   accessedAt: string;
-  action: "view" | "list" | "export";
+  action: "view" | "list" | "export" | "w9";
   accessedByName: string;
   subjectName: string | null;
   requestId: number | null;
@@ -241,7 +241,7 @@ export async function loadTherapyAccessLog(supabase: SupabaseServerClient): Prom
     (data ?? []) as {
       id: number;
       accessed_at: string;
-      action: "view" | "list" | "export";
+      action: "view" | "list" | "export" | "w9";
       accessed_by_name: string;
       subject_name: string | null;
       request_id: number | null;

@@ -6,7 +6,9 @@ import { formatPhoneNumber } from "@/lib/phone";
 import { sendSupportRequestStatusEmail } from "@/lib/email/send";
 import { parseDollarsToCents, type SupportStatus } from "@/lib/therapy-support";
 import type { SupportRequestEmailStatus } from "@/lib/email/templates";
-import { notifyTherapistApproved } from "@/lib/therapy-emails";
+import { notifyTherapistApproved, notifyTherapistW9Needed } from "@/lib/therapy-emails";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { W9_BUCKET } from "@/lib/therapist-w9";
 
 export type TherapyActionResult<T = null> = { ok: true; data: T } | { ok: false; error: string };
 
@@ -227,7 +229,24 @@ export async function setTherapistW9Action(therapistId: number, received: boolea
   if ("error" in g) return { ok: false, error: g.error };
   const { error } = await g.supabase.rpc("therapy_admin_set_w9", { p_id: therapistId, p_received: received });
   if (error) return { ok: false, error: error.message };
+  // Unticked: an onboarded therapist is asked for a new one.
+  if (!received) await notifyTherapistW9Needed(therapistId);
   return { ok: true, data: null };
+}
+
+/** A one-minute link to a therapist's uploaded W-9. The database checks
+ * they're a manager and logs it first; the link is made with the service
+ * role, since no one else has a storage policy on other people's W-9s. */
+export async function viewTherapistW9Action(therapistId: number): Promise<TherapyActionResult<{ url: string }>> {
+  const g = await gate();
+  if ("error" in g) return { ok: false, error: g.error };
+  const { data: path, error } = await g.supabase.rpc("therapy_admin_w9_path", { p_id: therapistId });
+  if (error) return { ok: false, error: error.message };
+  const { data, error: linkError } = await createAdminClient()
+    .storage.from(W9_BUCKET)
+    .createSignedUrl(path as string, 60);
+  if (linkError || !data) return { ok: false, error: linkError?.message ?? "Couldn't open it." };
+  return { ok: true, data: { url: data.signedUrl } };
 }
 
 /** A payment to a therapist for the chosen sessions. The amount is worked

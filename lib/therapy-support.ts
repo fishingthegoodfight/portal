@@ -328,6 +328,11 @@ export type TherapistSummaryRow = {
 export type TherapistDetail = Therapist & {
   w9_received: boolean;
   w9_received_at: string | null;
+  /** Their uploaded W-9, if any (managers open it with viewTherapistW9Action). */
+  w9_path: string | null;
+  w9_uploaded_at: string | null;
+  /** Onboarded through the portal (has an account). */
+  user_id: string | null;
   w9_threshold_cents: number;
   participants: number;
   unpaid: {

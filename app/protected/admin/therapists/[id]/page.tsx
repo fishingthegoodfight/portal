@@ -153,7 +153,7 @@ async function TherapistLoader({ params }: { params: Promise<{ id: string }> }) 
               <Row label="Liability insurance" value={yesNo(t.liability_insurance)} />
               <Row
                 label="W-9"
-                value={t.w9_received ? "On file" : t.w9_requested_at ? `Requested ${date(t.w9_requested_at)} (mark it received in Therapy Support → Therapists & payments)` : "Not requested"}
+                value={t.w9_received ? "On file (Therapy Support managers can open it)" : "Not on file: they need to upload one"}
               />
             </dl>
           ) : (

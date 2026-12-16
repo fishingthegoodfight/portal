@@ -133,7 +133,7 @@ export async function submitDetailsAction(requestId: number, input: ScholarshipD
   const s = await signedIn();
   if ("error" in s) return { ok: false, error: s.error };
   const cents = parseDollarsToCents(input.contribution);
-  if (cents === null || cents <= 0) return { ok: false, error: "Enter what you can pay per session, like 20" };
+  if (cents === null || cents <= 0) return { ok: false, error: "Enter what you can pay per session, in dollars" };
   if (!input.hasInsurance) return { ok: false, error: "Let us know whether you have insurance that could help" };
   if (!input.releaseName.trim()) return { ok: false, error: "Type your full name to sign the release" };
 

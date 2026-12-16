@@ -10,6 +10,7 @@ import {
   TherapistPaymentForm,
   TherapistRecordForm,
   VoidPaymentButton,
+  ViewW9Button,
   W9Checkbox,
 } from "@/components/admin/therapy-therapist-forms";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -66,10 +67,14 @@ async function TherapistLoader({ params }: { params: Promise<{ id: string }> }) 
               </div>
             ))}
           </dl>
-          <W9Checkbox therapistId={t.id} received={t.w9_received} />
-          {t.w9_received && t.w9_received_at && (
-            <p className="text-xs text-muted-foreground">Ticked {formatDateInZone(t.w9_received_at, ZONE)}</p>
+          <W9Checkbox therapistId={t.id} received={t.w9_received} onboarded={t.user_id !== null} />
+          {t.w9_path && t.w9_uploaded_at ? (
+            <p className="text-xs text-muted-foreground">Uploaded {formatDateInZone(t.w9_uploaded_at, ZONE)}</p>
+          ) : (
+            t.w9_received &&
+            t.w9_received_at && <p className="text-xs text-muted-foreground">Ticked {formatDateInZone(t.w9_received_at, ZONE)}</p>
           )}
+          {t.w9_path && <ViewW9Button therapistId={t.id} />}
           {needsW9 && (
             <p className="rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-amber-800 dark:text-amber-300">
               Paid {formatCents(t.w9_threshold_cents)} or more in a year with no W-9 on file. Ask them for one.
