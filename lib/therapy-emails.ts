@@ -96,7 +96,7 @@ async function send(what: string, params: Parameters<typeof sendTherapyNoticeEma
 
 /** The scholarship in a few lines, for invites. */
 export const SCHOLARSHIP_SUMMARY = [
-  `The FTGF scholarship helps the men in our program pay for counseling. The session fee is ${formatCents(SESSION_FEE_CENTS)}, which you accept as payment in full. Your client pays you his share directly (usually $20), and FTGF pays you the rest, up to ${formatCents(FTGF_MAX_CENTS)} a session.`,
+  `The FTGF scholarship helps the men in our program pay for counseling. The session fee is ${formatCents(SESSION_FEE_CENTS)}, which you accept as payment in full. Your client pays you his share directly (at least $20, more if he's able), and FTGF pays you the rest, up to ${formatCents(FTGF_MAX_CENTS)} a session.`,
   `Each approval covers up to ${SESSIONS_PER_APPROVAL} sessions. You log sessions in our portal, and FTGF pays you once every ${SESSIONS_PER_PAYMENT} sessions (at most ${PAYMENTS_PER_APPROVAL} payments an approval).`,
 ];
 

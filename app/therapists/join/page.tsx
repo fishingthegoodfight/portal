@@ -56,8 +56,8 @@ export default function TherapistJoinPage({ searchParams }: { searchParams: Prom
           </li>
           <li>
             <strong>The FTGF scholarship:</strong> we help clients from our program pay for sessions. The fee is{" "}
-            {formatCents(SESSION_FEE_CENTS)}, which you accept as payment in full: he pays you his share (usually
-            $20) and FTGF pays the rest, up to {formatCents(FTGF_MAX_CENTS)}. Up to {SESSIONS_PER_APPROVAL} sessions
+            {formatCents(SESSION_FEE_CENTS)}, which you accept as payment in full: he pays you his share (at least
+            $20, more if he&apos;s able) and FTGF pays the rest, up to {formatCents(FTGF_MAX_CENTS)}. Up to {SESSIONS_PER_APPROVAL} sessions
             an approval; you log sessions in our portal and we pay you once every {SESSIONS_PER_PAYMENT} sessions (at
             most {PAYMENTS_PER_APPROVAL} payments).
           </li>
