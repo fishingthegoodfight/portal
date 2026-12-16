@@ -6,11 +6,11 @@ import { Suspense } from "react";
 
 import { createClient } from "@/lib/supabase/server";
 import { Button } from "@/components/ui/button";
-import { LogoutButton } from "@/components/logout-button";
+import { AccountMenu, ManageMenu } from "@/components/header-menus";
 import { MobileNav, type NavItem } from "@/components/mobile-nav";
 import { NavLink } from "@/components/nav-link";
 
-/** The two-line logo; the reversed (white-lettered) one in dark mode. */
+/** Signed out: the two-line logo; the reversed (white-lettered) one in dark mode. */
 function HeaderWordmark() {
   return (
     <Link href="/" className="shrink-0" aria-label="Fishing the Good Fight home">
@@ -29,6 +29,30 @@ function HeaderWordmark() {
         height={96}
         priority
         className="hidden h-8 w-auto sm:h-10 dark:block"
+      />
+    </Link>
+  );
+}
+
+/** Signed in: the round FTGF emblem, which leaves room for the links. */
+function HeaderEmblem() {
+  return (
+    <Link href="/" className="shrink-0" aria-label="Fishing the Good Fight home">
+      <Image
+        src="/brand/header-emblem.png"
+        alt="Fishing the Good Fight"
+        width={135}
+        height={128}
+        priority
+        className="h-10 w-auto dark:hidden"
+      />
+      <Image
+        src="/brand/header-emblem-reversed.png"
+        alt="Fishing the Good Fight"
+        width={135}
+        height={128}
+        priority
+        className="hidden h-10 w-auto dark:block"
       />
     </Link>
   );
@@ -77,15 +101,23 @@ async function HeaderContent() {
     supabase.rpc("my_support_context"),
   ]);
   const isTherapist = (supportContext as { is_therapist?: boolean } | null)?.is_therapist === true;
-  const items: NavItem[] = [
+  const isLeader = profile?.role === "admin" || ((memberChapters as string[] | null) ?? []).length > 0;
+  // Everyone's pages, in the row.
+  const main: NavItem[] = [
     { href: "/protected/events", label: "Events" },
     { href: "/retreats", label: "Retreats" },
-    { href: "/protected/profile", label: "Profile" },
     { href: "/protected/directory", label: "Directory" },
     { href: "/protected/support", label: "Support" },
+  ];
+  // Their own pages, under their photo.
+  const mine: NavItem[] = [
+    { href: "/protected/profile", label: "My profile" },
     ...(volunteer ? [{ href: "/protected/volunteer", label: "Volunteer" }] : []),
     ...(isTherapist ? [{ href: "/protected/therapist", label: "Therapist" }] : []),
-    ...(profile?.role === "admin" || ((memberChapters as string[] | null) ?? []).length > 0
+  ];
+  // Leaders' tools: one "Manage" dropdown (or a plain link if there's one).
+  const manage: NavItem[] = [
+    ...(isLeader
       ? [
           { href: "/protected/members", label: "Members" },
           { href: "/protected/dashboard", label: "Dashboard" },
@@ -103,30 +135,40 @@ async function HeaderContent() {
   // First name when there is one; the email only if none is on file.
   const greeting = `Hey, ${(profile?.first_name as string | null)?.trim() || (claims.email as string)}!`;
 
-  // Phones get the Menu button instead of the link row and greeting, which
-  // don't fit beside the wordmark.
+  const avatar = (
+    <PersonAvatar
+      url={photoUrl}
+      initials={initialsOf(profile?.first_name as string | null, profile?.last_name as string | null, (claims.email as string) ?? "")}
+      size={32}
+    />
+  );
+
+  // Phones get the Menu button instead of the link row.
   return (
     <>
       <div className="flex gap-5 items-center">
-        <HeaderWordmark />
-        {items.map((item) => (
+        <HeaderEmblem />
+        {main.map((item) => (
           <span key={item.href} className="hidden md:inline">
             <NavLink href={item.href}>{item.label}</NavLink>
           </span>
         ))}
+        {manage.length === 1 ? (
+          <span className="hidden md:inline">
+            <NavLink href={manage[0].href}>{manage[0].label}</NavLink>
+          </span>
+        ) : (
+          manage.length > 1 && (
+            <span className="hidden md:inline">
+              <ManageMenu items={manage} />
+            </span>
+          )
+        )}
       </div>
-      <div className="hidden md:flex items-center gap-4">
-        <Link href="/protected/profile" aria-label="Your profile" className="rounded-full">
-          <PersonAvatar
-            url={photoUrl}
-            initials={initialsOf(profile?.first_name as string | null, profile?.last_name as string | null, (claims.email as string) ?? "")}
-            size={32}
-          />
-        </Link>
-        <span className="hidden lg:inline">{greeting}</span>
-        <LogoutButton />
+      <div className="hidden md:flex items-center">
+        <AccountMenu avatar={avatar} greeting={greeting} items={mine} />
       </div>
-      <MobileNav items={items} greeting={greeting} />
+      <MobileNav groups={[main, mine, manage]} greeting={greeting} />
     </>
   );
 }
