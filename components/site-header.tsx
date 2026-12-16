@@ -108,11 +108,11 @@ async function HeaderContent() {
     { href: "/retreats", label: "Retreats" },
     { href: "/protected/directory", label: "Directory" },
     { href: "/protected/support", label: "Support" },
+    ...(volunteer ? [{ href: "/protected/volunteer", label: "Volunteer" }] : []),
   ];
   // Their own pages, under their photo.
   const mine: NavItem[] = [
     { href: "/protected/profile", label: "My profile" },
-    ...(volunteer ? [{ href: "/protected/volunteer", label: "Volunteer" }] : []),
     ...(isTherapist ? [{ href: "/protected/therapist", label: "Therapist" }] : []),
   ];
   // Leaders' tools: one "Manage" dropdown (or a plain link if there's one).

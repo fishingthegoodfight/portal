@@ -8,11 +8,9 @@ import { loadSupportContext } from "@/lib/therapist-access";
 import { formatDateInZone } from "@/lib/format-date";
 import {
   formatCents,
-  FTGF_MAX_CENTS,
   PARTICIPANT_SHARE_DOLLARS,
   PARTNER_NAME,
   PROGRAM_LABELS,
-  SESSION_FEE_CENTS,
   SESSIONS_PER_APPROVAL,
   shortName,
   STATUS_LABELS,
@@ -188,16 +186,13 @@ async function SupportLoader() {
         <>
           <Card>
             <CardHeader>
-              <CardTitle>Help paying your therapist</CardTitle>
+              <CardTitle>We&apos;ll help you pay for a therapist</CardTitle>
             </CardHeader>
             <CardContent className="flex flex-col gap-4 text-sm">
               <p>
-                The FTGF scholarship helps pay for sessions with a therapist you&apos;ve chosen. The session fee is{" "}
-                {formatCents(SESSION_FEE_CENTS)}. You pay your therapist as much as you&apos;re able (at least{" "}
-                {formatCents(PARTICIPANT_SHARE_DOLLARS * 100)} a session), and FTGF pays them the rest, up to{" "}
-                {formatCents(FTGF_MAX_CENTS)}.
-                Whatever you can put in helps us help more men. It&apos;s up to {SESSIONS_PER_APPROVAL} sessions at a time,
-                and you can ask for more after that.
+                Talking things through with a good therapist can change a lot, and money shouldn&apos;t be what stops you.
+                You pay what you&apos;re able (at least {formatCents(PARTICIPANT_SHARE_DOLLARS * 100)} a session), and
+                FTGF covers the rest.
               </p>
               <div className="flex flex-col gap-1">
                 <p className="font-medium">Step 1: who&apos;s your therapist?</p>
