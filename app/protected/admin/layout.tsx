@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { loadEventAdminAccess } from "@/lib/admin/require-admin";
 import { canManageTherapySupport } from "@/lib/therapy-access";
+import { canVerifyTherapists } from "@/lib/therapist-access";
 import { AdminNav, type AdminNavItem } from "@/components/admin/admin-nav";
 
 async function AdminGate({ children }: { children: React.ReactNode }) {
@@ -14,7 +15,9 @@ async function AdminGate({ children }: { children: React.ReactNode }) {
 
   const leads = access.isAdmin || access.role === "chapter_lead";
   // Only an admin with the Therapy Support flag sees the item at all.
-  const therapy = access.isAdmin && (await canManageTherapySupport(supabase));
+  const [therapy, verify] = access.isAdmin
+    ? await Promise.all([canManageTherapySupport(supabase), canVerifyTherapists(supabase)])
+    : [false, false];
   const items: AdminNavItem[] = [
     { href: "/protected/admin", label: "Events", also: ["/protected/admin/events"] },
     ...(access.isAdmin ? [{ href: "/protected/admin/retreats", label: "Retreats" }] : []),
@@ -27,6 +30,8 @@ async function AdminGate({ children }: { children: React.ReactNode }) {
         ]
       : []),
     ...(therapy ? [{ href: "/protected/admin/therapy", label: "Therapy Support" }] : []),
+    // Verifying therapists' licenses: its own flag, set in Therapy Support.
+    ...(verify ? [{ href: "/protected/admin/therapists", label: "Therapists" }] : []),
     ...(leads ? [{ href: "/bulletin", label: "Weekly bulletin" }] : []),
     ...(access.isAdmin
       ? [

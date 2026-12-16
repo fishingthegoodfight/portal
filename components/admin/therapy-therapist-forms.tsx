@@ -19,6 +19,7 @@ import {
   type TherapistDetail,
 } from "@/lib/therapy-support";
 import { US_STATE_NAMES } from "@/lib/us-states";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -159,9 +160,10 @@ export function W9Checkbox({ therapistId, received }: { therapistId: number; rec
 }
 
 /**
- * What's owed to one therapist: their unpaid sessions (all ticked to start),
- * and recording a payment for the ticked ones. The amount is each session's
- * agreed rate added up; the database works it out the same way.
+ * What's owed to one therapist: their unpaid sessions, the due ones (complete
+ * groups of 4, or an approval that has ended) ticked to start, and recording
+ * a payment for the ticked ones. The amount is what FTGF owes for each
+ * session added up; the database works it out the same way.
  */
 export function TherapistPaymentForm({
   therapistId,
@@ -173,7 +175,7 @@ export function TherapistPaymentForm({
   today: string;
 }) {
   const router = useRouter();
-  const [chosen, setChosen] = useState<Set<number>>(() => new Set(unpaid.map((s) => s.id)));
+  const [chosen, setChosen] = useState<Set<number>>(() => new Set(unpaid.filter((s) => s.due).map((s) => s.id)));
   const [paidOn, setPaidOn] = useState(today);
   const [method, setMethod] = useState<PaymentMethod>("check");
   const [reference, setReference] = useState("");
@@ -242,8 +244,13 @@ export function TherapistPaymentForm({
                 <span>{formatPlainDate(s.session_date)}</span>
                 <span className="text-muted-foreground">
                   {s.person}
-                  {s.invoice_ref && ` · invoice ${s.invoice_ref}`} · {formatCents(s.rate_cents)}
+                  {s.invoice_ref && ` · invoice ${s.invoice_ref}`} · {formatCents(s.rate_cents)} · payment {s.batch}
                 </span>
+                {s.due ? (
+                  <Badge className="border-transparent bg-green-700 text-white hover:bg-green-700">Due</Badge>
+                ) : (
+                  <span className="text-xs text-muted-foreground">waiting for its group of 4</span>
+                )}
               </label>
             </li>
           ))}

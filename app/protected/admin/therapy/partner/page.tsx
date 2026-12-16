@@ -16,7 +16,7 @@ const REQUEST = (id: number) => `/protected/admin/therapy/${id}`;
 async function PartnerLoader() {
   const supabase = await createClient();
   const [usage, result] = await Promise.all([loadPartnerUsage(supabase), loadPartnerOverview(supabase)]);
-  if (!result.ok) return <p className="text-sm text-red-500">Couldn&apos;t load the partner office: {result.error}</p>;
+  if (!result.ok) return <p className="text-sm text-red-500">Couldn&apos;t load intern sessions: {result.error}</p>;
   const { waitlist, referrals } = result.data;
 
   return (
@@ -107,7 +107,7 @@ async function PartnerLoader() {
 export default function PartnerOfficePage() {
   return (
     <div className="flex w-full max-w-3xl flex-col gap-6">
-      <h1 className="text-2xl font-bold">Partner office</h1>
+      <h1 className="text-2xl font-bold">Intern sessions: Elevated Counseling and Wellness</h1>
       <Suspense fallback={<p className="text-sm text-muted-foreground">Loading...</p>}>
         <PartnerLoader />
       </Suspense>

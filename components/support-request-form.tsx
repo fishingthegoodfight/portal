@@ -3,36 +3,35 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
-import { requestSupportRenewalAction, submitSupportRequestAction } from "@/lib/actions/therapy-support";
+import {
+  chooseTherapistAction,
+  inviteTherapistAction,
+  requestSupportRenewalAction,
+  resendInviteAction,
+  submitDetailsAction,
+  submitPartnerRequestAction,
+  withdrawRequestAction,
+} from "@/lib/actions/therapy-support";
 import {
   CONTACT_LABELS,
+  formatCents,
+  ftgfShareCents,
   INSURANCE_LABELS,
+  parseDollarsToCents,
   PARTICIPANT_SHARE_DOLLARS,
+  PARTNER_NAME,
+  SESSION_FEE_CENTS,
   type ContactPreference,
   type InsuranceAnswer,
-  type SupportRequestInput,
+  type PartnerRequestInput,
+  type ScholarshipDetailsInput,
 } from "@/lib/therapy-support";
-import { US_STATE_NAMES } from "@/lib/us-states";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-
-const EMPTY: SupportRequestInput = {
-  program: "",
-  therapistName: "",
-  therapistPractice: "",
-  therapistEmail: "",
-  therapistPhone: "",
-  therapistLicenseType: "",
-  therapistLicenseState: "",
-  hasInsurance: "",
-  contactPreference: "",
-  availability: "",
-  note: "",
-};
 
 const NOTE_LABEL = "Anything you'd like us to know? (optional)";
 const NOTE_HINT = "No need to share why you're looking for support. Only our small support team sees this.";
@@ -64,172 +63,331 @@ function Choice({
   );
 }
 
-/**
- * The Support request: "Do you currently have a therapist?" first. Yes →
- * the scholarship (their therapist's details and insurance); No → the
- * partner office (how to reach them and when). Only the chosen path's
- * answers are sent.
- */
-export function SupportRequestForm() {
+function useSubmit() {
   const router = useRouter();
-  const [input, setInput] = useState<SupportRequestInput>(EMPTY);
-  const [saving, setSaving] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const set = <K extends keyof SupportRequestInput>(key: K, value: SupportRequestInput[K]) =>
-    setInput((prev) => ({ ...prev, [key]: value }));
-
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSaving(true);
+  const run = async (fn: () => Promise<{ ok: true } | { ok: false; error: string }>, after?: () => void) => {
+    setBusy(true);
     setError(null);
-    const result = await submitSupportRequestAction(input);
-    setSaving(false);
+    const result = await fn();
+    setBusy(false);
     if (!result.ok) {
       setError(result.error);
-      return;
+      return false;
     }
-    setInput(EMPTY);
+    after?.();
     router.refresh();
+    return true;
   };
+  return { busy, error, run };
+}
+
+/** Free intern sessions with the Colorado partner: how to reach him, when
+ * he's free, and an optional note. */
+export function PartnerRequestForm() {
+  const [input, setInput] = useState<PartnerRequestInput>({ contactPreference: "", availability: "", note: "" });
+  const { busy, error, run } = useSubmit();
+  const set = <K extends keyof PartnerRequestInput>(key: K, value: PartnerRequestInput[K]) =>
+    setInput((prev) => ({ ...prev, [key]: value }));
 
   return (
-    <form onSubmit={submit} className="flex flex-col gap-5">
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void run(() => submitPartnerRequestAction(input));
+      }}
+      className="flex flex-col gap-4"
+    >
       <fieldset className="flex flex-col gap-2">
-        <legend className="mb-2 text-sm font-medium">Do you currently have a therapist?</legend>
+        <legend className="mb-2 text-sm font-medium">How would you like us to contact you?</legend>
         <div className="flex flex-wrap gap-2">
-          <Choice name="program" value="scholarship" checked={input.program === "scholarship"} onChange={() => set("program", "scholarship")}>
-            Yes
-          </Choice>
-          <Choice name="program" value="partner" checked={input.program === "partner"} onChange={() => set("program", "partner")}>
-            No
-          </Choice>
+          {(Object.keys(CONTACT_LABELS) as ContactPreference[]).map((value) => (
+            <Choice key={value} name="contact_preference" value={value} checked={input.contactPreference === value} onChange={() => set("contactPreference", value)}>
+              {CONTACT_LABELS[value]}
+            </Choice>
+          ))}
         </div>
       </fieldset>
-
-      {input.program === "scholarship" && (
-        <div className="flex flex-col gap-4">
-          <p className="text-sm text-muted-foreground">
-            Tell us about your therapist so we can arrange payment with them directly. You&apos;ll pay
-            them at least ${PARTICIPANT_SHARE_DOLLARS} a session yourself, and we&apos;ll cover an agreed amount
-            on top.
-          </p>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="grid gap-2">
-              <Label htmlFor="therapist_name">Therapist&apos;s name</Label>
-              <Input id="therapist_name" required value={input.therapistName} onChange={(e) => set("therapistName", e.target.value)} />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="therapist_practice">Practice</Label>
-              <Input id="therapist_practice" value={input.therapistPractice} onChange={(e) => set("therapistPractice", e.target.value)} />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="therapist_email">Their email</Label>
-              <Input id="therapist_email" type="email" value={input.therapistEmail} onChange={(e) => set("therapistEmail", e.target.value)} />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="therapist_phone">Their phone</Label>
-              <Input id="therapist_phone" type="tel" value={input.therapistPhone} onChange={(e) => set("therapistPhone", e.target.value)} />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="therapist_license_type">License type</Label>
-              <Input
-                id="therapist_license_type"
-                placeholder="e.g. LPC, LCSW, PsyD"
-                value={input.therapistLicenseType}
-                onChange={(e) => set("therapistLicenseType", e.target.value)}
-              />
-            </div>
-            <div className="grid gap-2">
-              <Label htmlFor="therapist_license_state">License state</Label>
-              <Select
-                id="therapist_license_state"
-                value={input.therapistLicenseState}
-                onChange={(e) => set("therapistLicenseState", e.target.value)}
-              >
-                <option value="">Choose…</option>
-                {Object.keys(US_STATE_NAMES).map((code) => (
-                  <option key={code} value={code}>
-                    {code}
-                  </option>
-                ))}
-              </Select>
-            </div>
-          </div>
-          <p className="text-xs text-muted-foreground">
-            Not sure of some of these? Fill in what you know. We can get the rest from your therapist.
-          </p>
-
-          <fieldset className="flex flex-col gap-2">
-            <legend className="mb-2 text-sm font-medium">
-              Do you have insurance that could cover part of the cost?
-            </legend>
-            <div className="flex flex-wrap gap-2">
-              {(Object.keys(INSURANCE_LABELS) as InsuranceAnswer[]).map((value) => (
-                <Choice key={value} name="has_insurance" value={value} checked={input.hasInsurance === value} onChange={() => set("hasInsurance", value)}>
-                  {INSURANCE_LABELS[value]}
-                </Choice>
-              ))}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              If you have insurance, please use it where you can. It makes our help go further, so we
-              can support more people.
-            </p>
-          </fieldset>
-        </div>
-      )}
-
-      {input.program === "partner" && (
-        <div className="flex flex-col gap-4">
-          <p className="text-sm text-muted-foreground">
-            We&apos;ll connect you with our partner office. Let us know the best way to reach you and
-            when you&apos;re usually free.
-          </p>
-          <fieldset className="flex flex-col gap-2">
-            <legend className="mb-2 text-sm font-medium">How would you like us to contact you?</legend>
-            <div className="flex flex-wrap gap-2">
-              {(Object.keys(CONTACT_LABELS) as ContactPreference[]).map((value) => (
-                <Choice
-                  key={value}
-                  name="contact_preference"
-                  value={value}
-                  checked={input.contactPreference === value}
-                  onChange={() => set("contactPreference", value)}
-                >
-                  {CONTACT_LABELS[value]}
-                </Choice>
-              ))}
-            </div>
-          </fieldset>
-          <div className="grid gap-2">
-            <Label htmlFor="availability">When are you usually available?</Label>
-            <Textarea
-              id="availability"
-              rows={2}
-              maxLength={500}
-              placeholder="e.g. weekday evenings, Saturday mornings"
-              value={input.availability}
-              onChange={(e) => set("availability", e.target.value)}
-            />
-          </div>
-        </div>
-      )}
-
-      {input.program && (
-        <>
-          <div className="grid gap-2">
-            <Label htmlFor="note">{NOTE_LABEL}</Label>
-            <Textarea id="note" rows={3} maxLength={2000} value={input.note} onChange={(e) => set("note", e.target.value)} />
-            <p className="text-xs text-muted-foreground">{NOTE_HINT}</p>
-          </div>
-          {error && <p className="text-sm text-red-500">{error}</p>}
-          <div>
-            <Button type="submit" disabled={saving}>
-              {saving ? "Sending..." : "Send request"}
-            </Button>
-          </div>
-        </>
-      )}
+      <div className="grid gap-2">
+        <Label htmlFor="availability">When are you usually available?</Label>
+        <Textarea
+          id="availability"
+          rows={2}
+          maxLength={500}
+          placeholder="e.g. weekday evenings, Saturday mornings"
+          value={input.availability}
+          onChange={(e) => set("availability", e.target.value)}
+        />
+      </div>
+      <div className="grid gap-2">
+        <Label htmlFor="partner_note">{NOTE_LABEL}</Label>
+        <Textarea id="partner_note" rows={3} maxLength={2000} value={input.note} onChange={(e) => set("note", e.target.value)} />
+        <p className="text-xs text-muted-foreground">{NOTE_HINT}</p>
+      </div>
+      {error && <p className="text-sm text-red-500">{error}</p>}
+      <div>
+        <Button type="submit" disabled={busy}>
+          {busy ? "Sending..." : `Ask for sessions with ${PARTNER_NAME}`}
+        </Button>
+      </div>
     </form>
+  );
+}
+
+/**
+ * Invite his own therapist: their name and email, and what they'll get.
+ * With requestId, for a renewal waiting on a therapist who never joined.
+ */
+export function InviteTherapistForm({
+  requestId,
+  initialName = "",
+  initialEmail = "",
+  myName,
+}: {
+  requestId?: number;
+  initialName?: string;
+  initialEmail?: string;
+  /** "Mike M.", as the invite will say. */
+  myName: string;
+}) {
+  const [name, setName] = useState(initialName);
+  const [email, setEmail] = useState(initialEmail);
+  const [notice, setNotice] = useState<string | null>(null);
+  const { busy, error, run } = useSubmit();
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        setNotice(null);
+        void run(
+          async () => {
+            const result = await inviteTherapistAction({ name, email, requestId });
+            if (result.ok) {
+              setNotice(
+                result.linked
+                  ? "They're already in our network, so we've linked them to your request."
+                  : `We've emailed ${name.trim()} an invite.`,
+              );
+            }
+            return result;
+          },
+        );
+      }}
+      className="flex flex-col gap-3"
+    >
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-1.5">
+          <Label htmlFor={`inv_name_${requestId ?? "new"}`}>Your therapist&apos;s name</Label>
+          <Input id={`inv_name_${requestId ?? "new"}`} required maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor={`inv_email_${requestId ?? "new"}`}>Their email</Label>
+          <Input id={`inv_email_${requestId ?? "new"}`} type="email" required maxLength={200} value={email} onChange={(e) => setEmail(e.target.value)} />
+        </div>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        We&apos;ll email them from FTGF saying that {myName} would like FTGF to help pay for his sessions with them,
+        how the scholarship works, and a link to join. We don&apos;t share anything else about you.
+      </p>
+      {error && <p className="text-sm text-red-500">{error}</p>}
+      {notice && <p className="text-sm text-green-700 dark:text-green-400">{notice}</p>}
+      <div>
+        <Button type="submit" size="sm" disabled={busy}>
+          {busy ? "Sending..." : "Send the invite"}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** Choose a listed therapist (who takes FTGF clients) for the scholarship. */
+export function ChooseTherapistButton({ therapistId, name }: { therapistId: number; name: string }) {
+  const router = useRouter();
+  const [confirming, setConfirming] = useState(false);
+  const { busy, error, run } = useSubmit();
+  if (!confirming) {
+    return (
+      <Button type="button" size="sm" onClick={() => setConfirming(true)}>
+        Choose for my scholarship
+      </Button>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-2 rounded-md border p-3 text-sm">
+      <p>
+        Choose {name}? Before you do, make sure you&apos;ve talked with them, or booked a first session: they&apos;ll be
+        asked to confirm you&apos;re their client.
+      </p>
+      {error && <p className="text-red-500">{error}</p>}
+      <div className="flex gap-2">
+        <Button
+          type="button"
+          size="sm"
+          disabled={busy}
+          onClick={() => void run(() => chooseTherapistAction(therapistId), () => router.push("/protected/support"))}
+        >
+          {busy ? "Saving..." : "Yes, choose them"}
+        </Button>
+        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setConfirming(false)}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Step 2, his part: what he can pay per session (at least $20, or less
+ * with a reason), insurance, the release, and an optional note.
+ */
+export function ScholarshipDetailsForm({ requestId, therapistName }: { requestId: number; therapistName: string }) {
+  const [input, setInput] = useState<ScholarshipDetailsInput>({
+    contribution: String(PARTICIPANT_SHARE_DOLLARS),
+    contributionNote: "",
+    hasInsurance: "",
+    releaseName: "",
+    note: "",
+  });
+  const [released, setReleased] = useState(false);
+  const { busy, error, run } = useSubmit();
+  const set = <K extends keyof ScholarshipDetailsInput>(key: K, value: ScholarshipDetailsInput[K]) =>
+    setInput((prev) => ({ ...prev, [key]: value }));
+
+  const cents = parseDollarsToCents(input.contribution);
+  const under = cents !== null && cents < PARTICIPANT_SHARE_DOLLARS * 100;
+  const ftgf = cents !== null ? ftgfShareCents(SESSION_FEE_CENTS, cents) : null;
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void run(() => submitDetailsAction(requestId, input));
+      }}
+      className="flex flex-col gap-4"
+    >
+      <div className="grid gap-2">
+        <Label htmlFor={`contribution_${requestId}`}>What can you pay {therapistName} per session? ($)</Label>
+        <Input
+          id={`contribution_${requestId}`}
+          inputMode="decimal"
+          className="w-32"
+          value={input.contribution}
+          onChange={(e) => set("contribution", e.target.value)}
+        />
+        <p className="text-xs text-muted-foreground">
+          The session fee is {formatCents(SESSION_FEE_CENTS)}. Most guys pay ${PARTICIPANT_SHARE_DOLLARS}, and
+          more if they can, which helps us help more people.
+          {ftgf !== null && cents !== null && ` At ${formatCents(cents)}, FTGF would pay ${formatCents(ftgf)} a session.`}
+        </p>
+      </div>
+      {under && (
+        <div className="grid gap-2">
+          <Label htmlFor={`contribution_note_${requestId}`}>
+            Less than ${PARTICIPANT_SHARE_DOLLARS} is OK when it has to be. A few words on why?
+          </Label>
+          <Textarea
+            id={`contribution_note_${requestId}`}
+            rows={2}
+            maxLength={500}
+            value={input.contributionNote}
+            onChange={(e) => set("contributionNote", e.target.value)}
+          />
+        </div>
+      )}
+
+      <fieldset className="flex flex-col gap-2">
+        <legend className="mb-2 text-sm font-medium">Do you have insurance that could cover part of the cost?</legend>
+        <div className="flex flex-wrap gap-2">
+          {(Object.keys(INSURANCE_LABELS) as InsuranceAnswer[]).map((value) => (
+            <Choice key={value} name={`insurance_${requestId}`} value={value} checked={input.hasInsurance === value} onChange={() => set("hasInsurance", value)}>
+              {INSURANCE_LABELS[value]}
+            </Choice>
+          ))}
+        </div>
+        <p className="text-xs text-muted-foreground">
+          If you have insurance, please use it where you can. We can help with your copay or deductible the same way.
+        </p>
+      </fieldset>
+
+      <div className="flex flex-col gap-2 rounded-md border p-3">
+        <span className="text-sm font-medium">Release</span>
+        <p className="text-sm">
+          I allow {therapistName} to confirm to Fishing the Good Fight that I&apos;m their client, and the dates of my
+          sessions (and anything I owed for them), so FTGF can pay them. Nothing about what we talk about is shared.
+          This lasts while FTGF is helping with my sessions, and I can withdraw it by writing to FTGF.
+        </p>
+        <label className="flex items-start gap-2 text-sm">
+          <Checkbox className="mt-0.5" checked={released} onCheckedChange={(c) => setReleased(c === true)} />
+          <span>I agree</span>
+        </label>
+        {released && (
+          <div className="grid gap-1.5">
+            <Label htmlFor={`release_${requestId}`}>Type your full name to sign</Label>
+            <Input id={`release_${requestId}`} maxLength={200} value={input.releaseName} onChange={(e) => set("releaseName", e.target.value)} />
+          </div>
+        )}
+      </div>
+
+      <div className="grid gap-2">
+        <Label htmlFor={`note_${requestId}`}>{NOTE_LABEL}</Label>
+        <Textarea id={`note_${requestId}`} rows={3} maxLength={2000} value={input.note} onChange={(e) => set("note", e.target.value)} />
+        <p className="text-xs text-muted-foreground">{NOTE_HINT}</p>
+      </div>
+      {error && <p className="text-sm text-red-500">{error}</p>}
+      <div>
+        <Button type="submit" disabled={busy || !released}>
+          {busy ? "Sending..." : "Send"}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** Send his invite again. */
+export function ResendInviteButton({ requestId }: { requestId: number }) {
+  const [sent, setSent] = useState(false);
+  const { busy, error, run } = useSubmit();
+  if (sent) return <p className="text-sm text-green-700 dark:text-green-400">Sent again.</p>;
+  return (
+    <div className="flex flex-col gap-1">
+      <div>
+        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void run(() => resendInviteAction(requestId), () => setSent(true))}>
+          {busy ? "Sending..." : "Send it again"}
+        </Button>
+      </div>
+      {error && <p className="text-sm text-red-500">{error}</p>}
+    </div>
+  );
+}
+
+/** Cancel a request that isn't approved yet. */
+export function WithdrawRequestButton({ requestId }: { requestId: number }) {
+  const [confirming, setConfirming] = useState(false);
+  const { busy, error, run } = useSubmit();
+  if (!confirming) {
+    return (
+      <div>
+        <Button type="button" size="sm" variant="ghost" onClick={() => setConfirming(true)}>
+          Cancel this request
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-2 rounded-md border p-3 text-sm">
+      <p>Cancel this request? You can start a new one any time, with this therapist or another.</p>
+      {error && <p className="text-red-500">{error}</p>}
+      <div className="flex gap-2">
+        <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={() => void run(() => withdrawRequestAction(requestId))}>
+          {busy ? "Saving..." : "Yes, cancel it"}
+        </Button>
+        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setConfirming(false)}>
+          Keep it
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -266,8 +424,8 @@ export function SupportRenewalButton({ previousId }: { previousId: number }) {
   return (
     <div className="flex flex-col gap-3 rounded-md border p-3">
       <p className="text-sm">
-        We&apos;ll review it the same way as your first request, depending on what&apos;s available right
-        now. Your details carry over.
+        We&apos;ll review it the same way as your first request, depending on what&apos;s available right now. Your
+        details carry over.
       </p>
       <div className="grid gap-2">
         <Label htmlFor={`renewal_note_${previousId}`}>{NOTE_LABEL}</Label>

@@ -70,7 +70,7 @@ async function BudgetLoader({ searchParams }: { searchParams: Promise<{ year?: s
             )}
           </div>
           <p className="text-xs text-muted-foreground">
-            Scholarships only (partner office sessions cost nothing). Each approval counts against the year it was
+            Scholarships only (intern sessions cost nothing). Each approval counts against the year it was
             approved in, including sessions and payments that happen the next year. {budget.approvals} approval
             {budget.approvals === 1 ? "" : "s"} in {year}.
           </p>

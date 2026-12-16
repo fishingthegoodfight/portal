@@ -4,7 +4,7 @@ import { Suspense } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { loadTherapistSummary, loadTherapySettings } from "@/lib/therapy-access";
 import { todayInZone } from "@/lib/format-date";
-import { formatCents } from "@/lib/therapy-support";
+import { formatCents, SESSIONS_PER_PAYMENT } from "@/lib/therapy-support";
 import { FilterPill, filterHref } from "@/components/filter-pills";
 import { TherapistRecordForm } from "@/components/admin/therapy-therapist-forms";
 import { Badge } from "@/components/ui/badge";
@@ -24,13 +24,19 @@ async function TherapistsLoader({ searchParams }: { searchParams: Promise<{ year
   if (!result.ok) return <p className="text-sm text-red-500">Couldn&apos;t load therapists: {result.error}</p>;
   const rows = result.data;
   const owed = rows.reduce((sum, r) => sum + r.unpaid_cents, 0);
+  const dueNow = rows.reduce((sum, r) => sum + r.due_cents, 0);
+  const dueTherapists = rows.filter((r) => r.due_sessions > 0).length;
   const flagged = rows.filter((r) => r.needs_w9).length;
 
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center gap-x-6 gap-y-1 rounded-md border p-3 text-sm">
         <span>
-          <span className="font-medium">Owed now:</span> {formatCents(owed)}
+          <span className="font-medium">Due to pay:</span> {formatCents(dueNow)}
+          {dueTherapists > 0 && ` (${dueTherapists} therapist${dueTherapists === 1 ? "" : "s"})`}
+        </span>
+        <span className="text-muted-foreground">
+          Logged, not yet paid: {formatCents(owed)}
         </span>
         {flagged > 0 && (
           <span className="text-amber-700 dark:text-amber-400">
@@ -51,7 +57,7 @@ async function TherapistsLoader({ searchParams }: { searchParams: Promise<{ year
       </div>
 
       {rows.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No therapists yet. They&apos;re added when a scholarship is approved, or here.</p>
+        <p className="text-sm text-muted-foreground">No therapists yet. They join through the therapist directory&apos;s onboarding.</p>
       ) : (
         <ul className="flex flex-col gap-2">
           {rows.map((r) => (
@@ -69,9 +75,14 @@ async function TherapistsLoader({ searchParams }: { searchParams: Promise<{ year
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-sm sm:justify-end">
-                  {r.unpaid_sessions > 0 && (
-                    <span className="tabular-nums">
-                      Owed {formatCents(r.unpaid_cents)} ({r.unpaid_sessions} session{r.unpaid_sessions === 1 ? "" : "s"})
+                  {r.due_sessions > 0 && (
+                    <Badge className="border-transparent bg-green-700 text-white hover:bg-green-700">
+                      Pay {formatCents(r.due_cents)}
+                    </Badge>
+                  )}
+                  {r.unpaid_sessions > r.due_sessions && (
+                    <span className="tabular-nums text-muted-foreground">
+                      {r.unpaid_sessions - r.due_sessions} logged, not due yet
                     </span>
                   )}
                   <span className="tabular-nums text-muted-foreground">
@@ -79,8 +90,10 @@ async function TherapistsLoader({ searchParams }: { searchParams: Promise<{ year
                   </span>
                   {r.needs_w9 ? (
                     <Badge className="border-transparent bg-amber-500 text-white hover:bg-amber-500">W-9 needed</Badge>
+                  ) : r.w9_received ? (
+                    <Badge variant="outline">W-9 on file</Badge>
                   ) : (
-                    r.w9_received && <Badge variant="outline">W-9 on file</Badge>
+                    r.w9_requested_at && <Badge variant="outline">W-9 requested</Badge>
                   )}
                 </div>
               </Link>
@@ -88,6 +101,10 @@ async function TherapistsLoader({ searchParams }: { searchParams: Promise<{ year
           ))}
         </ul>
       )}
+      <p className="text-xs text-muted-foreground">
+        &quot;Pay&quot;: sessions in complete groups of {SESSIONS_PER_PAYMENT} (therapists are paid once every{" "}
+        {SESSIONS_PER_PAYMENT} sessions), plus any left on an approval that has ended.
+      </p>
       {settings && (
         <p className="text-xs text-muted-foreground">
           &quot;W-9 needed&quot;: paid {formatCents(settings.w9_threshold_cents)} or more in the year with no W-9 on

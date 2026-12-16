@@ -2329,3 +2329,42 @@ export function supportRequestStatusEmail({
   ].join("\n");
   return { subject: SUPPORT_REQUEST_SUBJECT, html, text };
 }
+
+/**
+ * A plain notice for the therapy programs: greeting, paragraphs, one
+ * button. Members' notices are discreet (no program details in the
+ * subject); therapists' say what they're about. See lib/therapy-emails.ts.
+ */
+export function therapyNoticeEmail({
+  recipientName,
+  subject,
+  paragraphs,
+  buttonLabel,
+  url,
+}: {
+  recipientName: string | null;
+  subject: string;
+  paragraphs: string[];
+  buttonLabel: string;
+  url: string;
+}): RenderedEmail {
+  const greeting = recipientName ? `Hi ${escapeHtml(recipientName)},` : "Hi,";
+  const greetingText = recipientName ? `Hi ${recipientName},` : "Hi,";
+  const html = wrapHtml(
+    [
+      `<p style="margin:0 0 16px;">${greeting}</p>`,
+      ...paragraphs.map((line) => `<p style="margin:0 0 16px;">${escapeHtml(line)}</p>`),
+      `<p style="margin:16px 0 8px;"><a href="${escapeHtml(url)}" style="display:inline-block;background:#166534;color:#ffffff;text-decoration:none;padding:10px 16px;border-radius:6px;font-weight:600;">${escapeHtml(buttonLabel)}</a></p>`,
+      `<p style="margin:16px 0 0;font-size:13px;color:#57534e;">Questions? Just reply to this email. Replies come only to our team.</p>`,
+    ].join("\n"),
+  );
+  const text = [
+    greetingText,
+    "",
+    ...paragraphs.flatMap((line) => [line, ""]),
+    `${buttonLabel}: ${url}`,
+    "",
+    "Questions? Just reply to this email. Replies come only to our team.",
+  ].join("\n");
+  return { subject, html, text };
+}

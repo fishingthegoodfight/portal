@@ -101,6 +101,10 @@ export async function updateSession(request: NextRequest) {
     request.nextUrl.pathname !== "/volunteer" &&
     // The SMS program's public opt-in page (app/sms): static, no data.
     request.nextUrl.pathname !== "/sms" &&
+    // A therapist's invite landing page (app/therapists/join): static
+    // wording and sign-up / sign-in links. The invite itself is read only
+    // once they're signed in.
+    request.nextUrl.pathname !== "/therapists/join" &&
     // Calendar feeds (app/calendar/[feed]): published events only, read
     // as anon, the same as the public pages.
     !request.nextUrl.pathname.startsWith("/calendar/") &&

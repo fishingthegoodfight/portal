@@ -61,19 +61,29 @@ async function HeaderContent() {
   }
 
   const userId = claims.sub as string;
-  const [{ data: profile }, { data: volunteer }, { data: hasEventAdminAccess }, { data: memberChapters }] = await Promise.all([
+  const [
+    { data: profile },
+    { data: volunteer },
+    { data: hasEventAdminAccess },
+    { data: memberChapters },
+    { data: supportContext },
+  ] = await Promise.all([
     supabase.from("profiles").select("role, first_name, last_name, photo_path").eq("id", userId).maybeSingle(),
     supabase.from("volunteers").select("user_id").eq("user_id", userId).maybeSingle(),
     supabase.rpc("has_event_admin_access"),
     // Members: admins and chapter leads.
     supabase.rpc("my_member_chapters"),
+    // is_therapist: they've onboarded into the therapist directory.
+    supabase.rpc("my_support_context"),
   ]);
+  const isTherapist = (supportContext as { is_therapist?: boolean } | null)?.is_therapist === true;
   const items: NavItem[] = [
     { href: "/protected/events", label: "Events" },
     { href: "/retreats", label: "Retreats" },
     { href: "/protected/profile", label: "Profile" },
     { href: "/protected/support", label: "Support" },
     ...(volunteer ? [{ href: "/protected/volunteer", label: "Volunteer" }] : []),
+    ...(isTherapist ? [{ href: "/protected/therapist", label: "Therapist" }] : []),
     ...(profile?.role === "admin" || ((memberChapters as string[] | null) ?? []).length > 0
       ? [
           { href: "/protected/members", label: "Members" },

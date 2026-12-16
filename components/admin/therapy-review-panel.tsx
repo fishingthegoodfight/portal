@@ -14,6 +14,10 @@ import {
 import {
   formatCents,
   formatMonth,
+  ftgfShareCents,
+  parseDollarsToCents,
+  PARTICIPANT_SHARE_DOLLARS,
+  SESSION_FEE_CENTS,
   SESSIONS_PER_APPROVAL,
   STATUS_LABELS,
   type BudgetSummary,
@@ -43,8 +47,11 @@ function suggestedTherapist(therapists: Therapist[], given: TherapistInput): The
 }
 
 /**
- * The decision on one request. Scholarship: pick or create the therapist,
- * confirm they agreed to the flat rate, approve 12 sessions. Partner office:
+ * The decision on one request. Scholarship, therapist-first (newFlow): his
+ * contribution (changeable; under $20 needs the exception approved) sets
+ * FTGF's share, and the therapist already confirmed in the portal. An older
+ * scholarship request: pick or create the therapist, confirm they agreed to
+ * the flat rate. Either way, approve 12 sessions. Partner office:
  * refer (the database waitlists them for next month instead if this month's
  * sessions are used up). With no check-ins, either needs an override reason.
  * Every status change emails the participant (discreetly).
@@ -57,6 +64,7 @@ export function TherapyReviewPanel({
   savedOverrideReason,
   therapists,
   therapistId,
+  newFlow,
   given,
   rateCents,
   usage,
@@ -70,6 +78,9 @@ export function TherapyReviewPanel({
   therapists: Therapist[];
   /** Already linked (a renewal carries it over). */
   therapistId: number | null;
+  /** Therapist-first request: his contribution, and whether his therapist
+   * is still verified for scholarship clients. */
+  newFlow: { contributionCents: number; therapistReady: boolean } | null;
   /** The therapist as the participant gave it, to prefill a new record. */
   given: TherapistInput;
   /** therapy_settings.scholarship_rate_cents; null = not set. */
@@ -86,6 +97,13 @@ export function TherapyReviewPanel({
   const [overrideReason, setOverrideReason] = useState(savedOverrideReason ?? "");
   const [confirmingDecline, setConfirmingDecline] = useState(false);
   const [overBudgetOk, setOverBudgetOk] = useState(false);
+  const [contribution, setContribution] = useState(
+    newFlow ? (newFlow.contributionCents / 100).toFixed(2).replace(/\.00$/, "") : "",
+  );
+  const [exceptionOk, setExceptionOk] = useState(false);
+  const contributionCents = newFlow ? parseDollarsToCents(contribution) : null;
+  const shareCents = contributionCents !== null ? ftgfShareCents(SESSION_FEE_CENTS, contributionCents) : null;
+  const underMinimum = contributionCents !== null && contributionCents < PARTICIPANT_SHARE_DOLLARS * 100;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -93,7 +111,8 @@ export function TherapyReviewPanel({
   const deciding = status === "submitted" || status === "waitlisted";
   const needsOverride = checkins === 0;
   // What approving would commit, against what's left of this year's budget.
-  const commits = rateCents === null ? 0 : rateCents * SESSIONS_PER_APPROVAL;
+  const perSession = newFlow ? shareCents : rateCents;
+  const commits = perSession === null ? 0 : perSession * SESSIONS_PER_APPROVAL;
   const remaining = budget?.remaining_cents ?? null;
   const overBudget = program === "scholarship" && (remaining === null || commits > remaining);
 
@@ -124,6 +143,19 @@ export function TherapyReviewPanel({
     setBusy(true);
     setError(null);
     setNotice(null);
+    if (newFlow) {
+      done(
+        await approveScholarshipAction({
+          requestId,
+          therapistId: null,
+          rateAgreed: false,
+          overrideReason,
+          contribution,
+          exceptionOk,
+        }),
+      );
+      return;
+    }
     let id = Number(choice);
     if (choice === NEW_THERAPIST) {
       const saved = await saveTherapistAction(null, draft);
@@ -135,7 +167,7 @@ export function TherapyReviewPanel({
       id = saved.data.id;
       setChoice(String(id));
     }
-    done(await approveScholarshipAction(requestId, id, rateAgreed, overrideReason));
+    done(await approveScholarshipAction({ requestId, therapistId: id, rateAgreed, overrideReason }));
   };
 
   const setDraftField = (key: keyof TherapistInput, value: string) => setDraft((prev) => ({ ...prev, [key]: value }));
@@ -144,8 +176,9 @@ export function TherapyReviewPanel({
     return (
       <div className="flex flex-col gap-2">
         <p className="text-sm text-muted-foreground">
-          Mark it complete if they&apos;ve stopped before using every session. (Once all{" "}
-          {SESSIONS_PER_APPROVAL} are used, they can ask for a renewal from their Support page.)
+          Mark it complete if they&apos;ve stopped before using every session: their therapist then gets paid for any
+          sessions left over. (Once all {SESSIONS_PER_APPROVAL} are used, they can ask for a renewal from their Support
+          page.)
         </p>
         {notice && <p className="text-sm text-green-700 dark:text-green-400">{notice}</p>}
         {error && <p className="text-sm text-red-500">{error}</p>}
@@ -164,7 +197,54 @@ export function TherapyReviewPanel({
 
   return (
     <div className="flex flex-col gap-4">
-      {program === "scholarship" ? (
+      {program === "scholarship" && newFlow ? (
+        <>
+          {!newFlow.therapistReady && (
+            <p className="rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-300">
+              Their therapist isn&apos;t verified for scholarship clients right now, so this can&apos;t be approved.
+            </p>
+          )}
+          <div className="grid gap-2">
+            <Label htmlFor="contribution">His contribution per session ($)</Label>
+            <Input id="contribution" inputMode="decimal" className="w-32" value={contribution} onChange={(e) => setContribution(e.target.value)} />
+            <p className="text-xs text-muted-foreground">
+              What he said he can pay. Change it only if you&apos;ve agreed a different amount with him (his therapist is
+              emailed the final split).
+              {shareCents !== null && ` FTGF pays ${formatCents(shareCents)} for a self-pay session.`}
+            </p>
+          </div>
+          {underMinimum && (
+            <label className="flex items-start gap-2 text-sm">
+              <Checkbox className="mt-0.5" checked={exceptionOk} onCheckedChange={(c) => setExceptionOk(c === true)} />
+              <span>Approve the exception: less than ${PARTICIPANT_SHARE_DOLLARS} a session.</span>
+            </label>
+          )}
+          {perSession !== null && budget && (
+            <div
+              className={
+                overBudget
+                  ? "flex flex-col gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-300"
+                  : "text-sm text-muted-foreground"
+              }
+            >
+              <p>
+                Approving commits up to {formatCents(commits)} ({SESSIONS_PER_APPROVAL} × {formatCents(perSession)}).{" "}
+                {remaining === null
+                  ? `There's no ${budget.year} budget set yet.`
+                  : `${formatCents(Math.max(remaining, 0))} of the ${budget.year} budget is left${
+                      remaining < 0 ? ` (it's already ${formatCents(-remaining)} over)` : ""
+                    }.`}
+              </p>
+              {overBudget && (
+                <label className="flex items-start gap-2">
+                  <Checkbox className="mt-0.5" checked={overBudgetOk} onCheckedChange={(c) => setOverBudgetOk(c === true)} />
+                  <span>Approve anyway</span>
+                </label>
+              )}
+            </div>
+          )}
+        </>
+      ) : program === "scholarship" ? (
         <>
           <div className="grid gap-2">
             <Label htmlFor="therapist_choice">Therapist record</Label>
@@ -251,7 +331,7 @@ export function TherapyReviewPanel({
       ) : (
         usage && (
           <p className="text-sm text-muted-foreground">
-            Partner office, {formatMonth(usage.month)}: {usage.used} of {usage.slots} sessions used.
+            Intern sessions, {formatMonth(usage.month)}: {usage.used} of {usage.slots} sessions used.
             {usage.used >= usage.slots
               ? " This month is full, so referring them now waitlists them for next month."
               : ""}
@@ -289,8 +369,9 @@ export function TherapyReviewPanel({
               size="sm"
               disabled={
                 busy ||
-                rateCents === null ||
-                !rateAgreed ||
+                (newFlow
+                  ? !newFlow.therapistReady || contributionCents === null || (underMinimum && !exceptionOk)
+                  : rateCents === null || !rateAgreed) ||
                 (needsOverride && !overrideReason.trim()) ||
                 (overBudget && !overBudgetOk)
               }
@@ -305,7 +386,7 @@ export function TherapyReviewPanel({
               disabled={busy || (needsOverride && !overrideReason.trim())}
               onClick={() => void run(() => referPartnerAction(requestId, overrideReason))}
             >
-              {busy ? "Saving..." : "Refer to the partner office"}
+              {busy ? "Saving..." : "Refer to Elevated"}
             </Button>
           )}
           {program === "scholarship" && status === "submitted" && (

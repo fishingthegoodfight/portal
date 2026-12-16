@@ -19,7 +19,7 @@ async function Gate({ children }: { children: React.ReactNode }) {
         items={[
           { href: BASE, label: "Requests" },
           { href: `${BASE}/therapists`, label: "Therapists & payments" },
-          { href: `${BASE}/partner`, label: "Partner office" },
+          { href: `${BASE}/partner`, label: "Intern sessions (Elevated)" },
           { href: `${BASE}/budget`, label: "Budget" },
           { href: `${BASE}/reports`, label: "Reports" },
           { href: `${BASE}/settings`, label: "Settings & access" },

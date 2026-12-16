@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
-import { saveTherapySettingsAction, setTherapyManagerAction } from "@/lib/actions/therapy-admin";
+import { saveTherapySettingsAction, setTherapistVerifierAction, setTherapyManagerAction } from "@/lib/actions/therapy-admin";
 import type { TherapyManager } from "@/lib/therapy-access";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -52,14 +52,15 @@ export function TherapySettingsForm({
     <form onSubmit={save} className="flex flex-col gap-4">
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="grid gap-2">
-          <Label htmlFor="scholarship_rate">Scholarship flat rate per session ($)</Label>
+          <Label htmlFor="scholarship_rate">Flat rate for older scholarship requests ($)</Label>
           <Input id="scholarship_rate" inputMode="decimal" placeholder="e.g. 60" value={rate} onChange={(e) => setRate(e.target.value)} />
           <p className="text-xs text-muted-foreground">
-            What FTGF pays the therapist. Each approval keeps the rate it was approved at.
+            Only for requests from before therapists onboarded themselves. New requests use the member&apos;s
+            contribution: FTGF pays $100 minus it, up to $80.
           </p>
         </div>
         <div className="grid gap-2">
-          <Label htmlFor="partner_slots">Partner office sessions per month</Label>
+          <Label htmlFor="partner_slots">Free intern sessions per month (Elevated)</Label>
           <Input id="partner_slots" inputMode="numeric" value={slots} onChange={(e) => setSlots(e.target.value)} />
           <p className="text-xs text-muted-foreground">
             Once this month&apos;s logged sessions reach it, new referrals are waitlisted for next month.
@@ -127,6 +128,42 @@ export function TherapyManagers({ managers, currentUserId }: { managers: Therapy
               onClick={() => void toggle(m.id, !m.hasAccess)}
             >
               {busy === m.id ? "Saving..." : m.hasAccess ? "Remove access" : "Give access"}
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {error && <p className="text-sm text-red-500">{error}</p>}
+    </div>
+  );
+}
+
+/** Which admins verify therapists' licenses (the therapist directory).
+ * They see therapist profiles, never clients. */
+export function TherapistVerifiers({ managers }: { managers: TherapyManager[] }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const toggle = async (id: string, on: boolean) => {
+    setBusy(id);
+    setError(null);
+    const result = await setTherapistVerifierAction(id, on);
+    setBusy(null);
+    if (!result.ok) return setError(result.error);
+    router.refresh();
+  };
+
+  return (
+    <div className="flex flex-col gap-2">
+      <ul className="flex flex-col divide-y text-sm">
+        {managers.map((m) => (
+          <li key={m.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+            <span className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="font-medium">{m.name || m.email}</span>
+              {m.canVerify && <Badge>Verifies therapists</Badge>}
+            </span>
+            <Button type="button" size="sm" variant="outline" disabled={busy !== null} onClick={() => void toggle(m.id, !m.canVerify)}>
+              {busy === m.id ? "Saving..." : m.canVerify ? "Remove" : "Make a verifier"}
             </Button>
           </li>
         ))}

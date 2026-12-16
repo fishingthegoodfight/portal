@@ -4,7 +4,9 @@ import { createClient } from "@/lib/supabase/server";
 import { canManageTherapySupport } from "@/lib/therapy-access";
 import { formatPhoneNumber } from "@/lib/phone";
 import { sendSupportRequestStatusEmail } from "@/lib/email/send";
-import { isSupportStatus, parseDollarsToCents, type SupportStatus } from "@/lib/therapy-support";
+import { parseDollarsToCents, type SupportStatus } from "@/lib/therapy-support";
+import type { SupportRequestEmailStatus } from "@/lib/email/templates";
+import { notifyTherapistApproved } from "@/lib/therapy-emails";
 
 export type TherapyActionResult<T = null> = { ok: true; data: T } | { ok: false; error: string };
 
@@ -27,8 +29,11 @@ type StatusResult = { status: string; email: string | null; first_name: string |
 /** Every status change emails the participant (discreetly). A deleted
  * person has no email; a failed send never undoes the change. Returns
  * whether it went. */
+const EMAIL_STATUSES: SupportRequestEmailStatus[] = ["submitted", "approved", "declined", "waitlisted", "complete"];
+const isEmailStatus = (v: string): v is SupportRequestEmailStatus => (EMAIL_STATUSES as string[]).includes(v);
+
 async function emailStatus(result: StatusResult): Promise<boolean> {
-  if (result.changed === false || !result.email || !isSupportStatus(result.status)) return false;
+  if (result.changed === false || !result.email || !isEmailStatus(result.status)) return false;
   try {
     await sendSupportRequestStatusEmail({
       toEmail: result.email,
@@ -84,25 +89,42 @@ async function finish(
   return { ok: true, data: { status: result.status as SupportStatus, emailed } };
 }
 
-/** Scholarship: the therapist record, their agreement to the flat rate,
- * and (with no check-ins) the override reason. Approves 12 sessions at the
- * current rate. */
-export async function approveScholarshipAction(
-  requestId: number,
-  therapistId: number,
-  rateAgreed: boolean,
-  overrideReason: string,
-): Promise<DecisionResult> {
+/**
+ * Scholarship, approving 12 sessions. A request whose therapist confirmed
+ * in the portal: his contribution (which may be changed here; under $20
+ * needs the exception approved) sets FTGF's share, and the therapist is
+ * emailed the split. An older request: the therapist record and their
+ * agreement to the flat rate, as before. Either way, with no check-ins,
+ * the override reason.
+ */
+export async function approveScholarshipAction(input: {
+  requestId: number;
+  therapistId: number | null;
+  rateAgreed: boolean;
+  overrideReason: string;
+  /** Dollars, or "" to keep his. */
+  contribution?: string;
+  exceptionOk?: boolean;
+}): Promise<DecisionResult> {
   const g = await gate();
   if ("error" in g) return { ok: false, error: g.error };
-  return finish(
+  let contribution: number | null = null;
+  if (input.contribution?.trim()) {
+    contribution = parseDollarsToCents(input.contribution);
+    if (contribution === null || contribution <= 0) return { ok: false, error: "Enter his contribution as a dollar amount, like 20" };
+  }
+  const result = await finish(
     g.supabase.rpc("therapy_admin_approve_scholarship", {
-      p_id: requestId,
-      p_therapist_id: therapistId,
-      p_rate_agreed: rateAgreed,
-      p_override_reason: overrideReason,
+      p_id: input.requestId,
+      p_therapist_id: input.therapistId,
+      p_rate_agreed: input.rateAgreed,
+      p_override_reason: input.overrideReason,
+      p_contribution_cents: contribution,
+      p_exception_ok: input.exceptionOk ?? false,
     }),
   );
+  if (result.ok && result.data.status === "approved") await notifyTherapistApproved(input.requestId);
+  return result;
 }
 
 /** Partner office: referred, or waitlisted for next month when this
@@ -134,7 +156,7 @@ export async function saveTherapySettingsAction(input: {
     return { ok: false, error: "Enter the flat rate as a dollar amount, like 60" };
   }
   const slots = Number(input.partnerMonthlySessions);
-  if (!Number.isInteger(slots) || slots < 0) return { ok: false, error: "Enter the partner office's sessions as a whole number" };
+  if (!Number.isInteger(slots) || slots < 0) return { ok: false, error: "Enter the intern sessions per month as a whole number" };
   const w9 = parseDollarsToCents(input.w9Threshold);
   if (w9 === null || w9 <= 0) return { ok: false, error: "Enter the W-9 threshold as a dollar amount, like 600" };
 
@@ -152,6 +174,15 @@ export async function setTherapyManagerAction(userId: string, on: boolean): Prom
   const g = await gate();
   if ("error" in g) return { ok: false, error: g.error };
   const { error } = await g.supabase.rpc("therapy_admin_set_manager", { p_user_id: userId, p_on: on });
+  if (error) return { ok: false, error: error.message };
+  return { ok: true, data: null };
+}
+
+/** Give an admin the therapist-verifying role, or take it away. */
+export async function setTherapistVerifierAction(userId: string, on: boolean): Promise<TherapyActionResult> {
+  const g = await gate();
+  if ("error" in g) return { ok: false, error: g.error };
+  const { error } = await g.supabase.rpc("therapy_admin_set_verifier", { p_user_id: userId, p_on: on });
   if (error) return { ok: false, error: error.message };
   return { ok: true, data: null };
 }

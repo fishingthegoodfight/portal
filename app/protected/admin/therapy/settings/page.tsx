@@ -4,7 +4,7 @@ import { Suspense } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { loadTherapyAccessLog, loadTherapyManagers, loadTherapySettings } from "@/lib/therapy-access";
 import { formatEventInstant } from "@/lib/format-date";
-import { TherapyManagers, TherapySettingsForm } from "@/components/admin/therapy-settings";
+import { TherapistVerifiers, TherapyManagers, TherapySettingsForm } from "@/components/admin/therapy-settings";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 const ZONE = "America/Denver";
@@ -53,6 +53,20 @@ async function SettingsLoader() {
             isn&apos;t enough on its own. Access ends automatically if someone stops being an admin.
           </p>
           <TherapyManagers managers={managers} currentUserId={(claims?.claims.sub as string | undefined) ?? ""} />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Who verifies therapists</CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3">
+          <p className="text-sm text-muted-foreground">
+            Verifiers check each therapist&apos;s license before they&apos;re listed in the directory or see FTGF
+            clients (Admin → Therapists). They see therapist profiles and license numbers, never clients or requests.
+            Only admins can be verifiers.
+          </p>
+          <TherapistVerifiers managers={managers} />
         </CardContent>
       </Card>
 

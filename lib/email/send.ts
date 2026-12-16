@@ -52,6 +52,7 @@ import {
   chapterMessageEmail,
   type ChapterMessageContent,
   supportRequestStatusEmail,
+  therapyNoticeEmail,
   type SupportRequestEmailStatus,
 } from "@/lib/email/templates";
 import { CONTACT_EMAIL } from "@/lib/contact";
@@ -1028,6 +1029,25 @@ export async function sendSupportRequestStatusEmail(params: {
     statusUrl: `${getSiteUrl()}/protected/support`,
   });
   await deliverEmail({ to: params.toEmail, subject, html, text });
+}
+
+/** A therapy-program notice (lib/therapy-emails.ts builds them). */
+export async function sendTherapyNoticeEmail(params: {
+  to: string | string[];
+  recipientName: string | null;
+  subject: string;
+  paragraphs: string[];
+  buttonLabel: string;
+  path: string;
+}): Promise<void> {
+  const { subject, html, text } = therapyNoticeEmail({
+    recipientName: params.recipientName,
+    subject: params.subject,
+    paragraphs: params.paragraphs,
+    buttonLabel: params.buttonLabel,
+    url: `${getSiteUrl()}${params.path}`,
+  });
+  await deliverEmail({ to: params.to, subject, html, text });
 }
 
 /** A volunteer applicant's reference: the request, or a reminder. */

@@ -14,6 +14,8 @@ import { runWalkupWelcomeEmails, type WalkupWelcomeRunSummary } from "@/lib/walk
 import { runMembersOutreachEmail, type MembersEmailRunSummary } from "@/lib/members-outreach-email";
 import { runRetreatPrecheckEmails, type PrecheckRunSummary } from "@/lib/retreat-precheck-emails";
 import { runRetreatCharges, type ChargeRunSummary } from "@/lib/retreat-charges";
+import { runTherapistReminders, type TherapistReminderSummary } from "@/lib/therapy-emails";
+import { dateInZone } from "@/lib/format-date";
 
 // The volunteer opportunities email runs here too and, on a send day, sends
 // one email per volunteer, spaced out — give it room. 300s is Vercel
@@ -355,6 +357,17 @@ export async function GET(request: NextRequest) {
     retreatCharges = { error: err instanceof Error ? err.message : String(err) };
   }
 
+  // Therapists: confirm a directory listing every 6 months, and log last
+  // month's sessions (days 1-5). A handful of emails.
+  let therapistReminders: TherapistReminderSummary | { error: string };
+  try {
+    therapistReminders = await runTherapistReminders(supabase, { today: dateInZone(now, "America/Denver"), dry });
+    console.log("[therapist-reminders] done", therapistReminders);
+  } catch (err) {
+    console.error("[therapist-reminders] failed:", err);
+    therapistReminders = { error: err instanceof Error ? err.message : String(err) };
+  }
+
   // A handful of emails, so before the opportunities email, which can run
   // up to the time limit.
   let membersOutreach: MembersEmailRunSummary | { error: string };
@@ -402,6 +415,7 @@ export async function GET(request: NextRequest) {
     retreatPrecheck,
     retreatCharges,
     membersOutreach,
+    therapistReminders,
     opportunities,
   });
 }

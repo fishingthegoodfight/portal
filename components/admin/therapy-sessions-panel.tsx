@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { X } from "lucide-react";
 
 import { addSessionsAction, deleteSessionAction } from "@/lib/actions/therapy-admin";
-import { formatPlainDate, type SessionRow } from "@/lib/therapy-support";
+import { formatCents, formatPlainDate, PAY_TYPE_LABELS, type SessionRow } from "@/lib/therapy-support";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -31,7 +31,9 @@ export function TherapySessionsPanel({
   today: string;
 }) {
   const router = useRouter();
-  const left = Math.max(sessionsApproved - sessions.length, 0);
+  // No-shows don't count toward the approval.
+  const attended = sessions.filter((s) => s.kind === "attended").length;
+  const left = Math.max(sessionsApproved - attended, 0);
   const [dates, setDates] = useState<string[]>([""]);
   const [invoiceRef, setInvoiceRef] = useState("");
   const [busy, setBusy] = useState(false);
@@ -75,7 +77,8 @@ export function TherapySessionsPanel({
   return (
     <div className="flex flex-col gap-4 text-sm">
       <p>
-        {sessions.length} of {sessionsApproved} sessions used.
+        {attended} of {sessionsApproved} sessions used.
+        {sessions.length > attended && ` Plus ${sessions.length - attended} no-show${sessions.length - attended === 1 ? "" : "s"}, which don't count and aren't paid.`}
       </p>
       {sessions.length > 0 && (
         <ul className="flex flex-col divide-y">
@@ -83,10 +86,27 @@ export function TherapySessionsPanel({
             <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
               <span>
                 {formatPlainDate(s.session_date)}
-                {s.invoice_ref && <span className="text-muted-foreground"> · invoice {s.invoice_ref}</span>}
+                <span className="text-muted-foreground">
+                  {s.kind === "no_show"
+                    ? " · no-show"
+                    : [
+                        s.pay_type && PAY_TYPE_LABELS[s.pay_type],
+                        s.pay_type === "insurance" && s.client_cost_cents !== null && `he owed ${formatCents(s.client_cost_cents)}`,
+                        s.amount_cents !== null && `FTGF ${formatCents(s.amount_cents)}`,
+                      ]
+                        .filter(Boolean)
+                        .map((x) => ` · ${x}`)
+                        .join("")}
+                  {s.logged_by_therapist && " · logged by the therapist"}
+                  {s.invoice_ref && ` · invoice ${s.invoice_ref}`}
+                </span>
               </span>
               {s.paid_on ? (
                 <span className="text-muted-foreground">Paid {formatPlainDate(s.paid_on)}</span>
+              ) : s.kind === "no_show" ? (
+                <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void remove(s.id)}>
+                  Remove
+                </Button>
               ) : (
                 <span className="flex items-center gap-2">
                   <span className="text-muted-foreground">Not paid</span>

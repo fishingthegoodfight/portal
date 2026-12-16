@@ -55,7 +55,7 @@ async function RequestsLoader({ searchParams }: { searchParams: Promise<SearchPa
     <div className="flex flex-col gap-6">
       {usage && (
         <div className="flex flex-wrap items-center gap-x-6 gap-y-1 rounded-md border p-3 text-sm">
-          <span className="font-medium">Partner office, {formatMonth(usage.month)}</span>
+          <span className="font-medium">Intern sessions (Elevated), {formatMonth(usage.month)}</span>
           <span className={cn("tabular-nums", usage.used >= usage.slots && "text-amber-700 dark:text-amber-400")}>
             {usage.used} of {usage.slots} sessions used
           </span>

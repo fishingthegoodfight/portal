@@ -17,6 +17,8 @@ import {
   formatCents,
   formatMonth,
   INSURANCE_LABELS,
+  ONBOARDING_STATUS_LABELS,
+  PARTICIPANT_SHARE_DOLLARS,
   PROGRAM_LABELS,
   STATUS_LABELS,
 } from "@/lib/therapy-support";
@@ -53,8 +55,12 @@ async function RequestLoader({ params }: { params: Promise<{ id: string }> }) {
 
   const today = todayInZone(ZONE);
   const deciding = q.status === "submitted" || q.status === "waitlisted";
+  // Went through the therapist-first steps: the therapist confirmed him in
+  // the portal, and his contribution sets FTGF's share.
+  const newFlow = q.therapist_confirmed_at !== null;
+  const inProgress = q.status === "awaiting_therapist" || q.status === "member_details" || q.status === "therapist_review";
   const [therapists, settings, usage, sessions, budget] = await Promise.all([
-    q.program === "scholarship" ? loadTherapists(supabase) : Promise.resolve([]),
+    q.program === "scholarship" && q.therapist_confirmed_at === null ? loadTherapists(supabase) : Promise.resolve([]),
     loadTherapySettings(supabase),
     q.program === "partner" ? loadPartnerUsage(supabase) : Promise.resolve(null),
     q.approved_at ? loadRequestSessions(supabase, q.id) : Promise.resolve([]),
@@ -130,7 +136,39 @@ async function RequestLoader({ params }: { params: Promise<{ id: string }> }) {
         </Card>
       </div>
 
-      {q.program === "scholarship" && (
+      {q.program === "scholarship" && (q.therapist_id !== null && (newFlow || inProgress) ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Therapist and contribution</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <dl className="flex flex-col gap-2 text-sm">
+              <Row
+                label="Therapist"
+                value={
+                  q.therapist && (
+                    <Link href={`/protected/admin/therapy/therapists/${q.therapist.id}`} className="underline underline-offset-4">
+                      {[q.therapist.name, q.therapist.practice].filter(Boolean).join(" · ")}
+                    </Link>
+                  )
+                }
+              />
+              <Row label="Onboarding" value={q.therapist && ONBOARDING_STATUS_LABELS[q.therapist.onboarding_status]} />
+              <Row label="Confirmed him as a client" value={q.therapist_confirmed_at && date(q.therapist_confirmed_at)} />
+              <Row
+                label="He pays per session"
+                value={
+                  q.contribution_cents !== null &&
+                  `${formatCents(q.contribution_cents)}${q.contribution_cents < PARTICIPANT_SHARE_DOLLARS * 100 ? ` (under $${PARTICIPANT_SHARE_DOLLARS}${q.contribution_exception_ok ? ", exception approved" : ""})` : ""}`
+                }
+              />
+              <Row label="Why less" value={q.contribution_note && <span className="whitespace-pre-line">{q.contribution_note}</span>} />
+              <Row label="Insurance could help" value={q.has_insurance && INSURANCE_LABELS[q.has_insurance]} />
+              <Row label="Release signed" value={q.release_signed_at && `${date(q.release_signed_at)} by ${q.release_name ?? ""}`} />
+            </dl>
+          </CardContent>
+        </Card>
+      ) : (
         <Card>
           <CardHeader>
             <CardTitle>Their therapist, as they gave it</CardTitle>
@@ -149,6 +187,19 @@ async function RequestLoader({ params }: { params: Promise<{ id: string }> }) {
             </dl>
           </CardContent>
         </Card>
+      ))}
+
+      {inProgress && (
+        <p className="rounded-md border p-3 text-sm text-muted-foreground">
+          Still in progress ({STATUS_LABELS[q.status].toLowerCase()}): it comes up for a decision once his therapist has
+          confirmed him.
+        </p>
+      )}
+
+      {q.status === "withdrawn" && (
+        <p className="rounded-md border p-3 text-sm text-muted-foreground">
+          {q.withdrawn_reason === "therapist_declined" ? "His therapist couldn't take this on." : "He cancelled this request."}
+        </p>
       )}
 
       {q.note && (
@@ -179,8 +230,13 @@ async function RequestLoader({ params }: { params: Promise<{ id: string }> }) {
                 }
               />
               <Row
-                label="Flat rate"
-                value={q.rate_cents !== null && `${formatCents(q.rate_cents)} a session, agreed ${q.rate_agreed_at ? date(q.rate_agreed_at) : ""}`}
+                label={newFlow ? "FTGF pays" : "Flat rate"}
+                value={
+                  q.rate_cents !== null &&
+                  (newFlow
+                    ? `up to ${formatCents(q.rate_cents)} a session (self-pay; insurance sessions are worked out as they're logged)`
+                    : `${formatCents(q.rate_cents)} a session, agreed ${q.rate_agreed_at ? date(q.rate_agreed_at) : ""}`)
+                }
               />
               <Row label="Referred" value={q.referred_at && date(q.referred_at)} />
             </dl>
@@ -223,6 +279,7 @@ async function RequestLoader({ params }: { params: Promise<{ id: string }> }) {
               savedOverrideReason={q.eligibility_override_reason}
               therapists={therapists}
               therapistId={q.therapist_id}
+              newFlow={newFlow ? { contributionCents: q.contribution_cents ?? 0, therapistReady: q.therapist?.onboarding_status === "verified" && q.therapist.accepts_scholarship } : null}
               given={{
                 name: q.therapist_name ?? "",
                 practice: q.therapist_practice ?? "",

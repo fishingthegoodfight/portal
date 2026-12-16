@@ -62,6 +62,16 @@ export async function loadMySupportRequests(supabase: SupabaseServerClient): Pro
       sessions_approved: number | null;
       sessions_used: number;
       can_renew: boolean;
+      therapist_name: string | null;
+      therapist_email: string | null;
+      therapist_joined: boolean;
+      therapist_status: OwnSupportRequest["therapistStatus"];
+      therapist_takes_scholarship: boolean;
+      invite: { therapist_name: string; email: string; last_sent_at: string; send_count: number; claimed: boolean } | null;
+      contribution_cents: number | null;
+      ftgf_cents: number | null;
+      has_insurance: OwnSupportRequest["hasInsurance"];
+      withdrawn_reason: OwnSupportRequest["withdrawnReason"];
     }[]
   ).map((r) => ({
     id: r.id,
@@ -72,6 +82,24 @@ export async function loadMySupportRequests(supabase: SupabaseServerClient): Pro
     sessionsApproved: r.sessions_approved,
     sessionsUsed: r.sessions_used,
     canRenew: r.can_renew,
+    therapistName: r.therapist_name,
+    therapistEmail: r.therapist_email,
+    therapistJoined: r.therapist_joined,
+    therapistStatus: r.therapist_status,
+    therapistTakesScholarship: r.therapist_takes_scholarship,
+    invite: r.invite
+      ? {
+          therapistName: r.invite.therapist_name,
+          email: r.invite.email,
+          lastSentAt: r.invite.last_sent_at,
+          sendCount: r.invite.send_count,
+          claimed: r.invite.claimed,
+        }
+      : null,
+    contributionCents: r.contribution_cents,
+    ftgfCents: r.ftgf_cents,
+    hasInsurance: r.has_insurance,
+    withdrawnReason: r.withdrawn_reason,
   }));
 }
 
@@ -172,7 +200,14 @@ export async function loadPartnerUsage(supabase: SupabaseServerClient): Promise<
     : null;
 }
 
-export type TherapyManager = { id: string; name: string | null; email: string | null; hasAccess: boolean };
+export type TherapyManager = {
+  id: string;
+  name: string | null;
+  email: string | null;
+  hasAccess: boolean;
+  /** Verifies therapists' licenses (profiles.can_verify_therapists). */
+  canVerify: boolean;
+};
 
 /** Every admin and whether they have Therapy Support access — the only
  * screen that shows the flag. */
@@ -182,9 +217,9 @@ export async function loadTherapyManagers(supabase: SupabaseServerClient): Promi
     console.error(`[therapy access] managers: ${error.message}`);
     return [];
   }
-  return ((data ?? []) as { id: string; full_name: string | null; email: string | null; has_access: boolean }[]).map(
-    (r) => ({ id: r.id, name: r.full_name, email: r.email, hasAccess: r.has_access }),
-  );
+  return (
+    (data ?? []) as { id: string; full_name: string | null; email: string | null; has_access: boolean; can_verify: boolean }[]
+  ).map((r) => ({ id: r.id, name: r.full_name, email: r.email, hasAccess: r.has_access, canVerify: r.can_verify }));
 }
 
 export type TherapyAccessLogEntry = {

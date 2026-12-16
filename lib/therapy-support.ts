@@ -12,26 +12,63 @@
 export const SESSIONS_PER_APPROVAL = 12;
 
 /** The least a scholarship participant pays their therapist per session
- * themselves (the Support page says so). */
+ * themselves, unless an admin approves an exception. */
 export const PARTICIPANT_SHARE_DOLLARS = 20;
+export const MIN_CONTRIBUTION_CENTS = PARTICIPANT_SHARE_DOLLARS * 100;
+
+/** The scholarship session fee the therapist accepts as payment in full. */
+export const SESSION_FEE_CENTS = 10000;
+/** The most FTGF pays for one session. */
+export const FTGF_MAX_CENTS = 8000;
+/** FTGF pays a therapist once every 4 sessions: at most 3 payments for an
+ * approval of 12. */
+export const SESSIONS_PER_PAYMENT = 4;
+export const PAYMENTS_PER_APPROVAL = SESSIONS_PER_APPROVAL / SESSIONS_PER_PAYMENT;
+
+/** The Colorado intern-sessions partner (program 'partner'). */
+export const PARTNER_NAME = "Elevated Counseling and Wellness";
+
+/** FTGF's share of one session: what he owed minus his contribution, at
+ * most $80, at least $0. Matches therapy_ftgf_share() in the database. */
+export function ftgfShareCents(costCents: number, contributionCents: number): number {
+  return Math.min(Math.max(costCents - contributionCents, 0), FTGF_MAX_CENTS);
+}
 
 export const SUPPORT_PROGRAMS = ["scholarship", "partner"] as const;
 export type SupportProgram = (typeof SUPPORT_PROGRAMS)[number];
 
 export const PROGRAM_LABELS: Record<SupportProgram, string> = {
   scholarship: "Scholarship",
-  partner: "Partner office",
+  partner: "Intern sessions",
 };
 
-export const SUPPORT_STATUSES = ["submitted", "approved", "declined", "waitlisted", "complete"] as const;
+export const SUPPORT_STATUSES = [
+  "awaiting_therapist",
+  "member_details",
+  "therapist_review",
+  "submitted",
+  "approved",
+  "declined",
+  "waitlisted",
+  "complete",
+  "withdrawn",
+] as const;
 export type SupportStatus = (typeof SUPPORT_STATUSES)[number];
 
+/** A scholarship request before it reaches the review: his therapist
+ * onboarding, his details, his therapist confirming. */
+export const IN_PROGRESS_STATUSES: SupportStatus[] = ["awaiting_therapist", "member_details", "therapist_review"];
+
 export const STATUS_LABELS: Record<SupportStatus, string> = {
+  awaiting_therapist: "Waiting on therapist",
+  member_details: "Needs his details",
+  therapist_review: "Therapist confirming",
   submitted: "Submitted",
   approved: "Approved",
   declined: "Declined",
   waitlisted: "Waitlisted",
   complete: "Complete",
+  withdrawn: "Withdrawn",
 };
 
 export const isSupportProgram = (v: unknown): v is SupportProgram =>
@@ -53,22 +90,23 @@ export const CONTACT_LABELS: Record<ContactPreference, string> = {
   text: "Text",
 };
 
-/** What the participant fills in. Only one program's fields are kept. */
-export type SupportRequestInput = {
-  program: SupportProgram | "";
-  therapistName: string;
-  therapistPractice: string;
-  therapistEmail: string;
-  therapistPhone: string;
-  therapistLicenseType: string;
-  therapistLicenseState: string;
-  hasInsurance: InsuranceAnswer | "";
+/** The intern-sessions request (Colorado only). */
+export type PartnerRequestInput = {
   contactPreference: ContactPreference | "";
   availability: string;
   note: string;
 };
 
-/** my_support_requests(): status and sessions only. */
+/** Step 2 of a scholarship request: his part. */
+export type ScholarshipDetailsInput = {
+  contribution: string;
+  contributionNote: string;
+  hasInsurance: InsuranceAnswer | "";
+  releaseName: string;
+  note: string;
+};
+
+/** my_support_requests(): his own requests and where each is up to. */
 export type OwnSupportRequest = {
   id: number;
   program: SupportProgram;
@@ -78,6 +116,28 @@ export type OwnSupportRequest = {
   sessionsApproved: number | null;
   sessionsUsed: number;
   canRenew: boolean;
+  therapistName: string | null;
+  therapistEmail: string | null;
+  /** The therapist has a portal account (onboarded, maybe not verified). */
+  therapistJoined: boolean;
+  therapistStatus: TherapistOnboardingStatus | null;
+  therapistTakesScholarship: boolean;
+  invite: { therapistName: string; email: string; lastSentAt: string; sendCount: number; claimed: boolean } | null;
+  contributionCents: number | null;
+  /** FTGF's share of a $100 session. */
+  ftgfCents: number | null;
+  hasInsurance: InsuranceAnswer | null;
+  withdrawnReason: "member" | "therapist_declined" | null;
+};
+
+export const ONBOARDING_STATUSES = ["legacy", "submitted", "verified", "needs_changes", "inactive"] as const;
+export type TherapistOnboardingStatus = (typeof ONBOARDING_STATUSES)[number];
+export const ONBOARDING_STATUS_LABELS: Record<TherapistOnboardingStatus, string> = {
+  legacy: "Not onboarded",
+  submitted: "Waiting for verification",
+  verified: "Verified",
+  needs_changes: "Needs changes",
+  inactive: "Inactive",
 };
 
 /** therapy_admin_requests(): one row of the review list. */
@@ -138,6 +198,13 @@ export type AdminSupportRequest = {
   waitlist_month: string | null;
   eligibility_override_reason: string | null;
   status_changed_at: string;
+  contribution_cents: number | null;
+  contribution_note: string | null;
+  contribution_exception_ok: boolean;
+  release_name: string | null;
+  release_signed_at: string | null;
+  therapist_confirmed_at: string | null;
+  withdrawn_reason: "member" | "therapist_declined" | null;
   sessions_used: number;
   person: {
     first_name: string | null;
@@ -148,7 +215,7 @@ export type AdminSupportRequest = {
   } | null;
   checkins: number;
   last_checkin: string | null;
-  therapist: Therapist | null;
+  therapist: (Therapist & { user_id: string | null; onboarding_status: TherapistOnboardingStatus; accepts_scholarship: boolean }) | null;
   approved_by_name: string | null;
   history: {
     id: number;
@@ -212,7 +279,17 @@ export type SessionRow = {
   invoice_ref: string | null;
   payment_id: number | null;
   paid_on: string | null;
+  kind: SessionKind;
+  pay_type: PayType | null;
+  client_cost_cents: number | null;
+  /** What FTGF owes for it (0 for a no-show). */
+  amount_cents: number | null;
+  logged_by_therapist: boolean;
 };
+
+export type SessionKind = "attended" | "no_show";
+export type PayType = "self_pay" | "insurance";
+export const PAY_TYPE_LABELS: Record<PayType, string> = { self_pay: "Self-pay", insurance: "Insurance" };
 
 /** therapy_admin_budget(year): an approval counts against the year it was
  * approved in. remaining is null when no budget is set for the year. */
@@ -240,6 +317,11 @@ export type TherapistSummaryRow = {
   unpaid_sessions: number;
   unpaid_cents: number;
   needs_w9: boolean;
+  /** Unpaid sessions in complete groups of 4, or of approvals that ended. */
+  due_sessions: number;
+  due_cents: number;
+  onboarding_status: TherapistOnboardingStatus;
+  w9_requested_at: string | null;
 };
 
 /** therapy_admin_therapist(id). */
@@ -254,7 +336,11 @@ export type TherapistDetail = Therapist & {
     invoice_ref: string | null;
     request_id: number;
     person: string;
+    /** What FTGF owes for this session. */
     rate_cents: number;
+    /** Its group of 4 within the approval, and whether that group is due. */
+    batch: number;
+    due: boolean;
   }[];
   payments: {
     id: number;
@@ -333,3 +419,10 @@ export function reportRange(year: number): { from: string; to: string } {
 
 export const isReportGrain = (v: unknown): v is ReportGrain =>
   typeof v === "string" && (REPORT_GRAINS as readonly string[]).includes(v);
+
+/** "Mike Member" → "Mike M.": how a member is named to his therapist. */
+export function shortName(full: string): string {
+  const words = full.trim().split(/\s+/).filter(Boolean);
+  if (words.length < 2) return words[0] ?? "Your client";
+  return `${words[0]} ${words[words.length - 1][0]}.`;
+}
