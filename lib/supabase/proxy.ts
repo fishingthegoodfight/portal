@@ -115,6 +115,10 @@ export async function updateSession(request: NextRequest) {
     // key, checked with the service role along with the event's check-in
     // window (lib/self-checkin.ts).
     !request.nextUrl.pathname.startsWith("/check-in/") &&
+    // A plus-one's waiver link (no account): the token is the only key,
+    // checked with the service role (lib/event-guests-server.ts), and all
+    // it can do is sign that guest's waiver for that event.
+    !request.nextUrl.pathname.startsWith("/guest-waiver/") &&
     // Unsubscribe links (the page, and mail clients' one-click POST): the
     // token is the only key, checked with the service role
     // (lib/email-preferences.ts), and all it can do is turn an email off

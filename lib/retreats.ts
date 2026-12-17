@@ -258,13 +258,14 @@ export function regionName(regionId: number | null | undefined, regions: Region[
 }
 
 /** The events.chapter-like values an event matches in a chapter filter:
- * its chapter, or for a retreat every chapter in its region. */
+ * its chapter plus any co-hosting chapters (events.co_chapters), or for a
+ * retreat every chapter in its region. */
 export function eventFilterChapters(
-  event: { chapter: string | null; kind?: string | null; region_id?: number | null },
+  event: { chapter: string | null; co_chapters?: string[] | null; kind?: string | null; region_id?: number | null },
   chapters: Chapter[],
 ): string[] {
   if (event.kind === "retreat") return regionChapterNames(event.region_id, chapters);
-  return event.chapter ? [event.chapter] : [];
+  return [...(event.chapter ? [event.chapter] : []), ...(event.co_chapters ?? [])];
 }
 
 /** When the balance is due: the retreat's own date, else 60 days before it

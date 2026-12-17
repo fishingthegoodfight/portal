@@ -4,6 +4,8 @@ import { resolveEventWaiver, waiverHeading } from "@/lib/waivers";
 import { profileValueFromColumn, REGISTRATION_SECTIONS } from "@/lib/registration-sections";
 import { PRACTICAL_CHECK_ROLE_KEYS } from "@/lib/practical-checks";
 import { loadPhotoUrls } from "@/lib/profile-photos";
+import type { EventGuest } from "@/lib/event-guests";
+import { loadEventGuests } from "@/lib/event-guests-server";
 
 export type AdminEventSummary = {
   id: number;
@@ -11,6 +13,10 @@ export type AdminEventSummary = {
   is_published: boolean | null;
   name: string;
   chapter: string | null;
+  /** Co-hosting chapters (joint-hosted). */
+  co_chapters: string[] | null;
+  /** Members may bring a plus-one. */
+  allow_plus_one: boolean;
   event_type: string | null;
   starts_at: string;
   ends_at: string | null;
@@ -176,7 +182,12 @@ export type EventRoster = {
   volunteerRoles: VolunteerRoleSummary[];
   /** Confirmed volunteer signups, sorted by role then last name. */
   volunteerRoster: VolunteerRosterPerson[];
+  /** Plus-ones (event_guests), each with who brought them, sorted by the
+   * host's last name. */
+  guests: RosterGuest[];
 };
+
+export type RosterGuest = EventGuest & { hostName: string };
 
 /** Emergency contacts from a profile row, as the roster shows them. */
 function emergencyOf(profile: Record<string, unknown> | null | undefined) {
@@ -223,7 +234,7 @@ export async function loadEventRoster(
   const { data: event } = await supabase
     .from("events")
     .select(
-      "id, slug, is_published, name, chapter, event_type, starts_at, ends_at, timezone, location, description, occurrence_note, virtual_link, virtual_access_notes, capacity, spots_taken, lead_name, lead_user_id, lead_email, lead_phone, custom_email_note, registration_sections, waiver_state, status, cancellation_reason, cancelled_at, series_id, requires_health_history",
+      "id, slug, is_published, name, chapter, co_chapters, allow_plus_one, event_type, starts_at, ends_at, timezone, location, description, occurrence_note, virtual_link, virtual_access_notes, capacity, spots_taken, lead_name, lead_user_id, lead_email, lead_phone, custom_email_note, registration_sections, waiver_state, status, cancellation_reason, cancelled_at, series_id, requires_health_history",
     )
     .eq("id", eventId)
     .maybeSingle();
@@ -498,6 +509,22 @@ export async function loadEventRoster(
     );
   }
 
+  const hostNameById = new Map(
+    (profileRows ?? []).map((p) => [
+      p.id as string,
+      [p.first_name, p.last_name].filter(Boolean).join(" ") || ((p.email as string | null) ?? ""),
+    ]),
+  );
+  const guests: RosterGuest[] = (
+    await loadEventGuests(supabase, {
+      id: event.id as number,
+      chapter: event.chapter as string | null,
+      waiver_state: event.waiver_state as string | null,
+      starts_at: event.starts_at as string,
+      timezone: event.timezone as string,
+    })
+  ).map((g) => ({ ...g, hostName: hostNameById.get(g.hostUserId) ?? "A member" }));
+
   const photos = await loadPhotoUrls(supabase, [...roster.map((p) => p.userId), ...volunteerRoster.map((v) => v.userId)]);
   for (const p of roster) p.photoUrl = photos.get(p.userId) ?? null;
   for (const v of volunteerRoster) v.photoUrl = photos.get(v.userId) ?? null;
@@ -513,5 +540,6 @@ export async function loadEventRoster(
     waitlist,
     volunteerRoles,
     volunteerRoster,
+    guests,
   };
 }

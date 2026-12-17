@@ -25,6 +25,9 @@ import {
 } from "@/lib/registration-sections";
 import { eventsNeedingHealthForm } from "@/lib/health-requirements";
 import { HealthFormPrompt } from "@/components/health-form-prompt";
+import { PlusOneCard } from "@/components/plus-one-card";
+import { loadEventGuests } from "@/lib/event-guests-server";
+import { spotsLeft as computeSpotsLeft } from "@/lib/event-capacity";
 
 async function RsvpLoader({
   params,
@@ -49,7 +52,7 @@ async function RsvpLoader({
   const { data: event } = await supabase
     .from("events")
     .select(
-      "id, name, chapter, kind, event_type, starts_at, ends_at, timezone, location, description, occurrence_note, capacity, spots_taken, is_published, registration_sections, status, cancellation_reason, waiver_state, virtual_link, virtual_access_notes",
+      "id, name, chapter, kind, event_type, starts_at, ends_at, timezone, location, description, occurrence_note, capacity, spots_taken, is_published, registration_sections, status, cancellation_reason, waiver_state, virtual_link, virtual_access_notes, allow_plus_one, requires_health_history",
     )
     .eq("id", eventId)
     .maybeSingle();
@@ -227,6 +230,20 @@ async function RsvpLoader({
     <HealthFormPrompt events={healthNeeded} next={`/protected/events/${event.id}/rsvp`} />
   );
 
+  // Plus-one: a confirmed RSVP at an event that allows one (never where a
+  // health form is required), before the event ends. A guest already added
+  // stays visible even if the option was turned off since.
+  const eventOver = new Date(event.ends_at ?? event.starts_at) < new Date();
+  const guest =
+    activeRsvp?.status === "confirmed"
+      ? ((await loadEventGuests(supabase, event, { hostUserId: userId }))[0] ?? null)
+      : null;
+  const offerPlusOne =
+    activeRsvp?.status === "confirmed" &&
+    !eventOver &&
+    (guest != null || (event.allow_plus_one === true && event.requires_health_history !== true));
+  const spotsLeftNow = computeSpotsLeft(event.capacity, (event.spots_taken ?? 0) + offeredCount);
+
   return (
     <div className="flex flex-col gap-8">
     {activeRsvp && healthPrompt}
@@ -281,6 +298,19 @@ async function RsvpLoader({
       volunteerShifts={volunteerShifts}
       chapters={chapters}
     />
+    {!activeRsvp && event.allow_plus_one === true && event.requires_health_history !== true && !eventOver && (
+      <p className="-mt-4 text-sm text-muted-foreground">
+        You can bring a plus-one: once you&apos;ve RSVPed, add them here.
+      </p>
+    )}
+    {offerPlusOne && (
+      <PlusOneCard
+        eventId={event.id}
+        registrationSectionIds={event.registration_sections ?? []}
+        guest={guest}
+        noSpotLeft={spotsLeftNow != null && spotsLeftNow <= 0}
+      />
+    )}
     {activeRsvp?.status === "confirmed" && !profile?.photo_path && !profile?.photo_prompt_dismissed_at && (
       <PhotoPrompt
         where="rsvp"

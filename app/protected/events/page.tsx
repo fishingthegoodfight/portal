@@ -149,7 +149,7 @@ async function EventsListLoader({
   const { data: events, error: eventsError } = await supabase
     .from("events")
     .select(
-      "id, name, chapter, kind, region_id, event_type, starts_at, ends_at, timezone, location, description, occurrence_note, capacity, spots_taken",
+      "id, name, chapter, co_chapters, kind, region_id, event_type, starts_at, ends_at, timezone, location, description, occurrence_note, capacity, spots_taken",
     )
     .eq("is_published", true)
     .eq("status", "scheduled")
@@ -283,6 +283,7 @@ async function EventsListLoader({
                       id: event.id,
                       name: event.name,
                       chapter: event.chapter,
+                      co_chapters: event.co_chapters,
                       retreat: retreatRegion(event),
                       location: event.location,
                       description: event.description,

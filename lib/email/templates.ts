@@ -2368,3 +2368,66 @@ export function therapyNoticeEmail({
   ].join("\n");
   return { subject, html, text };
 }
+
+/**
+ * To a plus-one (no account): who brought them, the event, and the link to
+ * sign the waiver (/guest-waiver/<token>). `info.eventUrl` is that link.
+ * Sent when they're added, when their email is corrected, and on "Resend".
+ */
+export function guestWaiverEmail(
+  info: RsvpEmailEventInfo,
+  params: { guestFirstName: string; hostName: string; reminder: boolean },
+): RenderedEmail {
+  const name = escapeHtml(info.name);
+  const host = escapeHtml(params.hostName);
+  const subject = params.reminder
+    ? `Please sign your waiver: ${info.name}`
+    : `${params.hostName} is bringing you to ${info.name}`;
+  const greeting = params.guestFirstName ? `Hi ${params.guestFirstName},` : "Hi,";
+
+  const html = wrapHtml(
+    [
+      `<p style="margin:0 0 16px;font-size:18px;font-weight:600;">You're coming as a guest</p>`,
+      `<p style="margin:0 0 16px;">${escapeHtml(greeting)}</p>`,
+      `<p style="margin:0 0 16px;"><strong>${host}</strong> signed you up as their guest for <strong>${name}</strong>.</p>`,
+      `<p style="margin:0 0 4px;"><strong>When:</strong> ${escapeHtml(info.dateRange)}</p>`,
+      info.location
+        ? `<p style="margin:0 0 16px;"><strong>Where:</strong> ${escapeHtml(info.location)}</p>`
+        : "",
+      virtualSectionHtml(info),
+      occurrenceNoteSectionHtml(info),
+      leadSectionHtml(info),
+      `<p style="margin:16px 0 0;">Everyone at the event signs a liability waiver first. It takes a minute, and you don't need an account:</p>`,
+      `<p style="margin:16px 0 8px;"><a href="${info.eventUrl}" style="display:inline-block;background:#166534;color:#ffffff;text-decoration:none;padding:10px 16px;border-radius:6px;font-weight:600;">Sign the waiver</a></p>`,
+      calendarAddHtml("To add it to your calendar,", info.googleCalendarUrl, "event.ics"),
+      `<p style="margin:16px 0 0;font-size:13px;color:#57534e;">Can't make it? Let ${host} know.</p>`,
+    ]
+      .filter(Boolean)
+      .join("\n"),
+  );
+
+  const text = [
+    "You're coming as a guest",
+    "",
+    greeting,
+    "",
+    `${params.hostName} signed you up as their guest for ${info.name}.`,
+    "",
+    `When: ${info.dateRange}`,
+    info.location ? `Where: ${info.location}` : "",
+    virtualSectionText(info),
+    occurrenceNoteSectionText(info),
+    leadSectionText(info),
+    "",
+    "Everyone at the event signs a liability waiver first. It takes a minute, and you don't need an account:",
+    info.eventUrl,
+    "",
+    calendarAddText("To add it to your calendar,", info.googleCalendarUrl, "event.ics"),
+    "",
+    `Can't make it? Let ${params.hostName} know.`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  return { subject, html, text };
+}

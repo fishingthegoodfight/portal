@@ -13,7 +13,7 @@ import { createAnonClient } from "@/lib/supabase/anon";
 import { loadRetreatPublicInfo } from "@/lib/retreats";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatEventDateRange } from "@/lib/format-date";
-import { isVirtualChapter } from "@/lib/chapters";
+import { hostChaptersLabel, isVirtualChapter } from "@/lib/chapters";
 import { publicEventPath } from "@/lib/event-slug";
 import { scarcitySpotsLabel } from "@/lib/event-capacity";
 import { rsvpPath, withNext } from "@/lib/safe-next";
@@ -51,7 +51,7 @@ export async function generateMetadata({ params }: { params: Params }): Promise<
     formatEventDateRange(event.starts_at, event.ends_at, event.timezone),
     publicLocationSummary(event),
     event.kind === "retreat" ? "Retreat" : null,
-    event.chapter && !isVirtualChapter(event.chapter) ? `${event.chapter} chapter` : null,
+    event.chapter && !isVirtualChapter(event.chapter) ? hostChaptersLabel(event.chapter, event.co_chapters) : null,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -97,7 +97,7 @@ async function PublicEventLoader({ params, searchParams }: { params: Params; sea
       <CardHeader>
         <CardTitle className="text-2xl">{event.name}</CardTitle>
         <CardDescription className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          {event.chapter && <ChapterTag chapter={event.chapter} />}
+          {event.chapter && <ChapterTag chapter={event.chapter} coChapters={event.co_chapters} />}
           {event.event_type && <span>{event.event_type}</span>}
         </CardDescription>
       </CardHeader>
@@ -155,6 +155,10 @@ async function PublicEventLoader({ params, searchParams }: { params: Params; sea
           <p className="whitespace-pre-line rounded-md border-l-2 border-l-green-600 bg-green-600/10 px-3 py-2 text-sm">
             {event.occurrence_note}
           </p>
+        )}
+
+        {event.allow_plus_one && event.kind !== "retreat" && !cancelled && !past && (
+          <p className="text-sm text-muted-foreground">Bringing someone? You can add a plus-one after you RSVP.</p>
         )}
 
         {!cancelled && !past && (

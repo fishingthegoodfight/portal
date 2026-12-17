@@ -1,4 +1,4 @@
-import { isVirtualChapter } from "@/lib/chapters";
+import { hostChaptersLabel, isVirtualChapter } from "@/lib/chapters";
 import { cn } from "@/lib/utils";
 
 /**
@@ -6,7 +6,16 @@ import { cn } from "@/lib/utils";
  * metadata wherever an event is summarized (event card, admin events index,
  * public event page) — the top-right of a card is left for status pills only.
  */
-export function ChapterTag({ chapter, className }: { chapter: string; className?: string }) {
+export function ChapterTag({
+  chapter,
+  coChapters,
+  className,
+}: {
+  chapter: string;
+  /** A joint-hosted event's other chapters (events.co_chapters). */
+  coChapters?: string[] | null;
+  className?: string;
+}) {
   return (
     <span
       className={cn(
@@ -14,7 +23,7 @@ export function ChapterTag({ chapter, className }: { chapter: string; className?
         className,
       )}
     >
-      {isVirtualChapter(chapter) ? "Virtual" : `${chapter} chapter`}
+      {isVirtualChapter(chapter) ? "Virtual" : hostChaptersLabel(chapter, coChapters)}
     </span>
   );
 }

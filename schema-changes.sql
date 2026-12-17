@@ -28023,3 +28023,606 @@ commit;
 -- (they won't get new clients until they upload one).
 --   select name, email from public.therapy_therapists
 --    where onboarding_status = 'verified' and accepts_scholarship and not w9_received;
+
+-- =============================================================================
+-- 2026-12-17 — Joint-hosted events (several chapters) and plus-ones
+-- =============================================================================
+-- 1. events.co_chapters: chapters that host an event together with its own
+--    chapter (events.chapter stays the "home" chapter: time zone, waiver
+--    state, marketing month). A joint-hosted event shows on every hosting
+--    chapter's events list (the app reads co_chapters), and the co-hosting
+--    chapters' leads can manage it exactly like the home chapter's:
+--    can_manage_event_row gets a co_chapters form, used by can_manage_event
+--    and the events policies. Cancel/restore (events_cancel_guard) accepts a
+--    lead of any hosting chapter too. Not for Virtual events or retreats.
+--    admin_rename_chapter also renames a chapter inside co_chapters.
+--    anon may read co_chapters (the public pages' chapter filter).
+--
+-- 2. events.allow_plus_one: a member with a confirmed RSVP may bring one
+--    guest. Never on an event that requires a health form, never on a
+--    retreat (check constraint). anon may read it.
+--
+-- 3. event_guests (NEW TABLE): one plus-one per member per event. No
+--    account: the member enters the guest's name, email, phone, emergency
+--    contact and the event's registration answers (answers jsonb, keyed like
+--    the profile columns). The guest signs the event's waiver from an
+--    emailed link (/guest-waiver/<token>); only the token's SHA-256 is
+--    stored. The guest takes a spot (events.spots_taken) through
+--    try_claim_event_spot, the same capacity gate as every RSVP; no spot,
+--    no guest (no waitlist for guests).
+--    Writes go through functions only:
+--      add_event_guest(event, guest jsonb, token_hash)  -- the member
+--      update_event_guest(guest_id, guest jsonb)          -- the member
+--      cancel_event_guest(guest_id)                       -- member or manager
+--      set_event_guest_token(guest_id, token_hash)        -- member or manager (resend link)
+--    Signing happens server-side with the service role (no login).
+--    Managers check guests in from the roster (column-level UPDATE of
+--    checked_in_at only).
+--    When the member's RSVP stops being confirmed (cancelled, removed,
+--    switched to volunteering, account deleted) a trigger cancels their
+--    guest and frees the spot, in the same transaction, before cancel_rsvp
+--    offers freed spots to the waitlist. host_user_id has NO foreign key
+--    (admin_merge_people refuses while one points at the merged account):
+--    a moved RSVP takes its guest along (merges), a deleted profile deletes
+--    its guests, and deleting a confirmed guest row frees its spot.
+--
+-- Grants for event_guests (new table, so per CLAUDE.md): RLS on; anon
+-- nothing; authenticated SELECT (every column but the token hash) with a
+-- policy for the member and the event's managers, and UPDATE of
+-- checked_in_at/updated_at with a managers-only policy; no INSERT/DELETE
+-- grant (the functions do it); service_role all, plus the identity
+-- sequence.
+--
+-- Safe to re-run. One transaction.
+
+begin;
+
+-- ---- 1. Joint-hosted events ----------------------------------------------------------------
+alter table public.events
+  add column if not exists co_chapters text[] not null default '{}',
+  add column if not exists allow_plus_one boolean not null default false;
+
+alter table public.events drop constraint if exists events_co_chapters_check;
+alter table public.events add constraint events_co_chapters_check check (
+  cardinality(co_chapters) = 0
+  or (
+    kind = 'event'
+    and chapter is not null
+    and chapter <> 'Virtual'
+    and not (chapter = any (co_chapters))
+    and array_position(co_chapters, 'Virtual') is null
+    and array_position(co_chapters, null) is null
+    and cardinality(co_chapters) <= 10
+  )
+);
+
+alter table public.events drop constraint if exists events_allow_plus_one_check;
+alter table public.events add constraint events_allow_plus_one_check check (
+  not allow_plus_one or (kind = 'event' and not coalesce(requires_health_history, false))
+);
+
+create index if not exists events_co_chapters_idx
+  on public.events using gin (co_chapters)
+  where cardinality(co_chapters) > 0;
+
+grant select (co_chapters, allow_plus_one) on public.events to anon;
+
+-- Whether the caller manages ANY of these chapters (admin, or a chapter
+-- lead for one of them).
+create or replace function public.can_manage_any_chapter(p_chapters text[])
+returns boolean
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select coalesce(
+    (select bool_or(public.can_manage_chapter(c)) from unnest(p_chapters) as c),
+    false
+  );
+$function$;
+
+revoke all on function public.can_manage_any_chapter(text[]) from public, anon;
+grant execute on function public.can_manage_any_chapter(text[]) to authenticated, service_role;
+
+-- THE rule, now with co-hosts: admin, or a lead of the home chapter or of a
+-- co-hosting chapter, or the event's own lead_user_id. (The two-argument
+-- form stays for anything that still calls it.)
+create or replace function public.can_manage_event_row(
+  p_chapter text,
+  p_co_chapters text[],
+  p_lead_user_id uuid
+)
+returns boolean
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select public.can_manage_chapter(p_chapter)
+      or public.can_manage_any_chapter(coalesce(p_co_chapters, '{}'))
+      or coalesce(p_lead_user_id is not null and p_lead_user_id = auth.uid(), false);
+$function$;
+
+revoke all on function public.can_manage_event_row(text, text[], uuid) from public, anon;
+grant execute on function public.can_manage_event_row(text, text[], uuid) to authenticated, service_role;
+
+create or replace function public.can_manage_event(p_event_id bigint)
+returns boolean
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select coalesce(
+    (select public.can_manage_event_row(e.chapter, e.co_chapters, e.lead_user_id)
+       from public.events e
+      where e.id = p_event_id),
+    false
+  );
+$function$;
+
+drop policy if exists events_select_managed on public.events;
+create policy events_select_managed on public.events
+  for select to authenticated
+  using (public.can_manage_event_row(chapter, co_chapters, lead_user_id));
+
+drop policy if exists events_update_managed on public.events;
+create policy events_update_managed on public.events
+  for update to authenticated
+  using (public.can_manage_event_row(chapter, co_chapters, lead_user_id))
+  with check (public.can_manage_event_row(chapter, co_chapters, lead_user_id));
+
+-- Cancel / restore: an admin or a lead of any hosting chapter.
+create or replace function public.events_cancel_guard()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+begin
+  if auth.uid() is null then
+    return new;
+  end if;
+  if (new.status = 'cancelled') is distinct from (old.status = 'cancelled')
+     and not (public.can_manage_chapter(old.chapter) or public.can_manage_any_chapter(old.co_chapters)) then
+    raise exception 'Only an admin or a hosting chapter''s lead can cancel or restore an event' using errcode = '42501';
+  end if;
+  return new;
+end $function$;
+
+-- Renaming a chapter renames it inside co_chapters too.
+create or replace function public.admin_rename_chapter(p_chapter_id bigint, p_name text)
+returns void
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_old text;
+  v_new text := btrim(coalesce(p_name, ''));
+begin
+  if not public.is_admin() then
+    raise exception 'Only admins can rename a chapter' using errcode = '42501';
+  end if;
+
+  select name into v_old from public.chapters where id = p_chapter_id for update;
+  if not found then
+    raise exception 'Chapter not found' using errcode = 'P0001';
+  end if;
+  if v_new = v_old then
+    return;
+  end if;
+
+  update public.chapters set name = v_new where id = p_chapter_id;
+
+  update public.events set chapter = v_new where chapter = v_old;
+  update public.events
+     set co_chapters = array_replace(co_chapters, v_old, v_new)
+   where v_old = any(co_chapters);
+  update public.event_templates set chapter = v_new where chapter = v_old;
+  update public.venues set chapter = v_new where chapter = v_old;
+  update public.profiles set chapter = v_new where chapter = v_old;
+  update public.profiles
+     set led_chapters = array_replace(led_chapters, v_old, v_new)
+   where v_old = any(led_chapters);
+  update public.volunteer_applications
+     set chapters = array_replace(chapters, v_old, v_new)
+   where v_old = any(chapters);
+  update public.volunteer_reference_requests
+     set answer_chapter = v_new
+   where answer_chapter = v_old;
+end $function$;
+
+-- ---- 2. Plus-ones: the table ---------------------------------------------------------------
+create table if not exists public.event_guests (
+  id bigint generated always as identity primary key,
+  event_id bigint not null references public.events(id) on delete cascade,
+  -- The member who brought them. Deliberately no foreign key: merging two
+  -- people (admin_merge_people) refuses while any foreign key still points
+  -- at the merged account. Triggers below keep it right instead: a moved
+  -- RSVP takes its guest along, a deleted profile takes its guests.
+  host_user_id uuid not null,
+  status text not null default 'confirmed',
+  first_name text not null,
+  last_name text not null,
+  email text not null,
+  phone text not null,
+  emergency_contact text not null,
+  emergency_phone text not null,
+  -- The event's registration answers, keyed like the profile columns
+  -- (lib/registration-sections.ts), as the form's strings.
+  answers jsonb not null default '{}'::jsonb,
+  dietary_notes text,
+  waiver_token_hash text not null,
+  waiver_link_sent_at timestamptz,
+  waiver_id bigint references public.waivers(id),
+  waiver_signed_name text,
+  waiver_signed_at timestamptz,
+  checked_in_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  cancelled_at timestamptz,
+  constraint event_guests_status_check check (status in ('confirmed', 'cancelled')),
+  constraint event_guests_first_name_check check (char_length(btrim(first_name)) between 1 and 100),
+  constraint event_guests_last_name_check check (char_length(btrim(last_name)) between 1 and 100),
+  constraint event_guests_email_check check (char_length(email) <= 254 and email ~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$'),
+  constraint event_guests_phone_check check (char_length(btrim(phone)) between 7 and 40),
+  constraint event_guests_emergency_contact_check check (char_length(btrim(emergency_contact)) between 1 and 100),
+  constraint event_guests_emergency_phone_check check (char_length(btrim(emergency_phone)) between 7 and 40),
+  constraint event_guests_answers_check check (jsonb_typeof(answers) = 'object' and pg_column_size(answers) <= 8000),
+  constraint event_guests_dietary_check check (dietary_notes is null or char_length(dietary_notes) <= 1000),
+  constraint event_guests_token_check check (waiver_token_hash ~ '^[0-9a-f]{64}$'),
+  constraint event_guests_signature_check check (
+    (waiver_signed_at is null) = (waiver_signed_name is null)
+    and (waiver_signed_at is null) = (waiver_id is null)
+    and (waiver_signed_name is null or char_length(btrim(waiver_signed_name)) between 1 and 200)
+  ),
+  constraint event_guests_cancelled_check check ((status = 'cancelled') = (cancelled_at is not null))
+);
+
+create unique index if not exists event_guests_one_per_host
+  on public.event_guests (event_id, host_user_id)
+  where status = 'confirmed';
+create unique index if not exists event_guests_token_idx on public.event_guests (waiver_token_hash);
+create index if not exists event_guests_event_idx on public.event_guests (event_id);
+create index if not exists event_guests_host_idx on public.event_guests (host_user_id);
+
+alter table public.event_guests enable row level security;
+
+drop policy if exists event_guests_select on public.event_guests;
+create policy event_guests_select on public.event_guests
+  for select to authenticated
+  using (host_user_id = auth.uid() or public.can_manage_event(event_id));
+
+drop policy if exists event_guests_update_managed on public.event_guests;
+create policy event_guests_update_managed on public.event_guests
+  for update to authenticated
+  using (public.can_manage_event(event_id))
+  with check (public.can_manage_event(event_id));
+
+revoke all on public.event_guests from anon;
+revoke all on public.event_guests from authenticated;
+-- Every column but the token hash, by name, so a column added later isn't
+-- readable by accident.
+grant select (
+  id, event_id, host_user_id, status, first_name, last_name, email, phone,
+  emergency_contact, emergency_phone, answers, dietary_notes,
+  waiver_link_sent_at, waiver_id, waiver_signed_name, waiver_signed_at,
+  checked_in_at, created_at, updated_at, cancelled_at
+) on public.event_guests to authenticated;
+grant update (checked_in_at, updated_at) on public.event_guests to authenticated;
+grant all on public.event_guests to service_role;
+revoke all on sequence public.event_guests_id_seq from anon, authenticated;
+grant usage, select on sequence public.event_guests_id_seq to service_role;
+
+-- ---- 3. Plus-ones: functions -----------------------------------------------------------------
+-- The guest fields from a jsonb, trimmed.
+create or replace function public.event_guest_text(p jsonb, p_key text)
+returns text
+language sql
+immutable
+set search_path to 'public'
+as $function$
+  select nullif(btrim(coalesce(p ->> p_key, '')), '');
+$function$;
+
+revoke all on function public.event_guest_text(jsonb, text) from public, anon;
+grant execute on function public.event_guest_text(jsonb, text) to authenticated, service_role;
+
+-- Adds the caller's plus-one. Returns
+--   'confirmed'      added, spot taken
+--   'not_allowed'    the event doesn't take plus-ones (or needs a health form)
+--   'unavailable'    not open (unpublished, cancelled, over)
+--   'no_rsvp'        the caller has no confirmed RSVP here
+--   'already'        the caller already has a plus-one here
+--   'full'           no spot open
+create or replace function public.add_event_guest(p_event_id bigint, p_guest jsonb, p_token_hash text)
+returns text
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_uid uuid := auth.uid();
+  v_event public.events%rowtype;
+  v_dietary text := public.event_guest_text(p_guest, 'dietary_notes');
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  select * into v_event from public.events where id = p_event_id for update;
+  if not found then
+    return 'unavailable';
+  end if;
+  if not v_event.allow_plus_one or v_event.kind <> 'event' or coalesce(v_event.requires_health_history, false) then
+    return 'not_allowed';
+  end if;
+  if not coalesce(v_event.is_published, false)
+     or coalesce(v_event.status, 'scheduled') <> 'scheduled'
+     or coalesce(v_event.ends_at, v_event.starts_at) < now() then
+    return 'unavailable';
+  end if;
+  if not exists (
+    select 1 from public.rsvps
+     where event_id = p_event_id and user_id = v_uid and status = 'confirmed'
+  ) then
+    return 'no_rsvp';
+  end if;
+  if exists (
+    select 1 from public.event_guests
+     where event_id = p_event_id and host_user_id = v_uid and status = 'confirmed'
+  ) then
+    return 'already';
+  end if;
+
+  if not public.try_claim_event_spot(p_event_id) then
+    return 'full';
+  end if;
+
+  insert into public.event_guests (
+    event_id, host_user_id, first_name, last_name, email, phone,
+    emergency_contact, emergency_phone, answers, dietary_notes, waiver_token_hash
+  ) values (
+    p_event_id, v_uid,
+    public.event_guest_text(p_guest, 'first_name'),
+    public.event_guest_text(p_guest, 'last_name'),
+    lower(public.event_guest_text(p_guest, 'email')),
+    public.event_guest_text(p_guest, 'phone'),
+    public.event_guest_text(p_guest, 'emergency_contact'),
+    public.event_guest_text(p_guest, 'emergency_phone'),
+    coalesce(p_guest -> 'answers', '{}'::jsonb),
+    v_dietary,
+    p_token_hash
+  );
+  return 'confirmed';
+end $function$;
+
+revoke all on function public.add_event_guest(bigint, jsonb, text) from public, anon;
+grant execute on function public.add_event_guest(bigint, jsonb, text) to authenticated;
+
+-- The member corrects their plus-one's details. Returns the email before
+-- the change (the app resends the waiver link when it changed), or null when
+-- there's no such confirmed guest of theirs.
+create or replace function public.update_event_guest(p_guest_id bigint, p_guest jsonb)
+returns text
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_old_email text;
+begin
+  if auth.uid() is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  select email into v_old_email
+    from public.event_guests
+   where id = p_guest_id and host_user_id = auth.uid() and status = 'confirmed'
+     for update;
+  if not found then
+    return null;
+  end if;
+
+  update public.event_guests
+     set first_name = public.event_guest_text(p_guest, 'first_name'),
+         last_name = public.event_guest_text(p_guest, 'last_name'),
+         email = lower(public.event_guest_text(p_guest, 'email')),
+         phone = public.event_guest_text(p_guest, 'phone'),
+         emergency_contact = public.event_guest_text(p_guest, 'emergency_contact'),
+         emergency_phone = public.event_guest_text(p_guest, 'emergency_phone'),
+         answers = coalesce(p_guest -> 'answers', '{}'::jsonb),
+         dietary_notes = public.event_guest_text(p_guest, 'dietary_notes'),
+         updated_at = now()
+   where id = p_guest_id;
+  return v_old_email;
+end $function$;
+
+revoke all on function public.update_event_guest(bigint, jsonb) from public, anon;
+grant execute on function public.update_event_guest(bigint, jsonb) to authenticated;
+
+-- Cancels a plus-one (the member who brought them, or a manager of the
+-- event), frees the spot and offers it to the waitlist. Returns
+-- {cancelled: bool, event_id, offered: [{user_id, expires_at}]}.
+create or replace function public.cancel_event_guest(p_guest_id bigint)
+returns jsonb
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_guest public.event_guests%rowtype;
+  v_offered jsonb := '[]'::jsonb;
+begin
+  if auth.uid() is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  select * into v_guest from public.event_guests where id = p_guest_id;
+  if not found or v_guest.status <> 'confirmed'
+     or not (v_guest.host_user_id = auth.uid() or public.can_manage_event(v_guest.event_id)) then
+    return jsonb_build_object('cancelled', false, 'event_id', v_guest.event_id, 'offered', v_offered);
+  end if;
+
+  perform 1 from public.events where id = v_guest.event_id for update;
+
+  update public.event_guests
+     set status = 'cancelled', cancelled_at = now(), updated_at = now()
+   where id = p_guest_id and status = 'confirmed';
+  if not found then
+    return jsonb_build_object('cancelled', false, 'event_id', v_guest.event_id, 'offered', v_offered);
+  end if;
+
+  update public.events
+     set spots_taken = greatest(coalesce(spots_taken, 0) - 1, 0), updated_at = now()
+   where id = v_guest.event_id;
+
+  select coalesce(jsonb_agg(jsonb_build_object('user_id', o_user_id, 'expires_at', o_expires_at)), '[]'::jsonb)
+    into v_offered
+    from public.offer_waitlisted_spots(v_guest.event_id);
+
+  return jsonb_build_object('cancelled', true, 'event_id', v_guest.event_id, 'offered', v_offered);
+end $function$;
+
+revoke all on function public.cancel_event_guest(bigint) from public, anon;
+grant execute on function public.cancel_event_guest(bigint) to authenticated;
+
+-- A fresh waiver link (resend): replaces the token, so an older link stops
+-- working. The member who brought them, or a manager. Returns whether it
+-- was replaced.
+create or replace function public.set_event_guest_token(p_guest_id bigint, p_token_hash text)
+returns boolean
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+begin
+  if auth.uid() is null then
+    raise exception 'Not authenticated';
+  end if;
+  update public.event_guests g
+     set waiver_token_hash = p_token_hash, waiver_link_sent_at = now(), updated_at = now()
+   where g.id = p_guest_id
+     and g.status = 'confirmed'
+     and (g.host_user_id = auth.uid() or public.can_manage_event(g.event_id));
+  return found;
+end $function$;
+
+revoke all on function public.set_event_guest_token(bigint, text) from public, anon;
+grant execute on function public.set_event_guest_token(bigint, text) to authenticated;
+
+-- An RSVP moved to another person (merging duplicates): the guest goes
+-- with it.
+create or replace function public.rsvps_move_guest()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+begin
+  if new.user_id is distinct from old.user_id then
+    update public.event_guests
+       set host_user_id = new.user_id, updated_at = now()
+     where event_id = old.event_id and host_user_id = old.user_id;
+  end if;
+  return null;
+end $function$;
+
+revoke all on function public.rsvps_move_guest() from public, anon, authenticated;
+
+drop trigger if exists rsvps_move_guest on public.rsvps;
+create trigger rsvps_move_guest
+  after update of user_id on public.rsvps
+  for each row execute function public.rsvps_move_guest();
+
+-- A person deleted (removal, or the merged side of a merge, after their
+-- RSVPs moved): whatever guests are still theirs go too.
+create or replace function public.profiles_delete_guests()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+begin
+  delete from public.event_guests where host_user_id = old.id;
+  return null;
+end $function$;
+
+revoke all on function public.profiles_delete_guests() from public, anon, authenticated;
+
+drop trigger if exists profiles_delete_guests on public.profiles;
+create trigger profiles_delete_guests
+  after delete on public.profiles
+  for each row execute function public.profiles_delete_guests();
+
+-- A confirmed guest row deleted outright frees its spot (cancelling one
+-- already did, so a cancelled row doesn't).
+create or replace function public.event_guests_release_spot()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+begin
+  if old.status = 'confirmed' then
+    update public.events
+       set spots_taken = greatest(coalesce(spots_taken, 0) - 1, 0), updated_at = now()
+     where id = old.event_id;
+  end if;
+  return null;
+end $function$;
+
+revoke all on function public.event_guests_release_spot() from public, anon, authenticated;
+
+drop trigger if exists event_guests_release_spot on public.event_guests;
+create trigger event_guests_release_spot
+  after delete on public.event_guests
+  for each row execute function public.event_guests_release_spot();
+
+-- The member's RSVP stopped being confirmed (cancelled, removed, switched
+-- to volunteering, deleted with their account): their plus-one goes too,
+-- and the spot is freed. Fires per row, so a function that cancels and then
+-- offers spots (cancel_rsvp) sees both spots free.
+create or replace function public.rsvps_release_guest()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_released int;
+begin
+  if old.status <> 'confirmed' then
+    return null;
+  end if;
+  if tg_op = 'UPDATE' and new.status = 'confirmed' then
+    return null;
+  end if;
+  -- The event itself is being deleted: its guests go with it.
+  if not exists (select 1 from public.events where id = old.event_id) then
+    return null;
+  end if;
+
+  update public.event_guests
+     set status = 'cancelled', cancelled_at = now(), updated_at = now()
+   where event_id = old.event_id and host_user_id = old.user_id and status = 'confirmed';
+  get diagnostics v_released = row_count;
+
+  if v_released > 0 then
+    update public.events
+       set spots_taken = greatest(coalesce(spots_taken, 0) - v_released, 0), updated_at = now()
+     where id = old.event_id;
+  end if;
+  return null;
+end $function$;
+
+revoke all on function public.rsvps_release_guest() from public, anon, authenticated;
+
+drop trigger if exists rsvps_release_guest on public.rsvps;
+create trigger rsvps_release_guest
+  after update of status or delete on public.rsvps
+  for each row execute function public.rsvps_release_guest();
+
+commit;

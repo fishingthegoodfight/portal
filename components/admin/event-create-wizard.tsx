@@ -46,6 +46,9 @@ import { DateTimeFields } from "@/components/admin/fields/datetime-fields";
 import { LeadContactFields } from "@/components/admin/fields/lead-contact-fields";
 import { MarketingBoostField } from "@/components/admin/fields/marketing-boost-field";
 import { RequiresHealthHistoryField } from "@/components/admin/fields/requires-health-history-field";
+import { AllowPlusOneField } from "@/components/admin/fields/allow-plus-one-field";
+import { CoChaptersField } from "@/components/admin/fields/co-chapters-field";
+import { ScheduleConflictWarning } from "@/components/admin/schedule-conflict-warning";
 import { RegistrationSectionsFields } from "@/components/admin/fields/registration-sections-fields";
 import {
   roleTypesForEvent,
@@ -74,6 +77,7 @@ function emptyForm(prefill: AdminPrefill): CreateEventInput {
   return {
     templateId: "",
     chapter: "",
+    coChapters: [],
     eventType: "",
     title: "",
     date: "",
@@ -97,6 +101,7 @@ function emptyForm(prefill: AdminPrefill): CreateEventInput {
     customEmailNote: "",
     registrationSections: [],
     requiresHealthHistory: false,
+    allowPlusOne: false,
     volunteersNeeded: false,
     volunteerRoles: [],
     recurrence: "none",
@@ -143,6 +148,7 @@ const FIELD_INPUT_IDS: Partial<Record<EventFormField, string>> = {
   recurrence: "recurrence",
   template: "template",
   boost: "boost",
+  plus_one: "allow_plus_one",
 };
 
 const CHOOSE_CHAPTER_FIRST = "Choose a chapter to set the date and time";
@@ -365,6 +371,8 @@ export function EventCreateWizard({
     setForm((prev) => ({
       ...prev,
       chapter: value,
+      // The home chapter is never its own co-host; a virtual event has none.
+      coChapters: isVirtualChapter(value) ? [] : prev.coChapters.filter((c) => c !== value),
       timezone: timezoneOverridden ? prev.timezone : timezoneForChapter(value, chapters),
     }));
 
@@ -732,7 +740,10 @@ export function EventCreateWizard({
       }
     }
 
-    const result = await createEventAction(form);
+    const result = await createEventAction({
+      ...form,
+      allowPlusOne: form.allowPlusOne && !form.requiresHealthHistory,
+    });
     if (!result.ok) {
       setIsSubmitting(false);
       if (result.step) showOnStep(result.step, [result.error], result.field);
@@ -835,6 +846,14 @@ export function EventCreateWizard({
               />
             </div>
 
+            <CoChaptersField
+              idPrefix="create"
+              home={form.chapter}
+              value={form.coChapters}
+              onChange={setField("coChapters")}
+              chapters={chapters}
+            />
+
             <TitleField idPrefix="create" value={form.title} onChange={setField("title")} />
             {form.chapter ? (
               <DateTimeFields
@@ -858,6 +877,14 @@ export function EventCreateWizard({
                 appear here.
               </p>
             )}
+            <ScheduleConflictWarning
+              chapter={form.chapter}
+              coChapters={form.coChapters}
+              dates={occurrenceDates}
+              time={form.time}
+              endTime={form.endTime}
+              timezone={form.timezone}
+            />
           </div>
         )}
 
@@ -925,7 +952,20 @@ export function EventCreateWizard({
             <RequiresHealthHistoryField
               idPrefix="create"
               checked={form.requiresHealthHistory}
-              onChange={setField("requiresHealthHistory")}
+              onChange={(checked) =>
+                setForm((prev) => ({
+                  ...prev,
+                  requiresHealthHistory: checked,
+                  allowPlusOne: checked ? false : prev.allowPlusOne,
+                }))
+              }
+            />
+
+            <AllowPlusOneField
+              idPrefix="create"
+              checked={form.allowPlusOne}
+              onChange={setField("allowPlusOne")}
+              requiresHealthHistory={form.requiresHealthHistory}
             />
 
           </div>
@@ -1071,8 +1111,22 @@ export function EventCreateWizard({
 
         {step === 5 && (
           <div className="flex flex-col gap-4">
+            <ScheduleConflictWarning
+              chapter={form.chapter}
+              coChapters={form.coChapters}
+              dates={occurrenceDates}
+              time={form.time}
+              endTime={form.endTime}
+              timezone={form.timezone}
+            />
             <ReviewSection title="Basics" onEdit={() => goToStep(1)}>
               <ReviewRow label="Chapter" value={form.chapter} />
+              {form.coChapters.filter((c) => c !== form.chapter).length > 0 && !isVirtualChapter(form.chapter) && (
+                <ReviewRow
+                  label="Joint-hosted with"
+                  value={form.coChapters.filter((c) => c !== form.chapter).join(", ")}
+                />
+              )}
               <ReviewRow label="Event type" value={form.eventType} />
               <ReviewRow label="Title" value={form.title} />
               <ReviewRow label="When" value={whenPreview ?? "—"} />
@@ -1102,6 +1156,10 @@ export function EventCreateWizard({
               <ReviewRow
                 label="Requires health history"
                 value={form.requiresHealthHistory ? "Yes" : "No"}
+              />
+              <ReviewRow
+                label="Plus-one"
+                value={form.allowPlusOne && !form.requiresHealthHistory ? "Allowed" : "Not allowed"}
               />
               <ReviewRow
                 label="Registration sections"

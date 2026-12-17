@@ -1,5 +1,6 @@
 "use server";
 
+import { coChaptersProblem, normalizeCoChapters, PLUS_ONE_HEALTH_CONFLICT } from "@/lib/event-hosts";
 import { createClient } from "@/lib/supabase/server";
 import { actorLabel, loadManagedEventIds, requireEventManager } from "@/lib/admin/require-admin";
 import { leadAssignmentProblem } from "@/lib/admin/lead-account";
@@ -75,6 +76,11 @@ type EventRow = {
   custom_email_note: string | null;
   registration_sections: string[] | null;
   chapter: string | null;
+  /** Chapters hosting it together with `chapter` (joint-hosted); never
+   * includes `chapter` itself. Manage rights reach their leads too. */
+  co_chapters: string[];
+  /** Members with a confirmed RSVP may bring one guest (event_guests). */
+  allow_plus_one: boolean;
   waiver_state: string | null;
   starts_at: string;
   ends_at: string | null;
@@ -94,7 +100,7 @@ type EventRow = {
 };
 
 const EVENT_COLUMNS =
-  "id, slug, name, event_type, description, occurrence_note, location, venue_name, street_address, city, state, postal_code, virtual_link, virtual_access_notes, capacity, lead_name, lead_user_id, lead_phone, lead_email, custom_email_note, registration_sections, chapter, waiver_state, starts_at, ends_at, timezone, ics_sequence, status, cancellation_reason, cancelled_at, series_id, marketing_tier, requires_health_history";
+  "id, slug, name, event_type, description, occurrence_note, location, venue_name, street_address, city, state, postal_code, virtual_link, virtual_access_notes, capacity, lead_name, lead_user_id, lead_phone, lead_email, custom_email_note, registration_sections, chapter, co_chapters, allow_plus_one, waiver_state, starts_at, ends_at, timezone, ics_sequence, status, cancellation_reason, cancelled_at, series_id, marketing_tier, requires_health_history";
 
 async function loadEvent(
   supabase: SupabaseServerClient,
@@ -264,6 +270,8 @@ function buildDiff(before: EventRow, after: EventRow): EventChangeDiffEntry[] {
   push("Public link", publicEventPath(before.slug), publicEventPath(after.slug));
   push("Event type", before.event_type ?? "", after.event_type ?? "");
   push("Chapter", before.chapter ?? "", after.chapter ?? "");
+  push("Co-hosting chapters", (before.co_chapters ?? []).join(", "), (after.co_chapters ?? []).join(", "));
+  push("Plus-ones", before.allow_plus_one ? "Allowed" : "Not allowed", after.allow_plus_one ? "Allowed" : "Not allowed");
   push("Description", before.description ?? "", after.description ?? "");
   push("Occurrence note", before.occurrence_note ?? "", after.occurrence_note ?? "");
   push("Location", before.location ?? "", after.location ?? "");
@@ -308,6 +316,10 @@ export type EventEditInput = {
   eventType: string;
   /** Must be one of lib/chapters.ts — also decides which state's waiver applies. */
   chapter: string;
+  /** Other chapters hosting it (joint-hosted) — events.co_chapters. */
+  coChapters: string[];
+  /** Members who RSVP may bring one guest. Never with requiresHealthHistory. */
+  allowPlusOne: boolean;
   description: string;
   /** Public, shown on the events list/event page and in the confirmation
    * and reminder emails — distinct from customEmailNote below. */
@@ -494,7 +506,12 @@ function applyToLaterOccurrence(
   copy("lead_phone");
   copy("lead_email");
   copy("registration_sections");
-  copy("requires_health_history");
+  copy("requires_health_history", "allow_plus_one");
+  // Co-hosts carry over onto occurrences of the same kind (physical); the
+  // home chapter itself is never listed as its own co-host.
+  if (changed("co_chapters") && !isVirtualChapter(occurrence.chapter)) {
+    next.co_chapters = normalizeCoChapters(occurrence.chapter ?? "", after.co_chapters);
+  }
   if (applyOccurrenceNote) copy("occurrence_note");
   // Chapter only ever carries over within one state between physical
   // chapters (see isSeriesSafeChapterChange) — and only onto an occurrence
@@ -584,6 +601,8 @@ function eventUpdateColumns(row: EventRow, icsSequence: number) {
     custom_email_note: row.custom_email_note,
     registration_sections: row.registration_sections,
     requires_health_history: row.requires_health_history,
+    co_chapters: normalizeCoChapters(row.chapter ?? "", row.co_chapters),
+    allow_plus_one: row.allow_plus_one && !row.requires_health_history,
     waiver_state: row.waiver_state,
     starts_at: row.starts_at,
     ends_at: row.ends_at,
@@ -711,6 +730,13 @@ export async function updateEventAction(
   }
   const waiverState = waiverStateForChapter(input.chapter, chapters);
   const isVirtual = isVirtualChapter(input.chapter);
+  const coChapters = normalizeCoChapters(input.chapter, input.coChapters);
+  const coChapterProblem = coChaptersProblem(coChapters, chapters, before.co_chapters ?? []);
+  if (coChapterProblem) return { ok: false, error: coChapterProblem, field: "chapter" };
+  const allowPlusOne = input.allowPlusOne === true;
+  if (allowPlusOne && input.requiresHealthHistory) {
+    return { ok: false, error: PLUS_ONE_HEALTH_CONFLICT, field: "plus_one" };
+  }
 
   // Same fields and rule as the create wizard. An older event that only
   // has free text keeps it if the admin leaves them all blank. A virtual
@@ -741,6 +767,8 @@ export async function updateEventAction(
     name,
     event_type: input.eventType,
     chapter: input.chapter,
+    co_chapters: coChapters,
+    allow_plus_one: allowPlusOne,
     description: input.description.trim() || null,
     occurrence_note: input.occurrenceNote.trim() || null,
     // Physical location and virtual details are mutually exclusive — moving
@@ -1181,10 +1209,16 @@ async function eventsToCancel(
  * everyone registered. The events_cancel_guard trigger refuses the same
  * thing in the database. Returns the message to refuse with, or null.
  */
-async function cancelNotAllowed(supabase: SupabaseServerClient, chapter: string | null): Promise<string | null> {
-  const { data: allowed, error } = await supabase.rpc("can_manage_chapter", { p_chapter: chapter });
+async function cancelNotAllowed(
+  supabase: SupabaseServerClient,
+  event: Pick<EventRow, "chapter" | "co_chapters">,
+): Promise<string | null> {
+  // The home chapter or any co-hosting chapter (events_cancel_guard).
+  const { data: allowed, error } = await supabase.rpc("can_manage_any_chapter", {
+    p_chapters: [event.chapter, ...(event.co_chapters ?? [])].filter(Boolean),
+  });
   if (error) return error.message;
-  return allowed ? null : "Only an admin or the chapter's lead can cancel or restore an event";
+  return allowed ? null : "Only an admin or a hosting chapter's lead can cancel or restore an event";
 }
 
 export async function previewEventCancellationAction(
@@ -1201,7 +1235,7 @@ export async function previewEventCancellationAction(
 
   const event = await loadEvent(supabase, eventId);
   if (!event) return { ok: false, error: "Event not found" };
-  const cancelProblem = await cancelNotAllowed(supabase, event.chapter);
+  const cancelProblem = await cancelNotAllowed(supabase, event);
   if (cancelProblem) return { ok: false, error: cancelProblem };
   if (scope === "future" && !event.series_id) {
     return { ok: false, error: "This event isn't part of a series" };
@@ -1260,7 +1294,7 @@ export async function cancelEventAction(
 
   const anchor = await loadEvent(supabase, eventId);
   if (!anchor) return { ok: false, error: "Event not found" };
-  const cancelProblem = await cancelNotAllowed(supabase, anchor.chapter);
+  const cancelProblem = await cancelNotAllowed(supabase, anchor);
   if (cancelProblem) return { ok: false, error: cancelProblem };
   if (scope === "future" && !anchor.series_id) {
     return { ok: false, error: "This event isn't part of a series" };
@@ -1395,7 +1429,7 @@ export async function restoreEventAction(
 
   const before = await loadEvent(supabase, eventId);
   if (!before) return { ok: false, error: "Event not found" };
-  const restoreProblem = await cancelNotAllowed(supabase, before.chapter);
+  const restoreProblem = await cancelNotAllowed(supabase, before);
   if (restoreProblem) return { ok: false, error: restoreProblem };
   if (before.status !== "cancelled") return { ok: false, error: "Event is not cancelled" };
 

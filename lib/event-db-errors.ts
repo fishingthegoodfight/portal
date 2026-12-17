@@ -40,7 +40,8 @@ export type EventFormField =
   | "sections"
   | "roles"
   | "recurrence"
-  | "boost";
+  | "boost"
+  | "plus_one";
 
 export type EventFormProblem = {
   message: string;
@@ -54,6 +55,8 @@ type FieldInfo = { label: string; step: EventFormStep; field: EventFormField };
 const COLUMNS: Record<string, FieldInfo> = {
   name: { label: "Event title", step: 1, field: "title" },
   chapter: { label: "Chapter", step: 1, field: "chapter" },
+  co_chapters: { label: "Co-hosting chapters", step: 1, field: "chapter" },
+  allow_plus_one: { label: "Plus-ones", step: 2, field: "plus_one" },
   waiver_state: { label: "Chapter", step: 1, field: "chapter" },
   event_type: { label: "Event type", step: 1, field: "event_type" },
   created_from_template_id: { label: "Template", step: 1, field: "template" },
@@ -95,6 +98,8 @@ const COLUMNS: Record<string, FieldInfo> = {
 /** Plain-language wording for a check constraint on a known column. */
 const CHECK_MESSAGES: Partial<Record<string, string>> = {
   capacity: "Capacity must be a whole number of at least 1, or blank for unlimited",
+  co_chapters: "Co-hosting chapters must be other real chapters (not Virtual, not the event's own chapter)",
+  allow_plus_one: "A plus-one can't be offered on an event that requires a health form",
   slots: "Every volunteer role needs a number needed of at least 1",
   slug: "The public link can only use lowercase letters, numbers and dashes, and must include a letter",
 };

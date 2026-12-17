@@ -13,13 +13,17 @@ import { spotsLeft as computeSpotsLeft } from "@/lib/event-capacity";
  * leaking, so this list can only ever be a subset of that grant.
  */
 export const PUBLIC_EVENT_COLUMNS =
-  "id, slug, name, chapter, kind, region_id, event_type, starts_at, ends_at, timezone, location, venue_name, street_address, city, state, postal_code, description, occurrence_note, capacity, spots_taken, status, cancellation_reason, photo_path";
+  "id, slug, name, chapter, co_chapters, allow_plus_one, kind, region_id, event_type, starts_at, ends_at, timezone, location, venue_name, street_address, city, state, postal_code, description, occurrence_note, capacity, spots_taken, status, cancellation_reason, photo_path";
 
 export type PublicEvent = {
   id: number;
   slug: string;
   name: string;
   chapter: string | null;
+  /** Chapters hosting it together with `chapter` (joint-hosted). */
+  co_chapters: string[] | null;
+  /** Members who RSVP may bring a plus-one. */
+  allow_plus_one: boolean;
   /** 'retreat' for a retreat (region_id set, chapter null). */
   kind: string;
   region_id: number | null;

@@ -25,6 +25,9 @@ import {
 import { LeadContactFields } from "@/components/admin/fields/lead-contact-fields";
 import { MarketingBoostField } from "@/components/admin/fields/marketing-boost-field";
 import { RequiresHealthHistoryField } from "@/components/admin/fields/requires-health-history-field";
+import { AllowPlusOneField } from "@/components/admin/fields/allow-plus-one-field";
+import { CoChaptersField } from "@/components/admin/fields/co-chapters-field";
+import { ScheduleConflictWarning } from "@/components/admin/schedule-conflict-warning";
 import { LocationFields } from "@/components/admin/fields/location-fields";
 import { VirtualEventFields } from "@/components/admin/fields/virtual-event-fields";
 import { chapterByName, isVirtualChapter, timezoneOptions, type Chapter } from "@/lib/chapters";
@@ -70,13 +73,14 @@ const FIELD_INPUT_IDS: Partial<Record<EventFormField, string>> = {
   lead: "lead_name",
   custom_note: "custom_note",
   boost: "boost",
+  plus_one: "allow_plus_one",
 };
 
 /** Fields with a problemFor(...) slot in the form below. */
 const FIELDS_WITH_SLOTS = new Set<EventFormField>([
   "chapter", "event_type", "template", "title", "slug", "date", "time", "timezone",
   "venue", "street", "city", "state", "postal_code", "virtual_link", "description",
-  "occurrence_note", "capacity", "lead", "custom_note", "sections", "roles", "boost",
+  "occurrence_note", "capacity", "lead", "custom_note", "sections", "roles", "boost", "plus_one",
 ]);
 
 /** Every rule the database also enforces that can be checked here, so a
@@ -108,7 +112,7 @@ function fieldProblem(form: EventEditInput): { field: EventFormField; message: s
 
 type StringField = Exclude<
   keyof EventEditInput,
-  "registrationSections" | "volunteerRoles" | "boostTier1" | "requiresHealthHistory"
+  "registrationSections" | "volunteerRoles" | "boostTier1" | "requiresHealthHistory" | "coChapters" | "allowPlusOne"
 >;
 
 function emptyRole(): EditableVolunteerRole {
@@ -392,7 +396,13 @@ export function EventEditForm({
               <ChapterField
                 idPrefix="edit"
                 value={form.chapter}
-                onChange={setField("chapter")}
+                onChange={(value) =>
+                  edit((prev) => ({
+                    ...prev,
+                    chapter: value,
+                    coChapters: isVirtualChapter(value) ? [] : prev.coChapters.filter((c) => c !== value),
+                  }))
+                }
                 allowed={allowedChapters}
                 chapters={chapters}
               />
@@ -403,6 +413,13 @@ export function EventEditForm({
                 eventTypes={eventTypes}
               />
             </div>
+            <CoChaptersField
+              idPrefix="edit"
+              home={form.chapter}
+              value={form.coChapters}
+              onChange={(value) => edit((prev) => ({ ...prev, coChapters: value }))}
+              chapters={chapters}
+            />
             {problemFor("chapter", "event_type", "template")}
             <TitleField idPrefix="edit" value={form.name} onChange={setField("name")} />
             {problemFor("title")}
@@ -427,6 +444,15 @@ export function EventEditForm({
               timezoneOptions={timezoneOptions(chapters, form.timezone)}
             />
             {problemFor("date", "time", "timezone")}
+            <ScheduleConflictWarning
+              chapter={form.chapter}
+              coChapters={form.coChapters}
+              dates={form.date ? [form.date] : []}
+              time={form.time}
+              endTime={form.endTime}
+              timezone={form.timezone}
+              excludeEventId={eventId}
+            />
 
             {isVirtualChapter(form.chapter) ? (
               <VirtualEventFields
@@ -503,8 +529,22 @@ export function EventEditForm({
             <RequiresHealthHistoryField
               idPrefix="edit"
               checked={form.requiresHealthHistory}
-              onChange={(checked) => edit((prev) => ({ ...prev, requiresHealthHistory: checked }))}
+              onChange={(checked) =>
+                edit((prev) => ({
+                  ...prev,
+                  requiresHealthHistory: checked,
+                  allowPlusOne: checked ? false : prev.allowPlusOne,
+                }))
+              }
             />
+
+            <AllowPlusOneField
+              idPrefix="edit"
+              checked={form.allowPlusOne}
+              onChange={(checked) => edit((prev) => ({ ...prev, allowPlusOne: checked }))}
+              requiresHealthHistory={form.requiresHealthHistory}
+            />
+            {problemFor("plus_one")}
 
             <p className="text-sm text-muted-foreground">
               Waiver: {waiverLabel ?? "not set (this chapter has no waiver state)"}

@@ -33,6 +33,7 @@ type AdminEventRow = {
   id: number;
   name: string;
   chapter: string | null;
+  co_chapters: string[] | null;
   kind: string;
   region_id: number | null;
   starts_at: string;
@@ -144,7 +145,7 @@ async function AdminEventsLoader({ searchParams }: { searchParams: Promise<Admin
     supabase
       .from("events")
       .select(
-        "id, name, chapter, kind, region_id, starts_at, ends_at, timezone, capacity, spots_taken, status, is_published",
+        "id, name, chapter, co_chapters, kind, region_id, starts_at, ends_at, timezone, capacity, spots_taken, status, is_published",
       )
       .order("starts_at", { ascending: true }),
     supabase
@@ -309,7 +310,7 @@ function AdminEventListRow({
           {event.kind === "retreat" ? (
             <RegionTag region={region} />
           ) : (
-            event.chapter && <ChapterTag chapter={event.chapter} />
+            event.chapter && <ChapterTag chapter={event.chapter} coChapters={event.co_chapters} />
           )}
           <span>{formatEventDateRange(event.starts_at, event.ends_at, event.timezone)}</span>
         </div>

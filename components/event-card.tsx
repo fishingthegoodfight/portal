@@ -17,6 +17,8 @@ export type EventCardEvent = {
   id: number;
   name: string;
   chapter: string | null;
+  /** A joint-hosted event's other chapters. */
+  co_chapters?: string[] | null;
   /** Set for a retreat: shown with its region instead of a chapter. */
   retreat?: { region: string | null };
   location: string | null;
@@ -120,7 +122,7 @@ export function EventCard({
               {event.retreat ? (
                 <RegionTag region={event.retreat.region} />
               ) : (
-                event.chapter && <ChapterTag chapter={event.chapter} />
+                event.chapter && <ChapterTag chapter={event.chapter} coChapters={event.co_chapters} />
               )}
               <span>
                 {event.dateRange}

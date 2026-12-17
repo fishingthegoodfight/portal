@@ -54,6 +54,7 @@ import {
   supportRequestStatusEmail,
   therapyNoticeEmail,
   type SupportRequestEmailStatus,
+  guestWaiverEmail,
 } from "@/lib/email/templates";
 import { CONTACT_EMAIL } from "@/lib/contact";
 
@@ -312,6 +313,37 @@ export async function sendRsvpConfirmationEmail({
     html,
     text,
     attachments: [buildIcsAttachment(event, "REQUEST", includeVirtual)],
+  });
+}
+
+/**
+ * To a plus-one: the event and their waiver link (see guestWaiverEmail),
+ * with the calendar invite. They're confirmed, so an online event's link is
+ * included. Throws on failure — the caller logs it.
+ */
+export async function sendGuestWaiverEmail({
+  event,
+  toEmail,
+  signUrl,
+  guestFirstName,
+  hostName,
+  reminder,
+}: {
+  event: RsvpEmailEvent;
+  toEmail: string;
+  signUrl: string;
+  guestFirstName: string;
+  hostName: string;
+  reminder: boolean;
+}): Promise<void> {
+  const info = { ...buildEventInfo(event, true), eventUrl: signUrl };
+  const { subject, html, text } = guestWaiverEmail(info, { guestFirstName, hostName, reminder });
+  await deliverEmail({
+    to: toEmail,
+    subject,
+    html,
+    text,
+    attachments: [buildIcsAttachment(event, "REQUEST", true)],
   });
 }
 

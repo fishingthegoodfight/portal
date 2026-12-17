@@ -99,7 +99,7 @@ export async function PublicEventTiles({
                   {event.kind === "retreat" ? (
                     <RegionTag region={regionName(event.region_id, regions)} />
                   ) : (
-                    event.chapter && <ChapterTag chapter={event.chapter} />
+                    event.chapter && <ChapterTag chapter={event.chapter} coChapters={event.co_chapters} />
                   )}
                   {where}
                 </span>

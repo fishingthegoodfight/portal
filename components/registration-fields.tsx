@@ -18,21 +18,26 @@ export function RegistrationFieldInput({
   field,
   value,
   onChange,
+  idPrefix = "",
 }: {
   field: RegistrationField;
   value: string;
   onChange: (key: string, value: string) => void;
+  /** Prefixes the inputs' ids and radio group names, for a second set of
+   * the same fields on one page (a plus-one's). */
+  idPrefix?: string;
 }) {
+  const inputId = `${idPrefix}${field.key}`;
   if (field.type === "yesno") {
-    return <YesNoNotesField field={field} value={value} onChange={onChange} />;
+    return <YesNoNotesField field={field} value={value} onChange={onChange} inputId={inputId} />;
   }
 
   if (field.type === "select") {
     return (
       <div className="grid content-end gap-2">
-        <Label htmlFor={field.key}>{field.label}</Label>
+        <Label htmlFor={inputId}>{field.label}</Label>
         <Select
-          id={field.key}
+          id={inputId}
           required={field.required}
           value={value}
           onChange={(e) => onChange(field.key, e.target.value)}
@@ -57,7 +62,7 @@ export function RegistrationFieldInput({
             <label key={choice} className="flex items-center gap-2">
               <input
                 type="radio"
-                name={field.key}
+                name={inputId}
                 required={field.required}
                 checked={value === choice}
                 onChange={() => onChange(field.key, choice)}
@@ -75,7 +80,7 @@ export function RegistrationFieldInput({
       <div className="grid gap-1">
         <label className="flex items-center gap-2 text-sm font-medium">
           <input
-            id={field.key}
+            id={inputId}
             type="checkbox"
             checked={value === "true"}
             onChange={(e) => onChange(field.key, e.target.checked ? "true" : "false")}
@@ -94,10 +99,10 @@ export function RegistrationFieldInput({
   // it would otherwise sit higher than its neighbour.
   return (
     <div className="grid content-end gap-2">
-      <Label htmlFor={field.key}>{field.label}</Label>
+      <Label htmlFor={inputId}>{field.label}</Label>
       {field.type === "textarea" ? (
         <Textarea
-          id={field.key}
+          id={inputId}
           placeholder={field.placeholder}
           required={field.required}
           value={value}
@@ -105,7 +110,7 @@ export function RegistrationFieldInput({
         />
       ) : (
         <Input
-          id={field.key}
+          id={inputId}
           type={field.type === "tel" ? "tel" : "text"}
           inputMode={field.type === "tel" ? "numeric" : undefined}
           placeholder={field.placeholder}
@@ -133,10 +138,12 @@ function YesNoNotesField({
   field,
   value,
   onChange,
+  inputId,
 }: {
   field: RegistrationField;
   value: string;
   onChange: (key: string, value: string) => void;
+  inputId: string;
 }) {
   const trimmed = value.trim();
   const [choice, setChoice] = useState<"yes" | "no" | "">(
@@ -156,7 +163,7 @@ function YesNoNotesField({
         <label className="flex items-center gap-2">
           <input
             type="radio"
-            name={field.key}
+            name={inputId}
             checked={choice === "yes"}
             onChange={() => pick("yes")}
           />
@@ -165,7 +172,7 @@ function YesNoNotesField({
         <label className="flex items-center gap-2">
           <input
             type="radio"
-            name={field.key}
+            name={inputId}
             checked={choice === "no"}
             onChange={() => pick("no")}
           />
@@ -174,9 +181,9 @@ function YesNoNotesField({
       </div>
       {choice === "yes" && (
         <div className="grid gap-2">
-          <Label htmlFor={field.key}>{field.label}</Label>
+          <Label htmlFor={inputId}>{field.label}</Label>
           <Textarea
-            id={field.key}
+            id={inputId}
             placeholder={field.placeholder}
             required
             value={value === DIETARY_NONE ? "" : value}

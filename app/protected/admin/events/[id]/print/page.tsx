@@ -33,7 +33,7 @@ async function PrintRosterLoader({ params }: { params: Promise<{ id: string }> }
   if (!data) {
     notFound();
   }
-  const { event, roster, dietary, volunteerRoster } = data;
+  const { event, roster, dietary, volunteerRoster, guests } = data;
   // The event's own sections (dietary, sizing, …) — one column each on both
   // the participant and volunteer tables.
   const answerSections = rosterAnswerSections(event.registration_sections);
@@ -67,6 +67,7 @@ async function PrintRosterLoader({ params }: { params: Promise<{ id: string }> }
           )}
           <p className="text-sm text-muted-foreground">
             {roster.length} on roster
+            {guests.length > 0 ? ` + ${guests.length} plus-one${guests.length === 1 ? "" : "s"}` : ""}
             {dietary.collected && dietary.notAnsweredCount > 0
               ? ` · ${dietary.notAnsweredCount} haven't answered dietary`
               : ""}
@@ -135,6 +136,28 @@ async function PrintRosterLoader({ params }: { params: Promise<{ id: string }> }
               </tr>
             );
           })}
+          {guests.map((g) => (
+            <tr key={`guest-${g.id}`} className="border-b border-neutral-300">
+              <td className="py-2 pr-3">
+                {g.firstName} {g.lastName}
+                <div>Guest of {g.hostName}</div>
+              </td>
+              <td className="py-2 pr-3">{g.phone || "—"}</td>
+              <td className="py-2 pr-3">{[g.emergencyContact, g.emergencyPhone].filter(Boolean).join(" · ") || "—"}</td>
+              <td className="py-2 pr-3">
+                <DietaryCell note={g.dietaryNotes} collected={dietary.collected} />
+              </td>
+              {otherSections.map((section) => (
+                <td key={section.id} className="py-2 pr-3">
+                  {rosterSectionAnswer(section, g.answers) ?? <strong>NOT ANSWERED</strong>}
+                </td>
+              ))}
+              <td className="py-2 pr-3">{g.waiverSigned ? g.waiverSignedOn : <strong>NOT SIGNED</strong>}</td>
+              <td className="py-2">
+                <span className="inline-block h-4 w-4 border border-black" aria-hidden />
+              </td>
+            </tr>
+          ))}
         </tbody>
       </table>
 

@@ -45,10 +45,21 @@ export function eventRegionId(event: PublicEvent, chapters: Chapter[]): number |
   return chapters.find((c) => c.name === event.chapter)?.region_id ?? null;
 }
 
-/** The events in a feed: all of them, or a region's plus the virtual ones. */
+/** The regions of a joint-hosted event's co-hosting chapters. */
+function coHostRegionIds(event: PublicEvent, chapters: Chapter[]): (number | null)[] {
+  return (event.co_chapters ?? []).map((name) => chapters.find((c) => c.name === name)?.region_id ?? null);
+}
+
+/** The events in a feed: all of them, or a region's (a joint-hosted event
+ * is in each hosting chapter's region) plus the virtual ones. */
 export function eventsForFeed(events: PublicEvent[], region: Region | null, chapters: Chapter[]): PublicEvent[] {
   if (!region) return events;
-  return events.filter((e) => isVirtualChapter(e.chapter) || eventRegionId(e, chapters) === region.id);
+  return events.filter(
+    (e) =>
+      isVirtualChapter(e.chapter) ||
+      eventRegionId(e, chapters) === region.id ||
+      coHostRegionIds(e, chapters).includes(region.id),
+  );
 }
 
 export function buildCalendarFeed(params: {

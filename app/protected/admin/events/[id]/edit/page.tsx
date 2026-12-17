@@ -35,7 +35,7 @@ async function EventEditLoader({ params }: { params: Promise<{ id: string }> }) 
     supabase
       .from("events")
       .select(
-        "id, slug, name, event_type, series_id, description, occurrence_note, location, venue_name, street_address, city, state, postal_code, virtual_link, virtual_access_notes, capacity, lead_name, lead_user_id, lead_phone, lead_email, custom_email_note, registration_sections, starts_at, ends_at, timezone, chapter, status, waiver_state, marketing_tier, requires_health_history",
+        "id, slug, name, event_type, series_id, description, occurrence_note, location, venue_name, street_address, city, state, postal_code, virtual_link, virtual_access_notes, capacity, lead_name, lead_user_id, lead_phone, lead_email, custom_email_note, registration_sections, starts_at, ends_at, timezone, chapter, co_chapters, allow_plus_one, status, waiver_state, marketing_tier, requires_health_history",
       )
       .eq("id", eventId)
       .maybeSingle(),
@@ -107,6 +107,8 @@ async function EventEditLoader({ params }: { params: Promise<{ id: string }> }) 
         slug: event.slug ?? "",
         eventType: event.event_type ?? "",
         chapter: event.chapter ?? "",
+        coChapters: (event.co_chapters as string[] | null) ?? [],
+        allowPlusOne: event.allow_plus_one === true,
         description: event.description ?? "",
         occurrenceNote: event.occurrence_note ?? "",
         venueName: event.venue_name ?? "",

@@ -20,6 +20,7 @@ import { loadHealthMarkers, loadHealthStatus } from "@/lib/health-access";
 import { loadLatestPracticalChecks } from "@/lib/admin/practical-checks";
 import { loadChapters } from "@/lib/chapters";
 import { EventPhotoPanel } from "@/components/admin/event-photo-panel";
+import { EventGuestsRoster } from "@/components/admin/event-guests-roster";
 import { eventPhotoUrl } from "@/lib/event-photos";
 
 // Room for an email sent from the roster to go out in the background of
@@ -51,7 +52,7 @@ async function AdminEventLoader({ params }: { params: Promise<{ id: string }> })
   if (!data) {
     notFound();
   }
-  const { event, roster, waitlist, waiver, dietary, volunteerRoles, volunteerRoster } = data;
+  const { event, roster, waitlist, waiver, dietary, volunteerRoles, volunteerRoster, guests } = data;
   // Practical instruction checks for instructor shifts at an event that
   // requires health history — shown to admins and chapter leads (the people
   // who can record one; RLS returns only what they may see).
@@ -69,7 +70,9 @@ async function AdminEventLoader({ params }: { params: Promise<{ id: string }> })
   // already checked can_manage_event, and a chapter or event lead can't
   // otherwise read the profile of someone who isn't on the roster.
   const [{ data: canCancel }, leadAccount, { data: autoAssigned }, { data: kindRow }] = await Promise.all([
-    supabase.rpc("can_manage_chapter", { p_chapter: event.chapter }),
+    supabase.rpc("can_manage_any_chapter", {
+      p_chapters: [event.chapter, ...(event.co_chapters ?? [])].filter(Boolean),
+    }),
     loadLeadAccount(event.lead_user_id).catch(() => null),
     // Whether the current lead got here through assign_lead_events (their
     // account arrived after the event named their email).
@@ -179,6 +182,13 @@ async function AdminEventLoader({ params }: { params: Promise<{ id: string }> })
           published: Boolean(event.is_published),
         }}
       />
+      {kindRow?.kind !== "retreat" && (
+        <EventGuestsRoster
+          guests={guests}
+          registrationSectionIds={event.registration_sections ?? []}
+          allowPlusOne={event.allow_plus_one}
+        />
+      )}
       {/* A retreat's photo is on its details page, with the rest of its public page. */}
       {kindRow?.kind !== "retreat" && (
         <EventPhotoPanel

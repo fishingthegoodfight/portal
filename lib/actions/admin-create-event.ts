@@ -15,6 +15,7 @@ import { zonedDateTimeToUtc } from "@/lib/timezone";
 import { capacityError, parseCapacity } from "@/lib/event-capacity";
 import { composeLocation, locationErrors } from "@/lib/event-location";
 import { waiverStateForChapter } from "@/lib/waivers";
+import { coChaptersProblem, normalizeCoChapters, PLUS_ONE_HEALTH_CONFLICT } from "@/lib/event-hosts";
 import {
   friendlyEventDbError,
   type EventFormField,
@@ -42,6 +43,8 @@ export type CreateEventInput = {
    * stored as events.created_from_template_id (provenance only). */
   templateId: string;
   chapter: string;
+  /** Other chapters hosting it (joint-hosted) — events.co_chapters. */
+  coChapters: string[];
   eventType: string;
   title: string;
   /** "YYYY-MM-DD" */
@@ -80,6 +83,9 @@ export type CreateEventInput = {
   /** Everyone at the event needs a current health form
    * (events.requires_health_history). */
   requiresHealthHistory: boolean;
+  /** Members who RSVP may bring one guest (events.allow_plus_one). Never
+   * together with requiresHealthHistory. */
+  allowPlusOne: boolean;
   // Step 3 — Volunteers
   volunteersNeeded: boolean;
   volunteerRoles: VolunteerRoleInput[];
@@ -132,6 +138,9 @@ export async function createEventAction(input: CreateEventInput): Promise<Create
   // A chapter lead's event goes live immediately, same as an admin's.
   const adminCheck = await requireChapterManager(supabase, input.chapter);
   if ("error" in adminCheck) return fail(adminCheck.error, 1, "chapter");
+  const coChapters = normalizeCoChapters(input.chapter, input.coChapters);
+  const coChapterProblem = coChaptersProblem(coChapters, chapters);
+  if (coChapterProblem) return fail(coChapterProblem, 1, "chapter");
   if (input.leadUserId && !/^[0-9a-f-]{36}$/i.test(input.leadUserId)) {
     return fail("Choose the lead again", 2, "lead");
   }
@@ -202,6 +211,8 @@ export async function createEventAction(input: CreateEventInput): Promise<Create
     REGISTRATION_SECTIONS.filter((s) => !s.alwaysRequired && !s.profileOnly).map((s) => s.id),
   );
   const registrationSections = input.registrationSections.filter((id) => validSectionIds.has(id));
+  const allowPlusOne = input.allowPlusOne === true;
+  if (allowPlusOne && input.requiresHealthHistory) return fail(PLUS_ONE_HEALTH_CONFLICT, 2, "plus_one");
   // Never a choice: the waiver state always follows the chapter. A virtual
   // event resolves to Colorado — see the deliberate-default comment on
   // waiverStateForChapter in lib/waivers.ts.
@@ -291,6 +302,8 @@ export async function createEventAction(input: CreateEventInput): Promise<Create
       .insert({
         name: title,
         chapter: input.chapter,
+        co_chapters: coChapters,
+        allow_plus_one: allowPlusOne,
         event_type: input.eventType,
         description: input.description.trim() || null,
         occurrence_note: input.occurrenceNote.trim() || null,
@@ -376,6 +389,8 @@ export async function createEventAction(input: CreateEventInput): Promise<Create
 
     const diff: EventChangeDiffEntry[] = [
       { label: "Chapter", before: "", after: input.chapter },
+      ...(coChapters.length > 0 ? [{ label: "Co-hosting chapters", before: "", after: coChapters.join(", ") }] : []),
+      ...(allowPlusOne ? [{ label: "Plus-ones", before: "", after: "Allowed" }] : []),
       { label: "Event type", before: "", after: input.eventType },
       { label: "When", before: "", after: whenSummary },
       isVirtual

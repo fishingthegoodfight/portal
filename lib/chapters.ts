@@ -105,6 +105,14 @@ export function currentHomeChapterName(stored: string | null | undefined): strin
   return LEGACY_HOME_CHAPTERS[value] ?? value;
 }
 
+/** "Denver chapter", or for a joint-hosted event "Denver & Atlanta
+ * chapters" / "Denver, Atlanta & Rome chapters" (home chapter first). */
+export function hostChaptersLabel(chapter: string, coChapters?: string[] | null): string {
+  const names = [chapter, ...(coChapters ?? []).filter((c) => c && c !== chapter)];
+  if (names.length === 1) return `${chapter} chapter`;
+  return `${names.slice(0, -1).join(", ")} & ${names[names.length - 1]} chapters`;
+}
+
 /** A stored home chapter as one of the dropdown's values (HomeChapterField),
  * or "" when it isn't one. Maps the earlier spellings, so a profile that has
  * a chapter never shows the dropdown blank. */
