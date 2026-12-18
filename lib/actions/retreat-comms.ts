@@ -5,6 +5,7 @@ import { requireAdmin } from "@/lib/admin/require-admin";
 import { sendRetreatCommEmail } from "@/lib/email/send";
 import {
   COMM_TEMPLATE_COLUMNS,
+  fixInstant,
   RETREAT_COMM_COLUMNS,
   resolveRetreatComms,
   validateCommContent,
@@ -66,7 +67,8 @@ function contentRow(c: CommContent) {
 
 // ---- The library --------------------------------------------------------------------------------
 
-export async function saveCommTemplateAction(id: number | null, content: CommContent): Promise<CommActionResult<{ id: number }>> {
+export async function saveCommTemplateAction(id: number | null, edited: CommContent): Promise<CommActionResult<{ id: number }>> {
+  const content = fixInstant(edited);
   const g = await gate();
   if ("error" in g) return fail(g.error);
   const problem = validateCommContent(content, await retreatRoleKeys(g.supabase));
@@ -124,8 +126,9 @@ export async function saveDefaultSenderAction(userId: string | null): Promise<Co
 export async function saveRetreatCommAction(
   eventId: number,
   target: { templateId: number | null; commId: number | null },
-  content: CommContent,
+  edited: CommContent,
 ): Promise<CommActionResult<{ key: string }>> {
+  const content = fixInstant(edited);
   const g = await gate();
   if ("error" in g) return fail(g.error);
   const problem = validateCommContent(content, await retreatRoleKeys(g.supabase));

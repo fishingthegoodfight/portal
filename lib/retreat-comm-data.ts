@@ -6,6 +6,7 @@ import { formatPrice, balanceDueDate, fishingAddress, fishingMapUrl, lodgingAddr
 import { getSiteUrl } from "@/lib/site-url";
 import {
   ANCHOR_LABELS,
+  isInstantAnchor,
   isLeadershipRoleKey,
   isMeetingAnchor,
   LEADERSHIP_ROLES,
@@ -46,6 +47,8 @@ export type CommPerson = {
   /** Participants: what's still owed; else null. */
   balanceCents: number | null;
   ownRoom: boolean;
+  /** Asked for their own room and it hasn't been decided yet. */
+  roomRequested: boolean;
   /** Participants: the local date they registered. */
   registeredOn: string | null;
   /** When they joined this retreat (confirmed, or signed up to volunteer);
@@ -265,6 +268,7 @@ export async function loadRetreatCommContext(supabase: SupabaseClient, eventId: 
       precheck: null,
       balanceCents: null,
       ownRoom: false,
+      roomRequested: false,
       registeredOn: null,
       joinedAt: null,
       shareContact: false,
@@ -280,6 +284,7 @@ export async function loadRetreatCommContext(supabase: SupabaseClient, eventId: 
     p.precheck = precheckByUser.get(g.user_id) ?? null;
     p.balanceCents = Math.max(0, g.price_cents + g.donation_cents - (paidByReg.get(g.id) ?? 0));
     p.ownRoom = g.room_request_status === "approved";
+    p.roomRequested = g.room_request_status === "pending";
     p.registeredOn = new Intl.DateTimeFormat("en-CA", { timeZone: r.timezone }).format(new Date(g.confirmed_at ?? g.registered_at));
     p.joinedAt = g.confirmed_at ?? g.registered_at;
     p.shareContact = g.share_contact;
@@ -412,6 +417,8 @@ export async function loadRetreatCommContext(supabase: SupabaseClient, eventId: 
 
 /** Who a communication goes to at this retreat (each person once). */
 export function recipientsFor(c: CommContent, ctx: RetreatCommContext): CommPerson[] {
+  // Sent one at a time as people join the waitlist (who aren't loaded here).
+  if (c.anchor === "waitlisted") return [];
   return ctx.people.filter((p) => {
     const inGroup =
       (c.audiences.includes("participants") && p.participant) ||
@@ -457,6 +464,7 @@ export function valuesFor(ctx: RetreatCommContext, person: CommPerson | null, se
     my_role: roles.join(" & "),
     balance_owed: person?.balanceCents ? formatPrice(person.balanceCents) : "",
     own_room: person?.ownRoom ? "yes" : "",
+    room_requested: person?.roomRequested ? "yes" : "",
     precheck_done: person?.precheck === "done" ? "yes" : "",
     ...Object.fromEntries(
       STANDARD_SESSIONS.map((std) => [std.key, sessionValue(mine.find((s) => s.standard_key === std.key), ctx.retreat.timezone)]),
@@ -512,8 +520,9 @@ export function commIssues(c: CommContent, ctx: RetreatCommContext): { issues: C
     issues.push({ level: "hold", message: `${sender.name} (the sender) has no email address.` });
   }
   const recipients = recipientsFor(c, ctx);
-  if (recipients.length === 0) issues.push({ level: "warn", message: "Nobody to send it to yet." });
-  if (c.anchor !== "registration" && (sendTimes(c, ctx.anchors, ctx.retreat.timezone) ?? []).length === 0) {
+  const instant = isInstantAnchor(c.anchor);
+  if (recipients.length === 0 && !instant) issues.push({ level: "warn", message: "Nobody to send it to yet." });
+  if (c.anchor !== "registration" && !instant && (sendTimes(c, ctx.anchors, ctx.retreat.timezone) ?? []).length === 0) {
     issues.push({
       level: "hold",
       message: isMeetingAnchor(c.anchor)

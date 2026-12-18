@@ -19,6 +19,7 @@ import { formatEventDateRange, formatEventInstant } from "@/lib/format-date";
 import { getSiteUrl } from "@/lib/site-url";
 import { formatDueDate } from "@/lib/retreat-registration";
 import { METHOD_LABELS, money } from "@/lib/retreat-payments";
+import { sendRegistrationComms } from "@/lib/retreat-registration-comms";
 
 /**
  * Sends the retreat registration emails. Each loads what it needs with the
@@ -65,6 +66,9 @@ export async function emailRegistration(
   status: RegistrationEmailStatus,
   roomRequested: boolean,
 ): Promise<void> {
+  // From the retreat communications, when they're set up for it; else this one.
+  const { builtIn } = await sendRegistrationComms(eventId, userId, status, roomRequested);
+  if (!builtIn) return;
   const loaded = await load(eventId, userId);
   if (!loaded) return;
   await attempt(`registration ${status} (event ${eventId})`, () =>

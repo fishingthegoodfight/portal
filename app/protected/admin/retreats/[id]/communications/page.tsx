@@ -9,6 +9,7 @@ import {
   COMM_TEMPLATE_COLUMNS,
   describeRecipients,
   describeTiming,
+  isInstantAnchor,
   RETREAT_COMM_COLUMNS,
   resolveRetreatComms,
   sendTimes,
@@ -164,7 +165,8 @@ async function RetreatCommsLoader({ params }: { params: Promise<{ id: string }> 
                               .join(" · ")}
                     </p>
                     <p className="text-sm text-muted-foreground">
-                      To {describeRecipients(c, ctx.roleNames)}: {recipients.length} {recipients.length === 1 ? "person" : "people"} now · From{" "}
+                      To {describeRecipients(c, ctx.roleNames)}
+                      {isInstantAnchor(c.anchor) ? "" : `: ${recipients.length} ${recipients.length === 1 ? "person" : "people"} now`} · From{" "}
                       {senderLabel(c.sender, ctx.defaultSender?.name ?? null)}
                     </p>
                   </div>

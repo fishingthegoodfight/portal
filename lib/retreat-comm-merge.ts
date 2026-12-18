@@ -38,6 +38,7 @@ export const MERGE_GROUPS: MergeGroup[] = [
       { key: "full_name", label: "Full name", example: "Alex Rivera" },
       { key: "my_role", label: "Their role(s) at the retreat", example: "Participant" },
       { key: "balance_owed", label: "Balance still owed (empty when paid)", example: "$450" },
+      { key: "room_requested", label: "Asked for their own room, not yet decided (\"yes\", or empty)", example: "" },
       { key: "own_room", label: "Own room approved (\"yes\", or empty)", example: "yes" },
       { key: "precheck_done", label: "Pre-retreat check-in done (\"yes\", or empty)", example: "" },
     ],

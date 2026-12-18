@@ -6,6 +6,7 @@ import { getSiteUrl } from "@/lib/site-url";
 import {
   COMM_TEMPLATE_COLUMNS,
   RETREAT_COMM_COLUMNS,
+  isInstantAnchor,
   meetingStart,
   resolveRetreatComms,
   sendTimes,
@@ -250,8 +251,9 @@ export async function runRetreatComms(
       loadRetreatCommContext(admin, eventId),
     ]);
     if (!ctx) continue;
+    // The ones sent as someone registers go from lib/retreat-registration-comms.ts.
     const comms = resolveRetreatComms((templates ?? []) as CommTemplateRow[], (rows ?? []) as RetreatCommRow[]).filter(
-      (c) => !c.disabled,
+      (c) => !c.disabled && !isInstantAnchor(c.content.anchor),
     );
     if (comms.length === 0) continue;
 

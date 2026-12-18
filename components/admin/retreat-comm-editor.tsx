@@ -9,6 +9,9 @@ import {
   COMM_ANCHORS,
   CONDITION_LABELS,
   describeTiming,
+  fixInstant,
+  INSTANT_ANCHORS,
+  isInstantAnchor,
   isMeetingAnchor,
   LEADERSHIP_ROLES,
   MEETING_ANCHORS,
@@ -76,8 +79,10 @@ export function CommEditor({
   const [tab, setTab] = useState<"write" | "preview">("write");
 
   const set = <K extends keyof CommContent>(key: K, value: CommContent[K]) => setC((prev) => ({ ...prev, [key]: value }));
-  const content: CommContent =
-    repeat && c.offset_minutes == null ? c : { ...c, repeat_every_days: null, repeat_until_days: null };
+  const content: CommContent = fixInstant(
+    repeat && c.offset_minutes == null ? c : { ...c, repeat_every_days: null, repeat_until_days: null },
+  );
+  const instant = isInstantAnchor(c.anchor);
   const roleKeys = useMemo(() => new Set(roles.map((r) => r.key)), [roles]);
   const problem = validateCommContent(content, roleKeys);
 
@@ -168,6 +173,16 @@ export function CommEditor({
           )}
         </fieldset>
 
+        {instant ? (
+          <div className="flex flex-col gap-1">
+            <p className="text-sm font-medium">To</p>
+            <p className="text-sm text-muted-foreground">
+              {c.anchor === "confirmed"
+                ? "The person whose registration was just confirmed (as they register, or when they pay to take a spot)."
+                : "The person who just joined the waitlist."}
+            </p>
+          </div>
+        ) : (
         <fieldset className="flex flex-col gap-2">
           <legend className="mb-1 text-sm font-medium">To (everyone ticked; each person gets one copy)</legend>
           <div className="grid gap-2 sm:grid-cols-2">
@@ -203,6 +218,7 @@ export function CommEditor({
             </Select>
           </div>
         </fieldset>
+        )}
 
         <fieldset className="flex flex-col gap-2">
           <legend className="mb-1 text-sm font-medium">When</legend>
@@ -226,16 +242,21 @@ export function CommEditor({
                 value={c.anchor}
                 onChange={(e) => {
                   const anchor = e.target.value as CommAnchor;
-                  setC((prev) => ({
-                    ...prev,
-                    anchor,
-                    direction: anchor === "registration" ? "after" : prev.direction,
-                    offset_minutes: isMeetingAnchor(anchor) ? prev.offset_minutes : null,
-                  }));
+                  if (isInstantAnchor(anchor)) setRepeat(false);
+                  setC((prev) =>
+                    fixInstant({
+                      ...prev,
+                      anchor,
+                      direction: anchor === "registration" ? "after" : prev.direction,
+                      offset_minutes: isMeetingAnchor(anchor) ? prev.offset_minutes : null,
+                      // Leaving "as someone registers": back to everyday choices.
+                      ...(isInstantAnchor(prev.anchor) && !isInstantAnchor(anchor) ? { catch_up: true } : {}),
+                    }),
+                  );
                 }}
               >
                 <optgroup label="The retreat">
-                  {COMM_ANCHORS.filter((a) => !isMeetingAnchor(a)).map((a) => (
+                  {COMM_ANCHORS.filter((a) => !isMeetingAnchor(a) && !isInstantAnchor(a)).map((a) => (
                     <option key={a} value={a}>
                       {ANCHOR_LABELS[a]}
                     </option>
@@ -248,9 +269,24 @@ export function CommEditor({
                     </option>
                   ))}
                 </optgroup>
+                <optgroup label="Right away, as someone registers">
+                  {INSTANT_ANCHORS.map((a) => (
+                    <option key={a} value={a}>
+                      {ANCHOR_LABELS[a]}
+                    </option>
+                  ))}
+                </optgroup>
               </Select>
             );
             const minutes = c.offset_minutes;
+            if (instant) {
+              return (
+                <div className="flex flex-wrap items-center gap-2 text-sm">
+                  <span>Right away, when</span>
+                  {anchorSelect}
+                </div>
+              );
+            }
             return (
               <>
                 {isMeetingAnchor(c.anchor) && (
@@ -318,6 +354,12 @@ export function CommEditor({
               </>
             );
           })()}
+          {instant ? (
+            <p className="text-xs text-muted-foreground">
+              Sent the moment it happens, to that person only. While automatic sending is off, or if this one would be held
+              (no sender, an empty field), the standard registration email goes instead so they still hear from us.
+            </p>
+          ) : (
           <p className="text-xs text-muted-foreground">
             {c.offset_minutes != null
               ? "Counted from the meeting's start time. If the meeting moves, it goes again for the new time, and it never goes once the meeting has started."
@@ -325,7 +367,8 @@ export function CommEditor({
                 ? "0 days means the day of the meeting. The time is the retreat's local time. It never goes once the meeting has started."
                 : "0 days means the same day. The time is the retreat's local time."}
           </p>
-          {c.offset_minutes == null && (
+          )}
+          {c.offset_minutes == null && !instant && (
             <label className="flex items-center gap-2 text-sm">
               <Checkbox
                 checked={repeat}
@@ -343,7 +386,7 @@ export function CommEditor({
               Repeat it
             </label>
           )}
-          {repeat && c.offset_minutes == null && (
+          {repeat && c.offset_minutes == null && !instant && (
             <div className="flex flex-wrap items-center gap-2 pl-6 text-sm">
               <span>every</span>
               <Input
@@ -364,6 +407,7 @@ export function CommEditor({
               <span>days {c.direction}</span>
             </div>
           )}
+          {!instant && (
           <label className="flex items-start gap-2 text-sm">
             <Checkbox className="mt-0.5" checked={c.catch_up} onCheckedChange={(v) => set("catch_up", v === true)} />
             <span>
@@ -373,6 +417,7 @@ export function CommEditor({
               </span>
             </span>
           </label>
+          )}
           {!problem && <p className="text-xs text-muted-foreground">Goes out {describeTiming(content)}.</p>}
         </fieldset>
 

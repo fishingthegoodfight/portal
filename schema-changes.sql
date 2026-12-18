@@ -28626,3 +28626,49 @@ create trigger rsvps_release_guest
   for each row execute function public.rsvps_release_guest();
 
 commit;
+
+-- =============================================================================
+-- 2026-12-18 — Registration emails move into retreat communications
+-- =============================================================================
+-- Two new timings for a communication, both tables: 'confirmed' (the moment
+-- someone's registration is confirmed: as they register, or when they pay to
+-- take a spot) and 'waitlisted' (the moment they join the waitlist). Sent
+-- straight away to that person only (lib/retreat-registration-comms.ts), not
+-- by the scheduler.
+-- Then the two registration emails as library templates, in the wording
+-- they had (skipped if a template of that name exists). While automatic
+-- sending is off, or if one would be held, the built-in email still goes.
+-- Existing tables, existing grants: no grant changes. RUN THIS BEFORE the
+-- code deploys.
+-- =============================================================================
+begin;
+
+alter table public.retreat_comm_templates drop constraint if exists retreat_comm_templates_anchor_check;
+alter table public.retreat_comm_templates add constraint retreat_comm_templates_anchor_check
+  check (anchor in ('start', 'end', 'balance_due', 'registration', 'leadership_briefing', 'team_briefing',
+                    'post_retreat_group', 'confirmed', 'waitlisted'));
+
+alter table public.retreat_comms drop constraint if exists retreat_comms_anchor_check;
+alter table public.retreat_comms add constraint retreat_comms_anchor_check
+  check (anchor in ('start', 'end', 'balance_due', 'registration', 'leadership_briefing', 'team_briefing',
+                    'post_retreat_group', 'confirmed', 'waitlisted'));
+
+insert into public.retreat_comm_templates
+  (name, channel, audiences, role_keys, condition, anchor, direction, offset_days, send_time,
+   repeat_every_days, repeat_until_days, catch_up, sender, subject, body)
+select v.name, 'email', array['participants'], '{}', null, v.anchor, 'after', 0, '09:00',
+       null, null, false, 'default', v.subject, v.body
+  from (values
+    ('Registration: confirmed', 'confirmed',
+     'You''re confirmed: {retreat_name}',
+     E'Hi {first_name},\n\n**You''re confirmed for {retreat_name} ({retreat_dates}). We''re glad you''re coming.**\n\n{if room_requested}We''ve got your request for your own room. We''ll email you once it''s been reviewed.\n\n{/if}Where we''re staying and fishing, and the links for any calls before the retreat, are on your retreat page.\n\n[See your retreat page]({retreat_link})\n\n{signature}'),
+    ('Registration: waitlist', 'waitlisted',
+     'You''re on the waitlist: {retreat_name}',
+     E'Hi {first_name},\n\n**{retreat_name} ({retreat_dates}) is full right now, so you''re on the waitlist. You haven''t been charged anything.**\n\nIf a spot opens up, we''ll email you an offer with a deadline to take it.\n\n{if room_requested}We''ve got your request for your own room. We''ll email you once it''s been reviewed.\n\n{/if}[See your place on the waitlist]({retreat_link})\n\n{signature}')
+  ) as v(name, anchor, subject, body)
+ where not exists (select 1 from public.retreat_comm_templates t where t.name = v.name);
+
+commit;
+
+-- Check (read-only). Expect 2 rows:
+--   select id, name, anchor from public.retreat_comm_templates where anchor in ('confirmed', 'waitlisted');

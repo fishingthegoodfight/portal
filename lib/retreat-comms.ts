@@ -25,6 +25,8 @@ export const COMM_ANCHORS = [
   "leadership_briefing",
   "team_briefing",
   "post_retreat_group",
+  "confirmed",
+  "waitlisted",
 ] as const;
 export type CommAnchor = (typeof COMM_ANCHORS)[number];
 export const ANCHOR_LABELS: Record<CommAnchor, string> = {
@@ -35,7 +37,34 @@ export const ANCHOR_LABELS: Record<CommAnchor, string> = {
   leadership_briefing: "the leadership team briefing",
   team_briefing: "the all-team briefing",
   post_retreat_group: "the post-retreat group",
+  confirmed: "someone's registration is confirmed",
+  waitlisted: "someone joins the waitlist",
 };
+
+/** The anchors that send the moment something happens to one person's
+ * registration (lib/retreat-registration-comms.ts), not on a schedule: to
+ * that person only, straight away. The scheduler leaves them alone. */
+export const INSTANT_ANCHORS = ["confirmed", "waitlisted"] as const;
+export type InstantAnchor = (typeof INSTANT_ANCHORS)[number];
+export const isInstantAnchor = (a: string): a is InstantAnchor => (INSTANT_ANCHORS as readonly string[]).includes(a);
+
+/** What an instant communication always is, whatever the editor sent:
+ * to the person it's about, straight away, once. */
+export function fixInstant(c: CommContent): CommContent {
+  if (!isInstantAnchor(c.anchor)) return c;
+  return {
+    ...c,
+    audiences: ["participants"],
+    role_keys: [],
+    condition: null,
+    direction: "after",
+    offset_days: 0,
+    offset_minutes: null,
+    repeat_every_days: null,
+    repeat_until_days: null,
+    catch_up: false,
+  };
+}
 
 /** The anchors that are one of a retreat's standard online meetings
  * (STANDARD_SESSIONS keys). A message counted from one can also be timed
@@ -195,6 +224,8 @@ function timelineRank(c: Pick<CommContent, "anchor" | "direction" | "offset_days
   // The meetings, roughly where they fall: the briefings the Monday before
   // the start, the group the Tuesday after the end.
   const base = {
+    confirmed: -2_000,
+    waitlisted: -1_000,
     registration: 0,
     balance_due: 1_000_000,
     leadership_briefing: 2_000_000 - 4 * 1440,
@@ -240,6 +271,7 @@ export function minutesLabel(total: number): string {
 /** "21 days before the retreat starts, at 9:00 AM; again every 2 days
  * until 16 days before". */
 export function describeTiming(c: CommContent): string {
+  if (isInstantAnchor(c.anchor)) return `right away, when ${ANCHOR_LABELS[c.anchor]}`;
   if (c.offset_minutes != null && isMeetingAnchor(c.anchor)) {
     return c.offset_minutes === 0
       ? `when ${ANCHOR_LABELS[c.anchor]} starts`
@@ -301,7 +333,7 @@ export function meetingStart(c: Pick<CommContent, "anchor">, anchors: RetreatAnc
  * each repeat). Null for a registration-anchored one (that's per person:
  * see sendTimesFrom). */
 export function sendTimes(c: CommContent, anchors: RetreatAnchors, timeZone: string): Date[] | null {
-  if (c.anchor === "registration") return null;
+  if (c.anchor === "registration" || isInstantAnchor(c.anchor)) return null;
   if (isMeetingAnchor(c.anchor)) {
     const at = meetingStart(c, anchors);
     if (!at) return [];
@@ -323,7 +355,12 @@ export function sendTimesFrom(c: CommContent, anchorDate: string, timeZone: stri
 }
 
 /** Its recipients in words: "Participants, Retreat Therapist". */
-export function describeRecipients(c: Pick<CommContent, "audiences" | "role_keys" | "condition">, roleNames: Map<string, string>): string {
+export function describeRecipients(
+  c: Pick<CommContent, "audiences" | "role_keys" | "condition" | "anchor">,
+  roleNames: Map<string, string>,
+): string {
+  if (c.anchor === "confirmed") return "The person whose registration was confirmed";
+  if (c.anchor === "waitlisted") return "The person who joined the waitlist";
   const groups = { participants: "Participants", volunteers: "All volunteers", leadership: "Leadership team" } as const;
   const parts = [...c.audiences.map((a) => groups[a]), ...c.role_keys.map((k) => roleNames.get(k) ?? k)];
   return parts.join(", ") + (c.condition ? ` (${c.condition === "precheck_not_done" ? "check-in not done" : "balance owed"})` : "");
@@ -342,6 +379,11 @@ export function validateCommContent(c: CommContent, roleKeys: Set<string>): stri
   if (c.role_keys.some((k) => !roleKeys.has(k))) return "One of the roles doesn't exist";
   if (!COMM_ANCHORS.includes(c.anchor)) return "Choose when it's counted from";
   if (c.anchor === "registration" && c.direction !== "after") return "Counted from registration, it can only go after";
+  if (isInstantAnchor(c.anchor)) {
+    const fixed = fixInstant(c);
+    const same = (Object.keys(fixed) as (keyof CommContent)[]).every((k) => JSON.stringify(fixed[k]) === JSON.stringify(c[k]));
+    if (!same) return "A message sent as someone registers goes to that person only, straight away";
+  }
   if (!Number.isInteger(c.offset_days) || c.offset_days < 0 || c.offset_days > 365) return "Days has to be a whole number from 0 to 365";
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(c.send_time)) return "Choose a time of day";
   if (c.offset_minutes != null) {
