@@ -1,16 +1,31 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 import {
   respondToAssignmentAction,
   setAssignmentContactSharingAction,
+  setSurveyNotServingAction,
   setSurveyContactSharingAction,
   submitSurveyAction,
 } from "@/lib/actions/retreat-volunteers";
 import { saveMyBioAction } from "@/lib/actions/my-bio";
 import { BioField } from "@/components/bio-editor";
+import { YourDetails } from "@/components/rsvp-form";
+import { RegistrationSectionField } from "@/components/registration-section-field";
+import { createClient } from "@/lib/supabase/client";
+import { missingDetailsFields, type DetailsCardKey } from "@/lib/core-profile";
+import {
+  collectSectionUpdates,
+  columnValuesFromProfile,
+  firstIncompleteSection,
+  incompleteSectionMessage,
+} from "@/lib/registration-sections";
+import { SMS_CONSENT_TEXT } from "@/lib/sms-consent";
+import { VOLUNTEER_PROFILE_SECTIONS } from "@/lib/volunteer-profile";
+import type { Chapter } from "@/lib/chapters";
 import { ProfilePhotoEditor } from "@/components/profile-photo-editor";
 import {
   BIO_MIN_CHARS,
@@ -61,18 +76,35 @@ type YesNo = boolean | null;
 /** The person answering, for "About you": their photo and saved bio. */
 export type SurveyAbout = { userId: string; name: string; initials: string; photoUrl: string | null; bio: string };
 
-/** The yearly regional survey: retreats, roles, how many, commitments, and
+/** Their profile, for "Your profile": what's on file, and their health form. */
+export type SurveyProfile = {
+  core: Record<DetailsCardKey, string>;
+  /** The profile sections' answers (lib/volunteer-profile.ts). */
+  fields: Record<string, string>;
+  chapters: Chapter[];
+  /** `current`: a form signed in the last 12 months. `href` starts a new one
+   * that comes back here. */
+  health: { current: boolean; signedLabel: string | null; href: string };
+};
+
+/** The yearly regional survey: retreats, roles, how many, commitments,
  * "About you" (bio and photo, required for Retreat Lead and Retreat
- * Therapist). `preview` (admins): checks the answers the same way, but
- * saves nothing (and there's no photo to add). */
+ * Therapist), and, when they're available for a retreat, whatever their
+ * profile is still missing plus a current health form
+ * (lib/volunteer-profile.ts). `preview` (admins): checks the answers the
+ * same way, but saves nothing (and there's no photo or profile). The
+ * answers are kept in this browser until they're sent, so the trip to the
+ * health form loses nothing. */
 export function RetreatSurveyForm({
   survey,
   about = null,
+  profile = null,
   preview = false,
   shareContact = null,
 }: {
   survey: MySurvey;
   about?: SurveyAbout | null;
+  profile?: SurveyProfile | null;
   preview?: boolean;
   /** Their answer to the roster question so far (null = not answered). */
   shareContact?: boolean | null;
@@ -81,7 +113,9 @@ export function RetreatSurveyForm({
   const r = survey.response;
   const [eventIds, setEventIds] = useState<number[]>(r?.available_event_ids.map(Number) ?? []);
   const [roleIds, setRoleIds] = useState<number[]>(r?.role_type_ids.map(Number) ?? []);
-  const [wanted, setWanted] = useState(r ? String(r.retreats_wanted) : "");
+  const [wanted, setWanted] = useState(r && !r.not_serving ? String(r.retreats_wanted) : "");
+  // They said they're not serving this year: that, until they choose to answer.
+  const [answering, setAnswering] = useState(!r?.not_serving);
   const [answers, setAnswers] = useState<Record<string, YesNo>>(r?.commitment_answers ?? {});
   const [briefings, setBriefings] = useState<BriefingAnswers>(r?.briefings ?? {});
   const [notes, setNotes] = useState(r?.notes ?? "");
@@ -90,6 +124,64 @@ export function RetreatSurveyForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+
+  // ---- Their profile: only what's missing, asked once ----
+  const [missingCore] = useState(() => (profile ? missingDetailsFields(profile.core) : []));
+  const [details, setDetails] = useState<Record<DetailsCardKey, string>>(
+    () => profile?.core ?? { first_name: "", last_name: "", phone: "", chapter: "" },
+  );
+  const [smsConsent, setSmsConsent] = useState(false);
+  const [savedFields, setSavedFields] = useState<Record<string, string>>(profile?.fields ?? {});
+  const [fieldValues, setFieldValues] = useState<Record<string, string>>(profile?.fields ?? {});
+  // The sections incomplete on arrival (the emergency contact only once the
+  // health form is done: it asks for the contacts itself).
+  const [askSections] = useState(() =>
+    profile
+      ? VOLUNTEER_PROFILE_SECTIONS.filter(
+          (sec) => firstIncompleteSection([sec], profile.fields) && (sec.id !== "emergency_contact" || profile.health.current),
+        )
+      : [],
+  );
+  const healthMissing = profile != null && !profile.health.current;
+
+  // The answers so far, kept in this browser until they're sent.
+  const draftKey = `retreat-survey-draft-${survey.id}`;
+  useEffect(() => {
+    if (preview) return;
+    try {
+      const d = JSON.parse(window.localStorage.getItem(draftKey) ?? "null") as {
+        eventIds?: number[];
+        roleIds?: number[];
+        wanted?: string;
+        answers?: Record<string, YesNo>;
+        briefings?: BriefingAnswers;
+        notes?: string;
+        share?: YesNo;
+      } | null;
+      if (!d) return;
+      /* eslint-disable react-hooks/set-state-in-effect -- restoring a saved draft once, after hydration */
+      if (Array.isArray(d.eventIds)) setEventIds(d.eventIds.filter((id) => survey.retreats.some((x) => x.id === id)));
+      if (Array.isArray(d.roleIds)) setRoleIds(d.roleIds.filter((id) => survey.roles.some((x) => x.id === id)));
+      if (typeof d.wanted === "string") setWanted(d.wanted);
+      if (d.answers) setAnswers(d.answers);
+      if (d.briefings) setBriefings(d.briefings);
+      if (typeof d.notes === "string") setNotes(d.notes);
+      if (d.share !== undefined) setShare(d.share);
+      /* eslint-enable react-hooks/set-state-in-effect */
+    } catch {
+      // Nothing saved, or unreadable: start from what's on file.
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on arrival
+  }, []);
+  const [touched, setTouched] = useState(false);
+  useEffect(() => {
+    if (preview || !touched) return;
+    try {
+      window.localStorage.setItem(draftKey, JSON.stringify({ eventIds, roleIds, wanted, answers, briefings, notes, share }));
+    } catch {
+      // Storage off (private browsing): nothing kept.
+    }
+  }, [preview, touched, draftKey, eventIds, roleIds, wanted, answers, briefings, notes, share]);
 
   const leader = survey.roles.some((x) => x.leadership && roleIds.includes(x.id));
   const roleKeys = survey.roles.filter((x) => roleIds.includes(x.id)).map((x) => x.key);
@@ -141,11 +233,55 @@ export function RetreatSurveyForm({
       setError("Retreat Lead and Retreat Therapist need a photo: add one under About you.");
       return;
     }
+    const profileNeeded = !preview && profile != null && eventIds.length > 0;
+    if (profileNeeded) {
+      if (missingCore.some((key) => !details[key].trim())) {
+        setError("Add your name, phone and home chapter under Your profile.");
+        return;
+      }
+      if (missingCore.includes("phone") && details.phone.replace(/\D/g, "").length !== 10) {
+        setError("Enter a 10-digit phone number under Your profile.");
+        return;
+      }
+      const incomplete = firstIncompleteSection(askSections, fieldValues);
+      if (incomplete) {
+        setError(incompleteSectionMessage(incomplete, fieldValues, " under Your profile."));
+        return;
+      }
+      if (healthMissing) {
+        setError("Complete your health form first (the button at the top). Your answers here are kept while you do.");
+        return;
+      }
+    }
     if (preview) {
       setSaved(true);
       return;
     }
     setBusy(true);
+    // What's missing from their profile, saved first, so the survey's check sees it.
+    if (profileNeeded) {
+      try {
+        const supabase = createClient();
+        const userId = about?.userId;
+        if (!userId) throw new Error("Please sign in again");
+        if (missingCore.length > 0) {
+          const update: Record<string, unknown> = Object.fromEntries(missingCore.map((key) => [key, details[key].trim()]));
+          if (smsConsent) Object.assign(update, { sms_consent: true, sms_consent_text: SMS_CONSENT_TEXT });
+          const { error: coreError } = await supabase.from("profiles").update(update).eq("id", userId);
+          if (coreError) throw coreError;
+        }
+        const updates = collectSectionUpdates(askSections, savedFields, fieldValues);
+        if (Object.keys(updates).length > 0) {
+          const { error: sectionsError } = await supabase.from("profiles").update(columnValuesFromProfile(updates)).eq("id", userId);
+          if (sectionsError) throw sectionsError;
+          setSavedFields({ ...fieldValues });
+        }
+      } catch (err) {
+        setBusy(false);
+        setError(`Couldn't save your profile: ${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
+    }
     // The bio lives on their profile: saved first, so the survey's check sees it.
     if (bio.trim() !== (about?.bio ?? "").trim()) {
       const saved = await saveMyBioAction(bio);
@@ -184,14 +320,81 @@ export function RetreatSurveyForm({
       setError(result.error);
       return;
     }
+    try {
+      window.localStorage.removeItem(draftKey);
+    } catch {
+      // Nothing to clear.
+    }
     setSaved(true);
     router.refresh();
   };
 
+  const notServing = async () => {
+    if (preview) {
+      setError(null);
+      setSaved(true);
+      return;
+    }
+    if (!window.confirm(`Tell us you can't serve on any retreats in ${survey.year}? You can change your mind until the survey closes.`)) return;
+    setBusy(true);
+    setError(null);
+    const result = await setSurveyNotServingAction(survey.id, true);
+    setBusy(false);
+    if (!result.ok) return setError(result.error);
+    try {
+      window.localStorage.removeItem(draftKey);
+    } catch {
+      // Nothing to clear.
+    }
+    router.refresh();
+  };
+
+  if (!answering) {
+    return (
+      <div className="flex flex-col gap-3 text-sm">
+        <p className="rounded-md border bg-muted/40 p-3">
+          {r?.not_serving_marked_by
+            ? `We've noted that you're not serving on any retreats in ${survey.year}.`
+            : `You've told us you're not serving on any retreats in ${survey.year}.`}{" "}
+          Thanks for letting us know. We&apos;ll ask again next year.
+        </p>
+        <div>
+          <Button type="button" variant="outline" onClick={() => setAnswering(true)}>
+            Changed your mind? Answer the survey
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <form className="flex flex-col gap-5" onSubmit={submit}>
+    <form className="flex flex-col gap-5" onSubmit={submit} onChange={() => setTouched(true)} onClick={() => setTouched(true)}>
       <p className="whitespace-pre-line text-sm">{survey.intro?.trim() || DEFAULT_SURVEY_INTRO}</p>
       {survey.answer_by && <p className="text-sm text-muted-foreground">Please answer by {formatCertDate(survey.answer_by)}.</p>}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border p-3 text-sm">
+        <span>Not able to serve this year?</span>
+        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={notServing}>
+          I can&apos;t serve on any retreats in {survey.year}
+        </Button>
+        <span className="w-full text-xs text-muted-foreground">One click, no need to fill in the rest. We&apos;ll ask again next year.</span>
+      </div>
+      {healthMissing && (
+        <div className="flex flex-col gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm">
+          <p>
+            <span className="font-medium">To serve on a retreat, we need your health form</span>
+            {profile.health.signedLabel
+              ? ` (your last one, signed ${profile.health.signedLabel}, is more than a year old).`
+              : "."}{" "}
+            It takes about ten minutes, only trained staff see it, and it covers a year of retreats. It also asks for
+            your emergency contacts. Your answers here are kept while you do it, and you&apos;ll come straight back.
+          </p>
+          <div>
+            <Button asChild size="sm">
+              <Link href={profile.health.href}>Start your health form</Link>
+            </Button>
+          </div>
+        </div>
+      )}
 
       <fieldset className="flex flex-col gap-2">
         <legend className="mb-1 text-sm font-medium">Which retreats are you available for?</legend>
@@ -336,6 +539,38 @@ export function RetreatSurveyForm({
           )}
         </div>
       </fieldset>
+
+      {profile && !preview && eventIds.length > 0 && (missingCore.length > 0 || askSections.length > 0) && (
+        <fieldset className="flex flex-col gap-4 rounded-md border p-3">
+          <legend className="px-1 text-sm font-medium">Your profile</legend>
+          <p className="text-sm text-muted-foreground">
+            Everyone on a retreat team gives us what participants do. Just what&apos;s missing from your profile, saved
+            there when you send your answers.
+          </p>
+          {missingCore.length > 0 && (
+            <YourDetails
+              missing={missingCore}
+              values={details}
+              onChange={(key, value) => setDetails((prev) => ({ ...prev, [key]: value }))}
+              chapters={profile.chapters}
+              smsConsent={smsConsent}
+              onSmsConsentChange={setSmsConsent}
+            />
+          )}
+          {askSections.map((section) => (
+            <RegistrationSectionField
+              key={section.id}
+              section={section}
+              profileFields={savedFields}
+              fieldValues={fieldValues}
+              onChange={(key, value) => setFieldValues((prev) => ({ ...prev, [key]: value }))}
+              editProfileHref="/protected/profile?return_to=%2Fprotected%2Fvolunteer%2Fretreats"
+              editing={false}
+              onStopEditing={() => {}}
+            />
+          ))}
+        </fieldset>
+      )}
 
       {eventIds.length > 0 && (
         <fieldset className="flex flex-col gap-1.5 rounded-md border p-3">

@@ -45,6 +45,8 @@ export type BoardPerson = {
     wanted: number;
     saidNoTo: string[];
     notes: string | null;
+    /** Told us (or an admin marked) they're not serving on any retreat this year. */
+    notServing: boolean;
   } | null;
   /** role type id → active approval id */
   approvals: Record<number, number>;
@@ -157,7 +159,11 @@ export function AssignmentBoard({
                 <li key={p.id} className="flex flex-wrap items-center gap-2">
                   <span className="font-medium">{p.name}</span>
                   <span className="text-muted-foreground">{p.chapter ?? "No chapter"}</span>
-                  {p.response && !p.response.availableHere && <Badge variant="outline">Didn&apos;t list this retreat</Badge>}
+                  {p.response?.notServing ? (
+                    <Badge variant="outline">Not serving this year</Badge>
+                  ) : (
+                    p.response && !p.response.availableHere && <Badge variant="outline">Didn&apos;t list this retreat</Badge>
+                  )}
                   <Button
                     size="sm"
                     variant="outline"
@@ -323,7 +329,9 @@ function PersonRow({
           {p.response && p.response.saidNoTo.length > 0 && (
             <span className="text-amber-700 dark:text-amber-400">Said no to: {p.response.saidNoTo.join(", ")}</span>
           )}
-          {p.response && !p.response.availableHere && (
+          {p.response?.notServing ? (
+            <span className="text-amber-700 dark:text-amber-400">Not serving on any retreat this year ({p.response.surveyRegion} survey)</span>
+          ) : p.response && !p.response.availableHere && (
             <span className="text-amber-700 dark:text-amber-400">Didn&apos;t list this retreat on the {p.response.surveyRegion} survey</span>
           )}
           {role?.requiresCert && !p.certCurrent && (

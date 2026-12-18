@@ -1,6 +1,9 @@
 "use server";
 
 import { createClient } from "@/lib/supabase/server";
+import { loadMyHealthHistoryList } from "@/lib/health-access";
+import { healthFormCoversUntil } from "@/lib/health-requirements";
+import { volunteerProfileFields, volunteerProfileProblems } from "@/lib/volunteer-profile";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { requireAdmin } from "@/lib/admin/require-admin";
 import {
@@ -331,6 +334,20 @@ export type SurveyAnswerInput = {
 
 export async function submitSurveyAction(input: SurveyAnswerInput): Promise<Result> {
   const supabase = await createClient();
+  // Available for a retreat: their profile and health form have to be
+  // complete first (the form asks for what's missing and saves it before this).
+  if (input.eventIds.length > 0) {
+    const { data: auth } = await supabase.auth.getClaims();
+    if (!auth?.claims) return fail("Please sign in again");
+    const [{ data: profile }, forms] = await Promise.all([
+      supabase.from("profiles").select("*").eq("id", auth.claims.sub as string).maybeSingle(),
+      loadMyHealthHistoryList(supabase),
+    ]);
+    const latest = forms[0] ?? null;
+    const current = latest != null && healthFormCoversUntil(latest.signedAt).getTime() > Date.now();
+    const problems = volunteerProfileProblems(profile, volunteerProfileFields(profile), current);
+    if (problems.length > 0) return fail(problems.join(" "));
+  }
   const { error } = await supabase.rpc("submit_retreat_volunteer_survey", {
     p_survey_id: input.surveyId,
     p_event_ids: input.eventIds,
@@ -365,6 +382,20 @@ export async function respondToAssignmentAction(
     }
   }
   return { ok: true, data: { status: result.status, rosterProblem: result.roster_problem } };
+}
+
+/** "Not serving on any retreat this year" (or, false, take it back), on
+ * this survey and the year's others they're on. For themselves (no
+ * `userId`), or an admin for someone else. */
+export async function setSurveyNotServingAction(surveyId: number, notServing: boolean, userId?: string): Promise<Result> {
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("set_retreat_survey_not_serving", {
+    p_survey_id: surveyId,
+    p_not_serving: notServing,
+    p_user_id: userId ?? null,
+  });
+  if (error) return fail(error.message);
+  return { ok: true, data: null };
 }
 
 /** Their answer to the survey's roster question: applies to their

@@ -220,6 +220,10 @@ export type SurveyAnswers = {
   notes: string | null;
   submitted_at: string;
   updated_at: string;
+  /** "Not serving on any retreat this year": no retreats, no roles. */
+  not_serving?: boolean;
+  /** The admin who marked it; null when they said so themselves. */
+  not_serving_marked_by?: string | null;
 };
 
 /** A retreat's year, in its own time zone. */

@@ -28672,3 +28672,141 @@ commit;
 
 -- Check (read-only). Expect 2 rows:
 --   select id, name, anchor from public.retreat_comm_templates where anchor in ('confirmed', 'waitlisted');
+
+-- =============================================================================
+-- 2026-12-18 — Retreat volunteer survey: "Not serving this year"
+-- =============================================================================
+-- A volunteer can answer a survey with one button: not serving on any
+-- retreat this year. An admin can mark it for them. Either way it's an
+-- answer (retreat_volunteer_survey_responses.not_serving, no retreats, no
+-- roles, 0 wanted) on every survey of that year they're on, so they're off
+-- the "no answer" list and out of the running, but still listed (next
+-- year's surveys don't carry it over). not_serving_marked_by: the admin who
+-- marked it (null when they said so themselves).
+--
+-- Only set_retreat_survey_not_serving() sets the flag: it marks its writes
+-- with a transaction-local setting, and a trigger clears the flag on every
+-- other write. So answering the survey normally (submit_retreat_volunteer_survey,
+-- unchanged) puts them back in the running.
+-- Existing table, existing grants: the new columns are covered by its
+-- table-level grants. RUN THIS BEFORE the code deploys.
+-- =============================================================================
+begin;
+
+alter table public.retreat_volunteer_survey_responses
+  add column if not exists not_serving boolean not null default false,
+  add column if not exists not_serving_marked_by uuid references public.profiles(id) on delete set null;
+
+create or replace function public.retreat_survey_responses_not_serving_guard()
+returns trigger
+language plpgsql
+set search_path to 'public'
+as $function$
+begin
+  if coalesce(current_setting('ftgf.survey_not_serving', true), '') <> 'on' then
+    new.not_serving := false;
+    new.not_serving_marked_by := null;
+  end if;
+  return new;
+end $function$;
+
+drop trigger if exists retreat_survey_responses_not_serving_guard on public.retreat_volunteer_survey_responses;
+create trigger retreat_survey_responses_not_serving_guard
+  before insert or update on public.retreat_volunteer_survey_responses
+  for each row execute function public.retreat_survey_responses_not_serving_guard();
+
+-- Mark (or, p_not_serving false, take back) "not serving this year" on this
+-- survey and every other survey of its year the person is on. For
+-- themselves (p_user_id null): only while the survey is open, and only
+-- their open surveys. An admin for anyone (p_user_id), open or not.
+-- Taking it back removes those not-serving answers (a real answer stays).
+create or replace function public.set_retreat_survey_not_serving(
+  p_survey_id bigint,
+  p_not_serving boolean,
+  p_user_id uuid default null
+)
+returns void
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_caller uuid := auth.uid();
+  v_uid uuid;
+  v_by_admin boolean := false;
+  s public.retreat_volunteer_surveys;
+  t record;
+begin
+  if v_caller is null then
+    raise exception 'Not signed in' using errcode = '42501';
+  end if;
+  if p_user_id is not null and p_user_id <> v_caller then
+    if not public.is_admin() then
+      raise exception 'Admins only' using errcode = '42501';
+    end if;
+    v_uid := p_user_id;
+    v_by_admin := true;
+  else
+    v_uid := v_caller;
+  end if;
+
+  select * into s from public.retreat_volunteer_surveys where id = p_survey_id;
+  if not found then
+    raise exception 'That survey wasn''t found' using errcode = 'P0002';
+  end if;
+  if not v_by_admin then
+    if s.opened_at is null then
+      raise exception 'That survey isn''t open' using errcode = 'P0001';
+    end if;
+    if s.closed_at is not null then
+      raise exception 'This survey has closed. Contact us if your availability has changed.' using errcode = 'P0001';
+    end if;
+    if v_uid not in (select public.retreat_survey_recipient_ids(p_survey_id)) then
+      raise exception 'This survey isn''t one of yours' using errcode = '42501';
+    end if;
+  end if;
+
+  perform set_config('ftgf.survey_not_serving', 'on', true);
+  for t in
+    select x.id from public.retreat_volunteer_surveys x
+     where x.year = s.year
+       and (x.id = p_survey_id
+            or (v_uid in (select public.retreat_survey_recipient_ids(x.id))
+                and (v_by_admin or (x.opened_at is not null and x.closed_at is null))))
+  loop
+    if p_not_serving then
+      insert into public.retreat_volunteer_survey_responses as r (
+        survey_id, user_id, available_event_ids, role_type_ids, retreats_wanted,
+        commitment_answers, briefings, notes, submitted_at, updated_at, not_serving, not_serving_marked_by
+      ) values (
+        t.id, v_uid, '{}', '{}', 0, '{}'::jsonb, '{}'::jsonb, null, now(), now(), true,
+        case when v_by_admin then v_caller end
+      )
+      on conflict (survey_id, user_id) do update set
+        available_event_ids = '{}',
+        role_type_ids = '{}',
+        retreats_wanted = 0,
+        commitment_answers = '{}'::jsonb,
+        briefings = '{}'::jsonb,
+        submitted_at = now(),
+        updated_at = now(),
+        not_serving = true,
+        not_serving_marked_by = excluded.not_serving_marked_by;
+    else
+      delete from public.retreat_volunteer_survey_responses
+       where survey_id = t.id and user_id = v_uid and not_serving;
+    end if;
+  end loop;
+  perform set_config('ftgf.survey_not_serving', '', true);
+end $function$;
+
+revoke all on function public.set_retreat_survey_not_serving(bigint, boolean, uuid) from public, anon;
+grant execute on function public.set_retreat_survey_not_serving(bigint, boolean, uuid) to authenticated;
+
+commit;
+
+-- Check (read-only). Expect 2 rows (the columns), then 1 (the trigger):
+--   select column_name from information_schema.columns
+--    where table_schema = 'public' and table_name = 'retreat_volunteer_survey_responses'
+--      and column_name in ('not_serving', 'not_serving_marked_by');
+--   select tgname from pg_trigger where tgname = 'retreat_survey_responses_not_serving_guard';

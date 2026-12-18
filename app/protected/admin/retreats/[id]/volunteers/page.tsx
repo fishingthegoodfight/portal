@@ -189,6 +189,7 @@ async function AssignLoader({ params }: { params: Promise<{ id: string }> }) {
                 ...briefingsDeclined(response.briefings, eventId),
               ],
               notes: response.notes,
+              notServing: Boolean(response.not_serving),
             }
           : null,
         approvals: Object.fromEntries([...approvalMap.entries()].filter(([rid]) => retreatRoleIds.has(rid))),

@@ -103,6 +103,10 @@ async function SurveyLoader({ params }: { params: Promise<{ surveyId: string }> 
   const roleName = new Map(roles.map((r) => [r.id, r.name]));
   const surveyRoles = roles.filter((r) => !(SURVEY_EXCLUDED_ROLE_KEYS as readonly string[]).includes(r.key));
 
+  // Not serving this year: they said so, or an admin marked it.
+  const notServingBy = new Map<string, "self" | "admin">(
+    answers.filter((a) => a.not_serving).map((a) => [a.user_id, a.not_serving_marked_by ? "admin" : "self"]),
+  );
   const listed: SurveyPerson[] = people
     .map((p) => {
       const prof = profiles.get(p.user_id);
@@ -114,6 +118,7 @@ async function SurveyLoader({ params }: { params: Promise<{ surveyId: string }> 
         source: p.source,
         invitedAt: p.invited_at,
         answered: p.answered,
+        notServing: notServingBy.get(p.user_id) ?? null,
       };
     })
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -131,7 +136,11 @@ async function SurveyLoader({ params }: { params: Promise<{ surveyId: string }> 
     .sort((a, b) => a.name.localeCompare(b.name));
   const unsent = people.filter((p) => !p.invited_at).length;
 
-  const sortedAnswers = [...answers].sort((a, b) => personName(profiles.get(a.user_id)).localeCompare(personName(profiles.get(b.user_id))));
+  const notServingNames = answers
+    .filter((a) => a.not_serving)
+    .map((a) => personName(profiles.get(a.user_id)))
+    .sort((a, b) => a.localeCompare(b));
+  const sortedAnswers = [...answers].filter((a) => !a.not_serving).sort((a, b) => personName(profiles.get(a.user_id)).localeCompare(personName(profiles.get(b.user_id))));
 
   return (
     <div className="flex flex-col gap-6">
@@ -152,6 +161,7 @@ async function SurveyLoader({ params }: { params: Promise<{ surveyId: string }> 
           <CardTitle>Sending</CardTitle>
           <CardDescription>
             {people.length} on the list · {people.length - unsent} sent · {answers.length} answered
+            {notServingNames.length > 0 ? ` (${notServingNames.length} not serving this year)` : ""}
             {s.answer_by ? ` · answer by ${formatCertDate(s.answer_by)}` : ""}
           </CardDescription>
         </CardHeader>
@@ -205,7 +215,9 @@ async function SurveyLoader({ params }: { params: Promise<{ surveyId: string }> 
           <CardTitle>Who gets it ({people.length})</CardTitle>
           <CardDescription>
             Approved volunteers with a retreat role whose home chapter is in {region}, plus anyone you add. Approve people for
-            retreat roles on their page, or when adding them here.
+            retreat roles on their page, or when adding them here. &ldquo;Not serving this year&rdquo; counts as their answer
+            for every {s.year} survey they&apos;re on and keeps them out of the running, but still listed: next year&apos;s
+            survey asks them again. &ldquo;Take off the list&rdquo; stops this survey reaching them at all.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
@@ -235,8 +247,13 @@ async function SurveyLoader({ params }: { params: Promise<{ surveyId: string }> 
           </CardDescription>
         </CardHeader>
         <CardContent>
-          {answers.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No answers yet.</p>
+          {notServingNames.length > 0 && (
+            <p className="mb-3 text-sm">
+              <span className="font-medium">Not serving this year ({notServingNames.length}):</span> {notServingNames.join(", ")}
+            </p>
+          )}
+          {sortedAnswers.length === 0 ? (
+            <p className="text-sm text-muted-foreground">{answers.length === 0 ? "No answers yet." : "No other answers yet."}</p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">

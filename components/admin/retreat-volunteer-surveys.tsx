@@ -11,6 +11,7 @@ import {
   sendAssignmentEmailsAction,
   sendSurveyAction,
   setSurveyClosedAction,
+  setSurveyNotServingAction,
   setSurveyPersonAction,
   type Result,
   type SurveyFields,
@@ -388,6 +389,9 @@ export type SurveyPerson = {
   source: "auto" | "added";
   invitedAt: string | null;
   answered: boolean;
+  /** Not serving on any retreat this year: "self" (they said so), "admin"
+   * (marked by hand), or null. */
+  notServing: "self" | "admin" | null;
 };
 
 export type VolunteerOption = {
@@ -493,7 +497,11 @@ export function SurveyPeopleList({
                 </a>
                 <span className="text-muted-foreground">{p.chapter ?? "No chapter"}</span>
                 {!p.inRegion && <Badge variant="outline">Added</Badge>}
-                {p.answered ? (
+                {p.notServing ? (
+                  <Badge variant="outline">
+                    Not serving this year{p.notServing === "admin" ? " (marked by an admin)" : ""}
+                  </Badge>
+                ) : p.answered ? (
                   <Badge variant="secondary">Answered</Badge>
                 ) : p.invitedAt ? (
                   <Badge variant="outline">Sent, no answer</Badge>
@@ -501,14 +509,47 @@ export function SurveyPeopleList({
                   <Badge variant="outline">Not sent yet</Badge>
                 )}
               </span>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={busy}
-                onClick={() => run(() => setSurveyPersonAction(surveyId, p.id, false))}
-              >
-                Take off the list
-              </Button>
+              <span className="flex flex-wrap gap-1">
+                {p.notServing ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() =>
+                      run(async () => {
+                        const r = await setSurveyNotServingAction(surveyId, false, p.id);
+                        return r.ok ? { ...r, notice: `${p.name} is back in the running.` } : r;
+                      })
+                    }
+                  >
+                    Undo not serving
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => {
+                      const replaces = p.answered ? " This replaces the answers they gave." : "";
+                      if (!window.confirm(`Mark ${p.name} as not serving on any retreats this year?${replaces}`)) return;
+                      run(async () => {
+                        const r = await setSurveyNotServingAction(surveyId, true, p.id);
+                        return r.ok ? { ...r, notice: `${p.name}: not serving this year.` } : r;
+                      });
+                    }}
+                  >
+                    Not serving this year
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => run(() => setSurveyPersonAction(surveyId, p.id, false))}
+                >
+                  Take off the list
+                </Button>
+              </span>
             </li>
           ))}
         </ul>

@@ -10,7 +10,12 @@ import {
   type MyAssignment,
   type MySurvey,
   type SurveyAbout,
+  type SurveyProfile,
 } from "@/components/retreat-volunteer-forms";
+import { homeChapterOption, loadChapters } from "@/lib/chapters";
+import { loadMyHealthHistoryList } from "@/lib/health-access";
+import { formatHealthDate, healthFormCoversUntil } from "@/lib/health-requirements";
+import { volunteerProfileFields } from "@/lib/volunteer-profile";
 import { initialsOf, loadPhotoUrls } from "@/lib/profile-photos";
 import { retreatDateLabel } from "@/lib/retreat-volunteers";
 
@@ -29,15 +34,20 @@ async function MyRetreatsLoader() {
     photos,
     { data: therapistRetreats },
     { data: sharingData },
+    chapters,
+    forms,
   ] = await Promise.all([
     supabase.rpc("my_retreat_volunteer_surveys"),
     supabase.rpc("my_retreat_assignments"),
-    supabase.from("profiles").select("first_name, last_name, email, bio").eq("id", userId).maybeSingle(),
+    supabase.from("profiles").select("*").eq("id", userId).maybeSingle(),
     loadPhotoUrls(supabase, [userId]),
     // Retreats they're the confirmed therapist for: the check-ins to review.
     supabase.rpc("my_therapist_retreats"),
     // Their retreat-roster answers: per survey, and per assignment.
     supabase.rpc("my_contact_sharing"),
+    loadChapters(supabase),
+    // Their health forms (dates only): the survey needs one from the last 12 months.
+    loadMyHealthHistoryList(supabase),
   ]);
   const sharing = (sharingData ?? { surveys: {}, assignments: {} }) as {
     surveys: Record<string, boolean | null>;
@@ -57,6 +67,24 @@ async function MyRetreatsLoader() {
     initials: initialsOf(me?.first_name ?? null, me?.last_name ?? null, name || (me?.email ?? "")),
     photoUrl: photos.get(userId) ?? null,
     bio: (me?.bio as string | null) ?? "",
+  };
+  const latestForm = forms[0] ?? null;
+  // eslint-disable-next-line react-hooks/purity -- Server Component: renders once per request.
+  const healthCurrent = latestForm != null && healthFormCoversUntil(latestForm.signedAt).getTime() > Date.now();
+  const profile: SurveyProfile = {
+    core: {
+      first_name: (me?.first_name as string | null) ?? "",
+      last_name: (me?.last_name as string | null) ?? "",
+      phone: (me?.phone as string | null) ?? "",
+      chapter: homeChapterOption(me?.chapter as string | null, chapters),
+    },
+    fields: volunteerProfileFields(me),
+    chapters,
+    health: {
+      current: healthCurrent,
+      signedLabel: latestForm ? formatHealthDate(latestForm.signedAt) : null,
+      href: `/protected/profile/medical/new?next=${encodeURIComponent("/protected/volunteer/retreats")}`,
+    },
   };
   if (surveysError || assignmentsError) {
     return <p className="text-sm text-red-500">Couldn&apos;t load your retreats: {(surveysError ?? assignmentsError)!.message}</p>;
@@ -120,10 +148,17 @@ async function MyRetreatsLoader() {
             <CardTitle>
               {s.year} {s.region} retreats: your availability
             </CardTitle>
-            {s.response && <CardDescription>You&apos;ve answered. You can change your answers until the survey closes.</CardDescription>}
+            {s.response && !s.response.not_serving && (
+              <CardDescription>You&apos;ve answered. You can change your answers until the survey closes.</CardDescription>
+            )}
           </CardHeader>
           <CardContent>
-            <RetreatSurveyForm survey={s} about={about} shareContact={sharing.surveys[String(s.id)] ?? null} />
+            <RetreatSurveyForm
+              survey={s}
+              about={about}
+              profile={profile}
+              shareContact={sharing.surveys[String(s.id)] ?? null}
+            />
           </CardContent>
         </Card>
       ))}
