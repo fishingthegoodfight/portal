@@ -6,7 +6,8 @@ import { createClient } from "@/lib/supabase/server";
 import { Badge } from "@/components/ui/badge";
 import { ChapterTag } from "@/components/chapter-tag";
 import { ChapterFilterPills, FilterPill, filterHref } from "@/components/filter-pills";
-import { EventsEmbedCode } from "@/components/admin/events-embed-code";
+import { loadPublicRegionsAndChapters } from "@/lib/public-events";
+import { EventsEmbedCode, RetreatsEmbedCode } from "@/components/admin/events-embed-code";
 import { CopyEventButton, PostedToggle } from "@/components/admin/marketing-row-controls";
 import {
   chapterFilterOptions,
@@ -351,7 +352,13 @@ function MarketingRow({
 async function EmbedCodeLoader() {
   const chapters = await loadChapters(await createClient());
   const labels = [...new Set(chapters.map((c) => (isVirtualChapter(c.name) ? "Virtual" : c.name)))];
-  return <EventsEmbedCode siteUrl={getSiteUrl()} chapters={labels} />;
+  const { regions } = await loadPublicRegionsAndChapters();
+  return (
+    <div className="flex flex-col gap-3">
+      <EventsEmbedCode siteUrl={getSiteUrl()} chapters={labels} />
+      <RetreatsEmbedCode siteUrl={getSiteUrl()} regions={regions.map((r) => ({ id: r.id, name: r.name }))} />
+    </div>
+  );
 }
 
 /**
