@@ -3,8 +3,8 @@ import { Suspense } from "react";
 
 import { createClient } from "@/lib/supabase/server";
 import { loadVerifyList } from "@/lib/therapist-access";
-import { formatDateInZone } from "@/lib/format-date";
-import { ONBOARDING_STATUS_LABELS } from "@/lib/therapy-support";
+import { addDays, formatDateInZone, todayInZone } from "@/lib/format-date";
+import { formatPlainDate, ONBOARDING_STATUS_LABELS } from "@/lib/therapy-support";
 import { AdminInviteForm, CancelInviteButton, InviteOneButton } from "@/components/admin/therapist-verify";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -19,6 +19,8 @@ async function VerifyLoader() {
   const list = await loadVerifyList(supabase);
   if (!list) return <p className="text-sm text-red-500">Couldn&apos;t load therapists.</p>;
   const toVerify = list.therapists.filter((t) => t.status === "submitted").length;
+  // Licenses expiring within 60 days.
+  const soon = addDays(todayInZone("America/Denver"), 60);
 
   return (
     <div className="flex flex-col gap-6">
@@ -53,6 +55,11 @@ async function VerifyLoader() {
                       {t.listed && !t.listed_now && t.status === "verified" && <Badge variant="outline">Listing stale</Badge>}
                       {t.accepts_scholarship && <Badge variant="outline">Scholarship</Badge>}
                       {t.accepts_scholarship && !t.w9_received && <Badge variant="outline">W-9 pending</Badge>}
+                      {t.check_due && <Badge variant="outline">License check due</Badge>}
+                      {t.license_lapsed_on && t.status !== "verified" && <Badge variant="outline">License expired</Badge>}
+                      {t.status === "verified" && t.license_expires_on && t.license_expires_on <= soon && (
+                        <Badge variant="outline">License expires {formatPlainDate(t.license_expires_on)}</Badge>
+                      )}
                       <Badge variant={t.status === "submitted" ? "default" : "secondary"}>{ONBOARDING_STATUS_LABELS[t.status]}</Badge>
                     </span>
                   </Link>

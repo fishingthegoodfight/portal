@@ -4,7 +4,7 @@ import { Suspense } from "react";
 
 import { createClient } from "@/lib/supabase/server";
 import { loadVerifyTherapist } from "@/lib/therapist-access";
-import { formatDateInZone } from "@/lib/format-date";
+import { addDays, dateInZone, formatDateInZone, todayInZone } from "@/lib/format-date";
 import {
   ACCEPTING_LABELS,
   APPROACHES,
@@ -19,7 +19,7 @@ import {
 import { formatPlainDate, ONBOARDING_STATUS_LABELS } from "@/lib/therapy-support";
 import { SCHOLARSHIP_TERMS_VERSION } from "@/lib/therapy-terms";
 import { US_STATE_NAMES } from "@/lib/us-states";
-import { VerifyDecisionPanel } from "@/components/admin/therapist-verify";
+import { LicenseCheckForm, VerifyDecisionPanel } from "@/components/admin/therapist-verify";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
@@ -99,9 +99,24 @@ async function TherapistLoader({ params }: { params: Promise<{ id: string }> }) 
           )}
           <dl className="flex flex-col gap-2">
             <Row label="Attested in good standing" value={t.license_attested_at && date(t.license_attested_at)} />
+            <Row
+              label="FTGF's last license check"
+              value={
+                t.license_checked_at
+                  ? `${date(t.license_checked_at)}${
+                      dateInZone(new Date(t.license_checked_at), ZONE) < addDays(todayInZone(ZONE), -365) ? " (yearly check due)" : ""
+                    }`
+                  : t.onboarding_status === "verified"
+                    ? "Not yet (yearly check due)"
+                    : null
+              }
+            />
+            <Row label="License lapsed" value={t.license_lapsed_on && `${formatPlainDate(t.license_lapsed_on)}: no sessions after this until verified again`} />
+            <Row label="Made inactive automatically" value={t.auto_inactive_at && date(t.auto_inactive_at)} />
             <Row label="Verified" value={t.verified_at && `${date(t.verified_at)}${t.verified_by_name ? ` by ${t.verified_by_name}` : ""}`} />
             <Row label="Note to them" value={t.verification_note && <span className="whitespace-pre-line">{t.verification_note}</span>} />
           </dl>
+          <LicenseCheckForm therapistId={t.id} licenses={t.licenses} />
           <VerifyDecisionPanel therapistId={t.id} status={t.onboarding_status} />
         </CardContent>
       </Card>
@@ -158,7 +173,14 @@ async function TherapistLoader({ params }: { params: Promise<{ id: string }> }) 
               />
               <Row label="Payment notices to" value={t.payment_email} />
               <Row label="Paid by" value={t.payment_method && PAYMENT_METHOD_CHOICES[t.payment_method]} />
-              <Row label="Liability insurance" value={yesNo(t.liability_insurance)} />
+              <Row
+                label="Liability insurance"
+                value={
+                  t.liability_insurance
+                    ? `Yes${t.liability_expires_on ? `, ends ${formatPlainDate(t.liability_expires_on)}` : ", no end date given"}`
+                    : yesNo(t.liability_insurance)
+                }
+              />
               <Row
                 label="W-9"
                 value={t.w9_received ? "On file (Therapy Support managers can open it)" : "Not on file: they need to upload one"}

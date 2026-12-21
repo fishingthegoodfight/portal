@@ -6,7 +6,7 @@ import { X } from "lucide-react";
 
 import { deleteTherapistSessionAction, logSessionAction, respondToClientAction } from "@/lib/actions/therapist";
 import type { TherapistClient } from "@/lib/therapist-directory";
-import { formatDateInZone } from "@/lib/format-date";
+import { addDays, formatDateInZone } from "@/lib/format-date";
 import {
   formatCents,
   formatPlainDate,
@@ -116,7 +116,7 @@ function LogSession({ client, today }: { client: TherapistClient; today: string 
       <div className="flex flex-wrap items-end gap-3">
         <div className="grid gap-1.5">
           <Label htmlFor={`date_${client.request_id}`}>Date</Label>
-          <Input id={`date_${client.request_id}`} type="date" max={today} value={date} onChange={(e) => setDate(e.target.value)} className="w-40" />
+          <Input id={`date_${client.request_id}`} type="date" min={addDays(today, -60)} max={today} value={date} onChange={(e) => setDate(e.target.value)} className="w-40" />
         </div>
         <div className="flex gap-2">
           {(["attended", "no_show"] as const).map((k) => (
@@ -310,7 +310,25 @@ export function TherapistClients({ clients, today }: { clients: TherapistClient[
                 </p>
               )}
               <Sessions client={c} />
-              {c.status === "approved" && <LogSession client={c} today={today} />}
+              {c.status === "approved" && c.release_withdrawn && (
+                <p className="text-sm text-amber-700 dark:text-amber-400">
+                  He has withdrawn his release, so sessions can&apos;t be shared with FTGF (or logged here) unless he
+                  signs it again. Please don&apos;t send FTGF anything about him in the meantime.
+                </p>
+              )}
+              {c.status === "approved" && !c.release_withdrawn && !c.release_usable && c.release_ends_on && (
+                <p className="text-sm text-amber-700 dark:text-amber-400">
+                  His release ended on {formatPlainDate(c.release_ends_on)}. Sessions can be logged again once he signs a
+                  new one (we&apos;ve asked him to).
+                </p>
+              )}
+              {c.status === "approved" && c.release_usable && c.release_ends_on && (
+                <p className="text-xs text-muted-foreground">
+                  His release lets you share session dates with FTGF until {formatPlainDate(c.release_ends_on)}. Sessions
+                  more than 60 days old can&apos;t be logged here: write to FTGF for those.
+                </p>
+              )}
+              {c.status === "approved" && c.release_usable && <LogSession client={c} today={today} />}
             </>
           )}
         </li>

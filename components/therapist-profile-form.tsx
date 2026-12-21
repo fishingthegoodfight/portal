@@ -170,6 +170,10 @@ export function TherapistProfileForm({
       setError("Professional liability insurance is required to see FTGF scholarship clients.");
       return;
     }
+    if (f.accepts_scholarship && !f.liability_expires_on) {
+      setError("Add the date your liability insurance policy ends.");
+      return;
+    }
     // Scholarship clients need a W-9 on file: upload it first, then save.
     if (f.accepts_scholarship && !w9File && !w9OnFile) {
       setError("Upload your completed, signed W-9 to see FTGF scholarship clients.");
@@ -201,6 +205,8 @@ export function TherapistProfileForm({
   };
 
   const focusFull = f.focus_areas.length >= MAX_FOCUS_AREAS;
+  // For the date pickers' minimum: dates that have passed aren't accepted.
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Denver" });
 
   return (
     <form onSubmit={submit} className="flex flex-col gap-6">
@@ -241,7 +247,7 @@ export function TherapistProfileForm({
               <Input id={`lic_number_${i}`} maxLength={60} value={l.number} onChange={(e) => setLicense(i, "number", e.target.value)} />
             </Field>
             <Field id={`lic_exp_${i}`} label="Expires">
-              <Input id={`lic_exp_${i}`} type="date" value={l.expires_on} onChange={(e) => setLicense(i, "expires_on", e.target.value)} />
+              <Input id={`lic_exp_${i}`} type="date" required min={today} value={l.expires_on} onChange={(e) => setLicense(i, "expires_on", e.target.value)} />
             </Field>
             {f.licenses.length > 1 ? (
               <Button type="button" variant="ghost" size="sm" aria-label="Remove this license" onClick={() => set("licenses", f.licenses.filter((_, j) => j !== i))}>
@@ -252,6 +258,10 @@ export function TherapistProfileForm({
             )}
           </div>
         ))}
+        <p className="-mt-2 text-xs text-muted-foreground">
+          As your state&apos;s license lookup shows it. We&apos;ll remind you before it expires; once it passes,
+          you&apos;re out of the directory and can&apos;t take new FTGF clients until you add the renewed date.
+        </p>
         {f.licenses.length < 10 && (
           <div>
             <Button type="button" variant="outline" size="sm" onClick={() => set("licenses", [...f.licenses, { state: "", type: "", number: "", expires_on: "" }])}>
@@ -278,6 +288,23 @@ export function TherapistProfileForm({
           value={f.liability_insurance}
           onChange={(v) => set("liability_insurance", v)}
         />
+        {f.liability_insurance && (
+          <Field
+            id="t_liability_exp"
+            label={f.accepts_scholarship ? "When does your policy end?" : "When does your policy end? (optional)"}
+            hint="We'll remind you before it ends."
+          >
+            <Input
+              id="t_liability_exp"
+              type="date"
+              className="w-48"
+              min={today}
+              required={f.accepts_scholarship}
+              value={f.liability_expires_on}
+              onChange={(e) => set("liability_expires_on", e.target.value)}
+            />
+          </Field>
+        )}
         {f.accepts_scholarship && f.liability_insurance === false && (
           <p className="-mt-2 text-sm text-amber-700 dark:text-amber-400">
             It&apos;s required to see FTGF scholarship clients (section 2). It isn&apos;t needed just to be listed.

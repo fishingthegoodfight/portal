@@ -16,6 +16,7 @@
  * in term 3 was added by FTGF after that review).
  */
 
+import { dateInZone } from "@/lib/format-date";
 import {
   formatCents,
   FTGF_MAX_CENTS,
@@ -73,11 +74,13 @@ export const RELEASES: Record<string, (therapistName: string) => string> = {
 
 export const currentRelease = (therapistName: string) => RELEASES[RELEASE_VERSION](therapistName);
 
-/** When a release ends: 12 months after he signed it, or null for the old
- * release (no end date) or none signed. As an ISO date (UTC). */
+/** When a release ends: 12 months after the Denver date he signed it, or
+ * null for the old release (no end date) or none signed. "YYYY-MM-DD", the
+ * same as therapy_release_ends_on() in the database. */
 export function releaseEndsOn(signedAt: string | null, version: string | null): string | null {
   if (!signedAt || !version) return null;
-  const d = new Date(signedAt);
-  d.setUTCMonth(d.getUTCMonth() + RELEASE_MONTHS);
-  return d.toISOString().slice(0, 10);
+  const [y, m, d] = dateInZone(new Date(signedAt), "America/Denver").split("-").map(Number);
+  // Postgres clamps to the month's last day (Feb 29 + 1 year = Feb 28).
+  const last = new Date(Date.UTC(y, m - 1 + RELEASE_MONTHS + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m - 1 + RELEASE_MONTHS, Math.min(d, last))).toISOString().slice(0, 10);
 }

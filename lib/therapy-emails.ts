@@ -11,6 +11,7 @@ import {
   SESSION_FEE_CENTS,
   SESSIONS_PER_APPROVAL,
   SESSIONS_PER_PAYMENT,
+  formatPlainDate,
   shortName,
 } from "@/lib/therapy-support";
 import { THERAPIST_HOME, THERAPIST_JOIN } from "@/lib/therapist-directory";
@@ -347,9 +348,81 @@ export async function notifyTherapistDecision(therapistId: number): Promise<bool
   return false;
 }
 
+// ---- His release ----------------------------------------------------------------------------
+
+/** He withdrew his release: his therapist stops sharing (logging) his
+ * sessions, and the managers know. No reason is asked or given. */
+export async function notifyReleaseWithdrawn(requestId: number): Promise<boolean> {
+  const db = admin();
+  if (!db) return false;
+  const t = await targets(db, requestId);
+  if (!t) return false;
+  let ok = true;
+  if (t.therapist_email) {
+    ok =
+      (await send(`release withdrawn ${requestId}`, {
+        to: t.therapist_email,
+        recipientName: t.therapist_first_name ?? t.therapist_name,
+        subject: "An FTGF client has withdrawn his release",
+        paragraphs: [
+          `${shortName(t.member_name)} has withdrawn the release that let you confirm his sessions to FTGF. Please don't share anything about him with FTGF from now on, and sessions can't be logged in the portal, unless he signs it again.`,
+          "This is only about FTGF's help with payment: whether you keep seeing him is between you and him.",
+        ],
+        buttonLabel: "See your clients",
+        path: THERAPIST_HOME,
+      })) && ok;
+  }
+  const managers = await staff(db, "manager");
+  if (managers.length > 0) {
+    ok =
+      (await send(`release withdrawn managers ${requestId}`, {
+        to: managers,
+        recipientName: null,
+        subject: "A Therapy Support release was withdrawn",
+        paragraphs: [
+          "A member withdrew the release on his scholarship approval. His therapist can't log sessions until he signs it again, so FTGF can't pay for sessions after today without it.",
+        ],
+        buttonLabel: "Open it",
+        path: `${THERAPY_ADMIN}/${requestId}`,
+      })) && ok;
+  }
+  return ok;
+}
+
+/** He signed his release again: his therapist can log sessions again. */
+export async function notifyReleaseResigned(requestId: number): Promise<boolean> {
+  const db = admin();
+  if (!db) return false;
+  const t = await targets(db, requestId);
+  if (!t?.therapist_email || t.status !== "approved") return false;
+  return send(`release signed ${requestId}`, {
+    to: t.therapist_email,
+    recipientName: t.therapist_first_name ?? t.therapist_name,
+    subject: "An FTGF client signed his release again",
+    paragraphs: [
+      `${shortName(t.member_name)} has signed FTGF's release again, so you can log his sessions in the portal again (any from the last 60 days).`,
+    ],
+    buttonLabel: "Log sessions",
+    path: THERAPIST_HOME,
+  });
+}
+
 // ---- The daily reminders -----------------------------------------------------------------
 
-export type TherapistReminderSummary = { confirmCurrent: number; logSessions: number; terms: number; failed: number };
+export type TherapistReminderSummary = {
+  confirmCurrent: number;
+  logSessions: number;
+  terms: number;
+  licenseSoon: number;
+  licenseLapsed: number;
+  liabilitySoon: number;
+  liabilityLapsed: number;
+  releaseEnding: number;
+  autoInactive: number;
+  staleClosed: number;
+  checksDue: number;
+  failed: number;
+};
 
 /** Run from the daily reminders cron with the service role. The database
  * claims each reminder before returning it, so a rerun never repeats one. */
@@ -357,7 +430,24 @@ export async function runTherapistReminders(
   db: SupabaseClient,
   { today, dry }: { today: string; dry: boolean },
 ): Promise<TherapistReminderSummary> {
-  const summary: TherapistReminderSummary = { confirmCurrent: 0, logSessions: 0, terms: 0, failed: 0 };
+  const summary: TherapistReminderSummary = {
+    confirmCurrent: 0,
+    logSessions: 0,
+    terms: 0,
+    licenseSoon: 0,
+    licenseLapsed: 0,
+    liabilitySoon: 0,
+    liabilityLapsed: 0,
+    releaseEnding: 0,
+    autoInactive: 0,
+    staleClosed: 0,
+    checksDue: 0,
+    failed: 0,
+  };
+  const count = (key: Exclude<keyof TherapistReminderSummary, "failed">, ok: boolean) => {
+    if (ok) summary[key]++;
+    else summary.failed++;
+  };
   if (dry) return summary;
   const { data, error } = await db.rpc("therapy_claim_therapist_reminders", { p_today: today });
   if (error) throw new Error(error.message);
@@ -366,22 +456,35 @@ export async function runTherapistReminders(
     log_sessions?: TherapistTarget[];
     /** Scholarship therapists who agreed to older terms: once per version. */
     terms?: TherapistTarget[];
+    license_soon?: (TherapistTarget & { expires_on: string })[];
+    /** Already sent back to them (needs_changes) by the database. */
+    license_lapsed?: (TherapistTarget & { id: number; expires_on: string })[];
+    liability_soon?: (TherapistTarget & { expires_on: string })[];
+    liability_lapsed?: (TherapistTarget & { expires_on: string })[];
+    release_ending?: (Targets & { ends_on: string })[];
+    /** Already made inactive by the database. */
+    auto_inactive?: TherapistTarget[];
+    /** Already closed by the database. */
+    stale_closed?: Targets[];
+    /** Due FTGF's yearly license check: the verifiers hear. */
+    checks_due?: { id: number; name: string }[];
   };
   for (const t of due.confirm_current ?? []) {
     if (!t.email) continue;
     const ok = await send("confirm current", {
       to: t.email,
       recipientName: t.first_name ?? t.name,
-      subject: "Is your FTGF directory listing still accurate?",
+      subject: "Your 6-month check-in with FTGF",
       paragraphs: [
-        "It's been almost 6 months since you last confirmed your listing in the FTGF therapist directory. Please take a minute to check it's current: whether you're taking new clients, your rates, how to reach you.",
-        "Listings that aren't confirmed every 6 months are hidden until they are.",
+        "It's been almost 6 months since you last confirmed your details with FTGF. Please take a minute on your therapist page to confirm your license is still in good standing" +
+          (t.accepts_scholarship ? ", and when your liability insurance policy ends" : "") +
+          ", and that your directory listing (if you have one) is current.",
+        "Until it's done, listings are hidden" + (t.accepts_scholarship ? " and new FTGF scholarship clients can't choose you." : "."),
       ],
-      buttonLabel: "Check my listing",
+      buttonLabel: "Check in",
       path: THERAPIST_HOME,
     });
-    if (ok) summary.confirmCurrent++;
-    else summary.failed++;
+    count("confirmCurrent", ok);
   }
   for (const t of due.terms ?? []) {
     if (!t.email) continue;
@@ -397,8 +500,151 @@ export async function runTherapistReminders(
       buttonLabel: "Review the terms",
       path: `${THERAPIST_HOME}/profile`,
     });
-    if (ok) summary.terms++;
-    else summary.failed++;
+    count("terms", ok);
+  }
+  for (const t of due.license_soon ?? []) {
+    if (!t.email) continue;
+    const ok = await send("license soon", {
+      to: t.email,
+      recipientName: t.first_name ?? t.name,
+      subject: "Your license expiry date is coming up",
+      paragraphs: [
+        `The license on your FTGF profile expires on ${formatPlainDate(t.expires_on)}. Once it's renewed, please update the expiry date in your profile and we'll verify it.`,
+        "If the date passes first, you'll be out of the FTGF directory and can't take new FTGF clients, and sessions after it can't be logged, until we've verified the renewal.",
+      ],
+      buttonLabel: "Update my license",
+      path: `${THERAPIST_HOME}/profile`,
+    });
+    count("licenseSoon", ok);
+  }
+  for (const t of due.license_lapsed ?? []) {
+    if (!t.email) continue;
+    const ok = await send("license lapsed", {
+      to: t.email,
+      recipientName: t.first_name ?? t.name,
+      subject: "Your license expiry date has passed",
+      paragraphs: [
+        `The license expiry date on your FTGF profile (${formatPlainDate(t.expires_on)}) has passed. Until you add the renewed date and we verify it, you're out of the directory, new FTGF clients can't choose you, and sessions after that date can't be logged.`,
+        `If it's already renewed, just update the date in your profile. Questions? Write to us at ${CONTACT_EMAIL}.`,
+      ],
+      buttonLabel: "Update my license",
+      path: `${THERAPIST_HOME}/profile`,
+    });
+    count("licenseLapsed", ok);
+  }
+  for (const t of due.liability_soon ?? []) {
+    if (!t.email) continue;
+    const ok = await send("liability soon", {
+      to: t.email,
+      recipientName: t.first_name ?? t.name,
+      subject: "Your liability insurance end date is coming up",
+      paragraphs: [
+        `The professional liability insurance on your FTGF profile ends on ${formatPlainDate(t.expires_on)}. Once it's renewed, please update the date in your profile.`,
+        "It's required to see FTGF scholarship clients: if the date passes, new clients can't choose you until it's updated.",
+      ],
+      buttonLabel: "Update my profile",
+      path: `${THERAPIST_HOME}/profile`,
+    });
+    count("liabilitySoon", ok);
+  }
+  for (const t of due.liability_lapsed ?? []) {
+    if (!t.email) continue;
+    const ok = await send("liability lapsed", {
+      to: t.email,
+      recipientName: t.first_name ?? t.name,
+      subject: "Your liability insurance end date has passed",
+      paragraphs: [
+        `The professional liability insurance on your FTGF profile ended on ${formatPlainDate(t.expires_on)}. New FTGF scholarship clients can't choose you until you add your renewed policy's end date in your profile.`,
+        "Clients you're already seeing aren't affected.",
+      ],
+      buttonLabel: "Update my profile",
+      path: `${THERAPIST_HOME}/profile`,
+    });
+    count("liabilityLapsed", ok);
+  }
+  for (const q of due.release_ending ?? []) {
+    if (!q.member_email) continue;
+    const ok = await send(`release ending ${q.request_id}`, {
+      to: q.member_email,
+      recipientName: q.member_first_name,
+      subject: "Please sign your FTGF release again",
+      paragraphs: [
+        `The release that lets ${q.therapist_name ?? "your therapist"} confirm your session dates to FTGF ends on ${formatPlainDate(q.ends_on)}, a year after you signed it.`,
+        "So FTGF can keep helping pay for your sessions, please sign it again on your Support page. It takes a minute.",
+      ],
+      buttonLabel: "Sign it again",
+      path: SUPPORT_PATH,
+    });
+    count("releaseEnding", ok);
+  }
+  for (const t of due.auto_inactive ?? []) {
+    if (!t.email) continue;
+    const ok = await send("auto inactive", {
+      to: t.email,
+      recipientName: t.first_name ?? t.name,
+      subject: "Your FTGF therapist profile is now inactive",
+      paragraphs: [
+        "It's been 12 months without FTGF clients or a check-in, so we've made your profile inactive: you're out of the directory and new FTGF clients can't choose you.",
+        "You're welcome back any time: update your profile and we'll verify it again.",
+      ],
+      buttonLabel: "Update my profile",
+      path: `${THERAPIST_HOME}/profile`,
+    });
+    count("autoInactive", ok);
+  }
+  for (const q of due.stale_closed ?? []) {
+    const paragraphs = [
+      "It's been 6 months without a session logged on this FTGF scholarship approval, so it has closed. Sessions already logged are still paid as usual.",
+    ];
+    if (q.member_email) {
+      const ok = await send(`stale closed ${q.request_id}`, {
+        to: q.member_email,
+        recipientName: q.member_first_name,
+        subject: SUPPORT_REQUEST_SUBJECT,
+        paragraphs: [...paragraphs, "If you'd like FTGF's help again, you can ask for more sessions any time on your Support page."],
+        buttonLabel: "See your Support page",
+        path: SUPPORT_PATH,
+      });
+      count("staleClosed", ok);
+    }
+    if (q.therapist_email) {
+      const ok = await send(`stale closed therapist ${q.request_id}`, {
+        to: q.therapist_email,
+        recipientName: q.therapist_first_name ?? q.therapist_name,
+        subject: "An FTGF scholarship approval has closed",
+        paragraphs: [
+          `${shortName(q.member_name)}'s approval had no sessions logged for 6 months, so it has closed. Sessions already logged are still paid as usual. If he's seeing you again, he can ask FTGF for more.`,
+        ],
+        buttonLabel: "See your clients",
+        path: THERAPIST_HOME,
+      });
+      count("staleClosed", ok);
+    }
+  }
+  // The verifiers: one email for licenses that lapsed and yearly checks due.
+  const lapsed = due.license_lapsed ?? [];
+  const checks = due.checks_due ?? [];
+  if (lapsed.length + checks.length > 0) {
+    const to = await staff(db, "verifier");
+    if (to.length > 0) {
+      const ok = await send("verifier license checks", {
+        to,
+        recipientName: null,
+        subject: "Therapist licenses to check",
+        paragraphs: [
+          ...(lapsed.length
+            ? [`License expired (sent back to them to add the renewed date): ${lapsed.map((t) => `${t.name} (${formatPlainDate(t.expires_on)})`).join(", ")}.`]
+            : []),
+          ...(checks.length
+            ? [`Due their yearly license check on the state's lookup, or missing an expiry date: ${checks.map((t) => t.name).join(", ")}.`]
+            : []),
+        ],
+        buttonLabel: "Open therapists",
+        path: VERIFY_ADMIN,
+      });
+      if (ok) summary.checksDue += checks.length;
+      else summary.failed++;
+    }
   }
   for (const t of due.log_sessions ?? []) {
     if (!t.email) continue;
@@ -413,8 +659,7 @@ export async function runTherapistReminders(
       buttonLabel: "Log sessions",
       path: THERAPIST_HOME,
     });
-    if (ok) summary.logSessions++;
-    else summary.failed++;
+    count("logSessions", ok);
   }
   return summary;
 }

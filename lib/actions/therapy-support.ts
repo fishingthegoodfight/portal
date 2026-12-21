@@ -6,6 +6,8 @@ import { parseDollarsToCents, shortName, type PartnerRequestInput, type Scholars
 import {
   emailTherapistInvite,
   notifyAdvanced,
+  notifyReleaseResigned,
+  notifyReleaseWithdrawn,
   notifyTherapistToConfirm,
 } from "@/lib/therapy-emails";
 
@@ -156,6 +158,28 @@ export async function withdrawRequestAction(requestId: number): Promise<SupportA
   if ("error" in s) return { ok: false, error: s.error };
   const { error } = await s.supabase.rpc("support_withdraw_request", { p_request_id: requestId });
   if (error) return { ok: false, error: error.message };
+  return { ok: true };
+}
+
+/** He signs the current release again (it's ending, ended, or he had
+ * withdrawn it). His therapist hears they can log sessions again. */
+export async function resignReleaseAction(requestId: number, releaseName: string): Promise<SupportActionResult> {
+  const s = await signedIn();
+  if ("error" in s) return { ok: false, error: s.error };
+  const { error } = await s.supabase.rpc("support_resign_release", { p_request_id: requestId, p_release_name: releaseName });
+  if (error) return { ok: false, error: error.message };
+  await notifyReleaseResigned(requestId);
+  return { ok: true };
+}
+
+/** He withdraws his release: no more sessions shared with FTGF until he
+ * signs it again. His therapist and the managers are told. */
+export async function withdrawReleaseAction(requestId: number): Promise<SupportActionResult> {
+  const s = await signedIn();
+  if ("error" in s) return { ok: false, error: s.error };
+  const { error } = await s.supabase.rpc("support_withdraw_release", { p_request_id: requestId });
+  if (error) return { ok: false, error: error.message };
+  await notifyReleaseWithdrawn(requestId);
   return { ok: true };
 }
 

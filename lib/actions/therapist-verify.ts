@@ -36,6 +36,17 @@ export async function verifyDecideAction(
   return { ok: true };
 }
 
+/** A license check on the state's lookup: each license's expiry date as
+ * it shows there. For a verified therapist this is the yearly check. */
+export async function setLicenseExpiriesAction(therapistId: number, expiries: string[]): Promise<VerifyActionResult> {
+  const g = await gate();
+  if ("error" in g) return { ok: false, error: g.error };
+  if (expiries.some((d) => !/^\d{4}-\d{2}-\d{2}$/.test(d))) return { ok: false, error: "Add an expiry date for each license" };
+  const { error } = await g.supabase.rpc("therapist_verify_set_licenses", { p_id: therapistId, p_expiries: expiries });
+  if (error) return { ok: false, error: error.message };
+  return { ok: true };
+}
+
 /** FTGF's own invite (a retreat therapist, or anyone we'd like listed). */
 export async function adminInviteTherapistAction(name: string, email: string): Promise<VerifyActionResult> {
   const g = await gate();

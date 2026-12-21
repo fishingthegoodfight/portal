@@ -133,11 +133,29 @@ export async function claimInviteAction(token: string): Promise<TherapistActionR
   return { ok: true, data: null };
 }
 
-/** "Still accurate": the listing stays up another 6 months. */
-export async function confirmCurrentAction(): Promise<TherapistActionResult> {
+export type ConfirmCurrentInput = {
+  licenseOk: boolean;
+  /** Scholarship therapists: when their liability policy ends. */
+  liabilityExpiresOn: string;
+  /** Pre-licensed: same supervisor. */
+  supervisorOk: boolean;
+};
+
+/** The 6-month check: still accurate, license still in good standing,
+ * liability insurance (scholarship) and supervisor (pre-licensed) still
+ * in place. Keeps a listing up, and scholarship clients coming, for
+ * another 6 months. */
+export async function confirmCurrentAction(input: ConfirmCurrentInput): Promise<TherapistActionResult> {
   const s = await signedIn();
   if ("error" in s) return { ok: false, error: s.error };
-  const { error } = await s.supabase.rpc("therapist_confirm_current");
+  if (input.liabilityExpiresOn && !/^\d{4}-\d{2}-\d{2}$/.test(input.liabilityExpiresOn)) {
+    return { ok: false, error: "That liability insurance end date isn't a date" };
+  }
+  const { error } = await s.supabase.rpc("therapist_confirm_current", {
+    p_license_ok: input.licenseOk,
+    p_liability_expires_on: input.liabilityExpiresOn || null,
+    p_supervisor_ok: input.supervisorOk,
+  });
   if (error) return { ok: false, error: error.message };
   return { ok: true, data: null };
 }

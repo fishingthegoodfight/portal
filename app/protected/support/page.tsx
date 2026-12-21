@@ -5,9 +5,10 @@ import { Suspense } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { loadMySupportRequests } from "@/lib/therapy-access";
 import { loadSupportContext } from "@/lib/therapist-access";
-import { formatDateInZone } from "@/lib/format-date";
+import { addDays, formatDateInZone, todayInZone } from "@/lib/format-date";
 import {
   formatCents,
+  formatPlainDate,
   PARTICIPANT_SHARE_DOLLARS,
   PARTNER_NAME,
   PROGRAM_LABELS,
@@ -20,8 +21,10 @@ import {
   InviteTherapistForm,
   PartnerRequestForm,
   ResendInviteButton,
+  ResignReleaseForm,
   ScholarshipDetailsForm,
   SupportRenewalButton,
+  WithdrawReleaseButton,
   WithdrawRequestButton,
 } from "@/components/support-request-form";
 import { Badge } from "@/components/ui/badge";
@@ -116,6 +119,15 @@ function RequestBody({ r, myName }: { r: OwnSupportRequest; myName: string }) {
         </span>
       )}
 
+      {r.program === "scholarship" && <ReleaseStatus r={r} />}
+
+      {r.closedStale && (
+        <p className="text-muted-foreground">
+          This approval closed after 6 months without a session. If you&apos;d like FTGF&apos;s help again, ask for more
+          below.
+        </p>
+      )}
+
       {r.status === "withdrawn" && (
         <p className="text-muted-foreground">
           {r.withdrawnReason === "therapist_declined"
@@ -126,6 +138,43 @@ function RequestBody({ r, myName }: { r: OwnSupportRequest; myName: string }) {
 
       {r.canRenew && <SupportRenewalButton previousId={r.id} scholarship={r.program === "scholarship"} />}
       {cancellable && <WithdrawRequestButton requestId={r.id} />}
+    </div>
+  );
+}
+
+/** His release on a scholarship request: until when it lets his therapist
+ * share session dates, signing it again when it's ending, ended or
+ * withdrawn, and withdrawing it. */
+function ReleaseStatus({ r }: { r: OwnSupportRequest }) {
+  const live = ["therapist_review", "submitted", "waitlisted", "approved"].includes(r.status);
+  if (!live || !r.releaseSignedAt) return null;
+  const therapist = r.therapistName ?? "your therapist";
+  const today = todayInZone(ZONE);
+  const ended = r.releaseEndsOn !== null && r.releaseEndsOn < today;
+  const endingSoon = r.releaseEndsOn !== null && !ended && r.releaseEndsOn <= addDays(today, 30);
+  if (r.releaseWithdrawn || ended || endingSoon) {
+    return (
+      <div className="flex flex-col gap-2">
+        <p className={endingSoon ? "text-muted-foreground" : "text-amber-700 dark:text-amber-400"}>
+          {r.releaseWithdrawn
+            ? `You withdrew your release, so ${therapist} can't confirm your sessions to FTGF and FTGF can't help pay for them. Sign it again to pick back up.`
+            : ended
+              ? `Your release ended on ${formatPlainDate(r.releaseEndsOn!)}, so FTGF can't help pay for sessions until you sign it again.`
+              : `Your release ends on ${formatPlainDate(r.releaseEndsOn!)}. Please sign it again so FTGF can keep helping.`}
+        </p>
+        <ResignReleaseForm requestId={r.id} therapistName={therapist} />
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-1">
+      {r.releaseEndsOn && (
+        <p className="text-xs text-muted-foreground">
+          Your release lets {therapist} confirm your session dates to FTGF until {formatPlainDate(r.releaseEndsOn)}.
+          We&apos;ll remind you to sign it again before then.
+        </p>
+      )}
+      {r.status === "approved" && <WithdrawReleaseButton requestId={r.id} therapistName={therapist} />}
     </div>
   );
 }

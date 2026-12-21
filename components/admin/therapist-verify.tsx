@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 
-import { adminInviteTherapistAction, cancelInviteAction, verifyDecideAction } from "@/lib/actions/therapist-verify";
+import { adminInviteTherapistAction, cancelInviteAction, setLicenseExpiriesAction, verifyDecideAction } from "@/lib/actions/therapist-verify";
 import type { TherapistOnboardingStatus } from "@/lib/therapy-support";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -75,6 +75,70 @@ export function VerifyDecisionPanel({ therapistId, status }: { therapistId: numb
           )}
         </div>
       )}
+      {error && <p className="text-red-500">{error}</p>}
+      {notice && <p className="text-green-700 dark:text-green-400">{notice}</p>}
+    </div>
+  );
+}
+
+/** Each license's expiry date as the state's lookup shows it. Saving is
+ * FTGF's license check (verifying needs every date; for a verified
+ * therapist it's the yearly check). */
+export function LicenseCheckForm({
+  therapistId,
+  licenses,
+}: {
+  therapistId: number;
+  licenses: { state: string; type: string; number: string; expires_on: string | null }[];
+}) {
+  const router = useRouter();
+  const [dates, setDates] = useState(licenses.map((l) => l.expires_on ?? ""));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  return (
+    <div className="flex flex-col gap-2 rounded-md border p-3 text-sm">
+      <span className="font-medium">License check</span>
+      <p className="text-muted-foreground">
+        Look each license up on the state&apos;s site, and enter the expiry date it shows. Saving records today as
+        FTGF&apos;s check.
+      </p>
+      <div className="flex flex-wrap gap-3">
+        {licenses.map((l, i) => (
+          <div key={i} className="grid gap-1.5">
+            <Label htmlFor={`chk_exp_${i}`}>
+              {l.type} {l.state} expires
+            </Label>
+            <Input
+              id={`chk_exp_${i}`}
+              type="date"
+              className="w-44"
+              value={dates[i]}
+              onChange={(e) => setDates((prev) => prev.map((d, j) => (j === i ? e.target.value : d)))}
+            />
+          </div>
+        ))}
+      </div>
+      <div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={busy || dates.some((d) => !d)}
+          onClick={async () => {
+            setBusy(true);
+            setError(null);
+            setNotice(null);
+            const result = await setLicenseExpiriesAction(therapistId, dates);
+            setBusy(false);
+            if (!result.ok) return setError(result.error);
+            setNotice("Saved as today's license check.");
+            router.refresh();
+          }}
+        >
+          {busy ? "Saving..." : "Checked on the state's site: save"}
+        </Button>
+      </div>
       {error && <p className="text-red-500">{error}</p>}
       {notice && <p className="text-green-700 dark:text-green-400">{notice}</p>}
     </div>

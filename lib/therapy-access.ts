@@ -72,6 +72,10 @@ export async function loadMySupportRequests(supabase: SupabaseServerClient): Pro
       ftgf_cents: number | null;
       has_insurance: OwnSupportRequest["hasInsurance"];
       withdrawn_reason: OwnSupportRequest["withdrawnReason"];
+      release_signed_at: string | null;
+      release_ends_on: string | null;
+      release_withdrawn: boolean;
+      closed_stale: boolean;
     }[]
   ).map((r) => ({
     id: r.id,
@@ -100,6 +104,10 @@ export async function loadMySupportRequests(supabase: SupabaseServerClient): Pro
     ftgfCents: r.ftgf_cents,
     hasInsurance: r.has_insurance,
     withdrawnReason: r.withdrawn_reason,
+    releaseSignedAt: r.release_signed_at,
+    releaseEndsOn: r.release_ends_on,
+    releaseWithdrawn: r.release_withdrawn === true,
+    closedStale: r.closed_stale === true,
   }));
 }
 

@@ -108,6 +108,9 @@ export type TherapistProfileInput = {
   payment_email: string;
   payment_method: "ach" | "check" | "";
   liability_insurance: boolean | null;
+  /** When their liability policy ends ("YYYY-MM-DD"; "" = not given).
+   * Required to see scholarship clients. */
+  liability_expires_on: string;
   /** A W-9 just uploaded to their folder ("" = none new): the form
    * uploads it on save (lib/therapist-w9.ts). */
   w9_path: string;
@@ -156,6 +159,7 @@ export type MyTherapistProfile = {
   payment_email: string | null;
   payment_method: "ach" | "check" | null;
   liability_insurance: boolean | null;
+  liability_expires_on: string | null;
   w9_requested_at: string | null;
   w9_received: boolean;
   w9_path: string | null;
@@ -165,10 +169,21 @@ export type MyTherapistProfile = {
   verified_at: string | null;
   verification_note: string | null;
   confirmed_current_at: string | null;
+  /** FTGF's last license check (verifying, or the yearly check). */
+  license_checked_at: string | null;
+  /** Set when a license expired: sessions after it can't be logged until
+   * they're verified again. */
+  license_lapsed_on: string | null;
+  /** Made inactive automatically (12 months with no clients and no check). */
+  auto_inactive_at: string | null;
   /** In the directory right now. */
   listed_now: boolean;
   /** Verified and taking scholarship clients. */
   ready: boolean;
+  /** Confirmed (the 6-month check) or verified within 6 months. */
+  check_current: boolean;
+  /** The soonest license expiry ("YYYY-MM-DD"), or null if none dated. */
+  license_expires_on: string | null;
 };
 
 const centsToDollars = (cents: number | null) =>
@@ -214,6 +229,7 @@ export const EMPTY_PROFILE: TherapistProfileInput = {
   payment_email: "",
   payment_method: "",
   liability_insurance: null,
+  liability_expires_on: "",
   w9_path: "",
 };
 
@@ -265,6 +281,7 @@ export function profileToInput(p: MyTherapistProfile): TherapistProfileInput {
     payment_email: p.payment_email ?? "",
     payment_method: p.payment_method ?? "",
     liability_insurance: p.liability_insurance,
+    liability_expires_on: p.liability_expires_on ?? "",
     w9_path: "",
   };
 }
@@ -318,6 +335,11 @@ export type TherapistClient = {
   sessions_approved: number | null;
   sessions_used: number;
   approved_at: string | null;
+  /** When his release ends ("YYYY-MM-DD"); null for the earlier release. */
+  release_ends_on: string | null;
+  release_withdrawn: boolean;
+  /** Signed, not withdrawn, not ended: sessions can be logged. */
+  release_usable: boolean;
   sessions: {
     id: number;
     session_date: string;
@@ -348,6 +370,12 @@ export type VerifyList = {
     w9_received: boolean;
     w9_requested_at: string | null;
     confirmed_current_at: string | null;
+    license_expires_on: string | null;
+    license_checked_at: string | null;
+    license_lapsed_on: string | null;
+    /** FTGF's yearly license check is due (or no expiry date yet). */
+    check_due: boolean;
+    liability_expires_on: string | null;
   }[];
   invites: {
     id: number;

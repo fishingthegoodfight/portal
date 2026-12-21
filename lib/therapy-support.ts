@@ -132,6 +132,12 @@ export type OwnSupportRequest = {
   ftgfCents: number | null;
   hasInsurance: InsuranceAnswer | null;
   withdrawnReason: "member" | "therapist_declined" | null;
+  releaseSignedAt: string | null;
+  /** When his release ends ("YYYY-MM-DD"); null for the earlier release. */
+  releaseEndsOn: string | null;
+  releaseWithdrawn: boolean;
+  /** Closed after 6 months without a session. */
+  closedStale: boolean;
 };
 
 export const ONBOARDING_STATUSES = ["legacy", "submitted", "verified", "needs_changes", "inactive"] as const;
@@ -210,6 +216,8 @@ export type AdminSupportRequest = {
   /** Which release he signed (lib/therapy-terms.ts); null = the old one,
    * with no end date. */
   release_version: string | null;
+  release_withdrawn_at: string | null;
+  closed_stale_at: string | null;
   therapist_confirmed_at: string | null;
   withdrawn_reason: "member" | "therapist_declined" | null;
   sessions_used: number;

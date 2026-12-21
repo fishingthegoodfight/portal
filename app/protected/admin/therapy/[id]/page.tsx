@@ -166,15 +166,16 @@ async function RequestLoader({ params }: { params: Promise<{ id: string }> }) {
               />
               <Row label="Why less" value={q.contribution_note && <span className="whitespace-pre-line">{q.contribution_note}</span>} />
               <Row label="Insurance could help" value={q.has_insurance && INSURANCE_LABELS[q.has_insurance]} />
+              <Row label="Closed" value={q.closed_stale_at && `${date(q.closed_stale_at)}, after 6 months without a session`} />
               <Row
                 label="Release signed"
                 value={
                   q.release_signed_at &&
                   `${date(q.release_signed_at)} by ${q.release_name ?? ""}${
                     q.release_version
-                      ? `; ends ${formatPlainDate(releaseEndsOn(q.release_signed_at, q.release_version)!)} unless he renews`
+                      ? `; ends ${formatPlainDate(releaseEndsOn(q.release_signed_at, q.release_version)!)} unless he signs again`
                       : " (the earlier release, with no end date)"
-                  }`
+                  }${q.release_withdrawn_at ? `. Withdrawn ${date(q.release_withdrawn_at)}: no sessions can be logged` : ""}`
                 }
               />
             </dl>

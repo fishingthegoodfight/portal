@@ -8,8 +8,10 @@ import {
   inviteTherapistAction,
   requestSupportRenewalAction,
   resendInviteAction,
+  resignReleaseAction,
   submitDetailsAction,
   submitPartnerRequestAction,
+  withdrawReleaseAction,
   withdrawRequestAction,
 } from "@/lib/actions/therapy-support";
 import {
@@ -383,6 +385,68 @@ export function WithdrawRequestButton({ requestId }: { requestId: number }) {
       <div className="flex gap-2">
         <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={() => void run(() => withdrawRequestAction(requestId))}>
           {busy ? "Saving..." : "Yes, cancel it"}
+        </Button>
+        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setConfirming(false)}>
+          Keep it
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Sign the current release again: it's ending, it ended, or he withdrew it. */
+export function ResignReleaseForm({ requestId, therapistName }: { requestId: number; therapistName: string }) {
+  const [agreed, setAgreed] = useState(false);
+  const [name, setName] = useState("");
+  const { busy, error, run } = useSubmit();
+  return (
+    <div className="flex flex-col gap-2 rounded-md border p-3 text-sm">
+      <span className="font-medium">Release</span>
+      <p>{currentRelease(therapistName)}</p>
+      <label className="flex items-start gap-2">
+        <Checkbox className="mt-0.5" checked={agreed} onCheckedChange={(c) => setAgreed(c === true)} />
+        <span>I agree</span>
+      </label>
+      {agreed && (
+        <div className="grid gap-1.5">
+          <Label htmlFor={`resign_${requestId}`}>Type your full name to sign</Label>
+          <Input id={`resign_${requestId}`} maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />
+        </div>
+      )}
+      {error && <p className="text-red-500">{error}</p>}
+      <div>
+        <Button type="button" size="sm" disabled={busy || !agreed || !name.trim()} onClick={() => void run(() => resignReleaseAction(requestId, name))}>
+          {busy ? "Saving..." : "Sign"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Withdraw his release. Nothing already shared is undone. */
+export function WithdrawReleaseButton({ requestId, therapistName }: { requestId: number; therapistName: string }) {
+  const [confirming, setConfirming] = useState(false);
+  const { busy, error, run } = useSubmit();
+  if (!confirming) {
+    return (
+      <div>
+        <Button type="button" size="sm" variant="ghost" onClick={() => setConfirming(true)}>
+          Withdraw my release
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-2 rounded-md border p-3 text-sm">
+      <p>
+        Withdraw your release? {therapistName} won&apos;t be able to confirm any more of your sessions to FTGF, so FTGF
+        can&apos;t help pay for sessions from now on unless you sign it again. Anything already shared stays shared.
+        Whether you keep seeing {therapistName} is up to you.
+      </p>
+      {error && <p className="text-red-500">{error}</p>}
+      <div className="flex gap-2">
+        <Button type="button" size="sm" variant="destructive" disabled={busy} onClick={() => void run(() => withdrawReleaseAction(requestId), () => setConfirming(false))}>
+          {busy ? "Saving..." : "Yes, withdraw it"}
         </Button>
         <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setConfirming(false)}>
           Keep it

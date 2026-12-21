@@ -9,12 +9,12 @@ import { initialsOf, loadPhotoUrls } from "@/lib/profile-photos";
 import { addDays, dateInZone, formatDateInZone, todayInZone } from "@/lib/format-date";
 import { withNext } from "@/lib/safe-next";
 import { CONTACT_EMAIL } from "@/lib/contact";
-import { ONBOARDING_STATUS_LABELS } from "@/lib/therapy-support";
+import { formatPlainDate, ONBOARDING_STATUS_LABELS } from "@/lib/therapy-support";
 import { SCHOLARSHIP_TERMS_VERSION } from "@/lib/therapy-terms";
 import { TherapistProfileForm } from "@/components/therapist-profile-form";
 import { ReplaceW9Form, ViewMyW9Button } from "@/components/therapist-w9";
 import { TherapistClients } from "@/components/therapist-clients";
-import { ClaimInviteButton, ConfirmCurrentButton } from "@/components/therapist-buttons";
+import { ClaimInviteButton, ConfirmCurrentForm } from "@/components/therapist-buttons";
 import { ProfilePhotoEditor } from "@/components/profile-photo-editor";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -102,7 +102,29 @@ async function TherapistLoader({ searchParams }: { searchParams: Promise<SearchP
   // The scholarship terms changed since they agreed: no new clients until
   // they agree to the current ones.
   const termsOutdated = profile.accepts_scholarship && profile.scholarship_terms_version !== SCHOLARSHIP_TERMS_VERSION;
-  const needConfirm = profile.listed && profile.onboarding_status === "verified" && (staleSoon || !profile.listed_now);
+  const today = todayInZone(ZONE);
+  // The 6-month check: listed and scholarship therapists alike.
+  const needConfirm =
+    (profile.listed || profile.accepts_scholarship) &&
+    profile.onboarding_status === "verified" &&
+    (staleSoon || !profile.check_current);
+  // A license expiring within 60 days.
+  const licenseSoon =
+    profile.license_expires_on !== null && profile.license_expires_on >= today && profile.license_expires_on <= addDays(today, 60);
+  // Liability insurance (scholarship): ended, or ending within 30 days.
+  const liabilityEnded =
+    profile.accepts_scholarship && (!profile.liability_expires_on || profile.liability_expires_on < today);
+  const liabilitySoon =
+    profile.accepts_scholarship &&
+    !liabilityEnded &&
+    profile.liability_expires_on !== null &&
+    profile.liability_expires_on <= addDays(today, 30);
+  // Why new scholarship clients are paused, if they are.
+  const paused = [
+    termsOutdated && "agree to the updated terms",
+    !profile.check_current && "confirm your details (below)",
+    liabilityEnded && "add your renewed liability insurance end date in your profile",
+  ].filter((x): x is string => Boolean(x));
 
   return (
     <div className="flex flex-col gap-6">
@@ -166,9 +188,15 @@ async function TherapistLoader({ searchParams }: { searchParams: Promise<SearchP
               </div>
             </div>
           )}
-          {profile.onboarding_status === "inactive" && (
-            <p>Your profile isn&apos;t active. Write to {CONTACT_EMAIL} if you&apos;d like to talk about it.</p>
-          )}
+          {profile.onboarding_status === "inactive" &&
+            (profile.auto_inactive_at ? (
+              <p>
+                We made your profile inactive after 12 months without FTGF clients or a check-in. To come back, update
+                your profile and we&apos;ll verify it again.
+              </p>
+            ) : (
+              <p>Your profile isn&apos;t active. Write to {CONTACT_EMAIL} if you&apos;d like to talk about it.</p>
+            ))}
           {profile.onboarding_status === "verified" && (
             <ul className="flex flex-col gap-1">
               <li>
@@ -177,19 +205,39 @@ async function TherapistLoader({ searchParams }: { searchParams: Promise<SearchP
                   ? "not listed (your choice)."
                   : profile.listed_now
                     ? `listed. Last confirmed ${confirmedAt ? formatDateInZone(confirmedAt, ZONE) : "recently"}.`
-                    : "hidden until you confirm it's still accurate."}
+                    : "hidden until you confirm your details (below)."}
               </li>
               <li>
                 FTGF scholarship:{" "}
                 {!profile.accepts_scholarship
                   ? "not taking scholarship clients."
-                  : termsOutdated
-                    ? "waiting for you to agree to the updated terms."
+                  : paused.length > 0
+                    ? `no new clients until you ${paused.join(", and ")}. Current clients aren't affected.`
                     : "you're set up to see FTGF scholarship clients."}
               </li>
             </ul>
           )}
-          {needConfirm && <ConfirmCurrentButton />}
+          {licenseSoon && (
+            <p className="rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-amber-900 dark:text-amber-200">
+              Your license expires on {formatPlainDate(profile.license_expires_on!)}. Once it&apos;s renewed, update the
+              date in your profile and we&apos;ll verify it. If the date passes, you&apos;re out of the directory and
+              can&apos;t take new FTGF clients until then.
+            </p>
+          )}
+          {liabilitySoon && (
+            <p className="rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-amber-900 dark:text-amber-200">
+              Your liability insurance ends on {formatPlainDate(profile.liability_expires_on!)}. Once it&apos;s renewed,
+              update the date in your profile.
+            </p>
+          )}
+          {needConfirm && (
+            <ConfirmCurrentForm
+              listed={profile.listed}
+              scholarship={profile.accepts_scholarship}
+              supervisor={profile.pre_licensed ? `${profile.supervisor_name ?? ""} (${profile.supervisor_license ?? ""})` : null}
+              liabilityExpiresOn={profile.liability_expires_on}
+            />
+          )}
           {termsOutdated && (
             <div className="flex flex-col gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-amber-900 dark:text-amber-200">
               <p className="font-medium">We&apos;ve updated the FTGF scholarship terms.</p>
