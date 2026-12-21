@@ -50,6 +50,13 @@ import { sendSms } from "@/lib/twilio";
  * A text communication goes by text to anyone who has agreed to texts,
  * and by email to everyone else; a reply is forwarded to the sender
  * (forwardRetreatTextReply).
+ *
+ * Once a communication's scheduled send has gone, the admins (and the
+ * default sender) get one copy of it, as the first person got it, saying
+ * how many it went to: confirmation it went out, not a copy per person.
+ * Not for catch-ups of a late joiner, or the rest of a send a run before
+ * already started. (The ones sent as someone registers don't come through
+ * here: lib/retreat-registration-comms.ts.)
  */
 
 const GRACE_MS = 48 * 3_600_000;
@@ -287,6 +294,8 @@ export async function runRetreatComms(
       // every 5 minutes.
       const meetingAt = meetingStart(c, ctx.anchors);
       if (meetingAt && c.direction === "before" && nowMs > meetingAt.getTime() + MEETING_LEEWAY_MS) continue;
+      // Sent now on schedule, for the one copy to the admins.
+      const sentNow: { person: CommPerson; occurrenceMs: number }[] = [];
       for (const person of recipientsFor(c, ctx)) {
         if (Date.now() > deadline) {
           summary.stoppedEarly = true;
@@ -315,6 +324,7 @@ export async function runRetreatComms(
 
         const r = await sendCommToPerson(admin, ctx, comm, person, latest.toISOString(), kind, existing);
         if (r.result === "sent") summary.sent++;
+        if (r.result === "sent" && kind === "scheduled") sentNow.push({ person, occurrenceMs: latestMs });
         if (r.result === "failed") {
           summary.failed++;
           summary.errors.push(`retreat ${eventId} ${comm.key} → ${person.userId}: ${r.reason}`);
@@ -326,6 +336,11 @@ export async function runRetreatComms(
           }
         }
       }
+      // A send already under way before this run (some went last time) had its copy then.
+      const fresh = sentNow.filter(
+        (x) => !log.some((row) => row.comm_key === comm.key && row.status === "sent" && new Date(row.occurrence_at).getTime() === x.occurrenceMs),
+      );
+      if (fresh.length > 0) await emailSentCopy(admin, ctx, comm, fresh.map((x) => x.person));
     }
   }
 
@@ -333,15 +348,51 @@ export async function runRetreatComms(
   return summary;
 }
 
-/** Tells the admins (and the default sender) what's being held, once per held copy. */
-async function emailHeldNotice(admin: SupabaseClient, held: HeldNotice[]): Promise<void> {
+/** The admins and the default sender: who hears about retreat sends. */
+async function noticeRecipients(admin: SupabaseClient): Promise<string[]> {
   const { data: settings } = await admin.from("retreat_settings").select("comm_default_sender_id").maybeSingle();
   let senderEmail: string | null = null;
   if (settings?.comm_default_sender_id) {
     const { data } = await admin.from("profiles").select("email").eq("id", settings.comm_default_sender_id).maybeSingle();
     senderEmail = (data?.email as string | null) ?? null;
   }
-  const to = [...new Set([...adminNotificationRecipients(), ...(senderEmail ? [senderEmail] : [])].map((e) => e.toLowerCase()))];
+  return [...new Set([...adminNotificationRecipients(), ...(senderEmail ? [senderEmail] : [])].map((e) => e.toLowerCase()))];
+}
+
+/** One copy of a communication that just went out, as the first person got
+ * it, with who else it went to on top. Never throws. */
+async function emailSentCopy(admin: SupabaseClient, ctx: RetreatCommContext, comm: ResolvedComm, people: CommPerson[]): Promise<void> {
+  try {
+    const to = await noticeRecipients(admin);
+    if (to.length === 0 || people.length === 0) return;
+    const c = comm.content;
+    const first = people[0];
+    const sender = senderFor(c, ctx);
+    const out = renderComm(c, valuesFor(ctx, first, sender));
+    const count = `${people.length} ${people.length === 1 ? "person" : "people"}`;
+    const names = people.map(fullName).join(", ");
+    const what = c.channel === "text" ? `Text “${c.name}”` : `“${out.subject}”`;
+    const subject = `Sent to ${count}: ${c.channel === "text" ? `text “${c.name}”` : out.subject} (${ctx.retreat.name})`;
+    const link = `${getSiteUrl()}/protected/admin/retreats/${ctx.retreat.id}/communications`;
+    const intro =
+      `${what} went out for ${ctx.retreat.name} to ${count}${sender ? `, from ${sender.name}` : ""}: ${names}. ` +
+      `Below is the copy ${first.firstName || fullName(first)} got.` +
+      (c.channel === "text" ? " (A text; anyone who hasn't agreed to texts got it by email.)" : "");
+    const banner =
+      `<div style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#44403c;background:#f5f5f4;border:1px solid #e7e5e4;border-radius:6px;padding:10px 12px;margin:0 0 16px;">` +
+      `${escapeHtml(intro)}<br><a href="${escapeHtml(link)}" style="color:#166534;">See the send history</a></div>`;
+    const body = out.html ?? personalEmailHtml(out.text);
+    const html = body.replace("<body>", `<body>${banner}`);
+    const text = [intro, link, "", "----", "", out.text].join("\n");
+    await sendRetreatEmail(to, { subject, html, text });
+  } catch (err) {
+    console.error("[retreat-comms] sent copy failed:", err instanceof Error ? err.message : err);
+  }
+}
+
+/** Tells the admins (and the default sender) what's being held, once per held copy. */
+async function emailHeldNotice(admin: SupabaseClient, held: HeldNotice[]): Promise<void> {
+  const to = await noticeRecipients(admin);
   if (to.length === 0) return;
 
   // Grouped: one line per retreat + communication + reason.

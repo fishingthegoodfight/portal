@@ -90,7 +90,7 @@ async function LibraryLoader() {
           <CardTitle>Automatic sending: {sendingFrom ? "on" : "off"}</CardTitle>
           <CardDescription>
             {sendingFrom
-              ? `On since ${new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Denver" }).format(new Date(sendingFrom))} (Mountain). Checked every 5 minutes. A message with a problem (an empty field, no sender) is held and you're emailed; once it's fixed it goes out, for up to 2 days after it was due.`
+              ? `On since ${new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Denver" }).format(new Date(sendingFrom))} (Mountain). Checked every 5 minutes. A message with a problem (an empty field, no sender) is held and you're emailed; once it's fixed it goes out, for up to 2 days after it was due. Each time a message goes out, you get one copy of it saying who it went to (not the registration emails).`
               : "Nothing goes out on its own yet. Until it's on, the pre-retreat check-in emails still come from the old daily job, and the registration emails (confirmed, waitlist) use their standard wording; once it's on, they come from the templates below."}
           </CardDescription>
         </CardHeader>
