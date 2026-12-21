@@ -7,7 +7,9 @@ import { publicEventPath } from "@/lib/event-slug";
 import { dateInZone, formatEventDateRange } from "@/lib/format-date";
 import { SCHEDULE_ZONE } from "@/lib/opportunities-schedule";
 import { loadUpcomingPublicEvents, publicLocationSummary, type PublicEvent } from "@/lib/public-events";
+import { loadRetreatPublicInfo, townLabel } from "@/lib/retreats";
 import { getSiteUrl } from "@/lib/site-url";
+import { createAnonClient } from "@/lib/supabase/anon";
 
 /**
  * The weekly bulletin (app/bulletin): a printable page chapter leads bring
@@ -55,8 +57,8 @@ export type BulletinEvent = {
 
 export type BulletinRegion = { name: string; events: BulletinEvent[] };
 
-/** A retreat open for enrollment. Retreats aren't in the portal yet, so
- * loadOpenRetreats returns none; the section is laid out ready for them. */
+/** A retreat open for enrollment: published, scheduled and not yet over,
+ * the same retreats the public list (/retreats) shows. */
 export type BulletinRetreat = {
   name: string;
   dates: string;
@@ -86,11 +88,38 @@ export type Bulletin = {
 const ONLINE = "Online";
 const OTHER = "Other";
 
-/** Retreats open for enrollment, soonest first. None until retreats are
- * built into the portal: return them here then, and they show on the
- * bulletin and in the Monday email with no other change. */
-async function loadOpenRetreats(): Promise<BulletinRetreat[]> {
-  return [];
+/** "Thu, Mar 12 – Sun, Mar 15" in the retreat's own time zone; one day
+ * alone when it starts and ends on the same date. */
+function retreatDates(event: PublicEvent): string {
+  const fmt = new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: event.timezone });
+  const start = fmt.format(new Date(event.starts_at));
+  const end = event.ends_at ? fmt.format(new Date(event.ends_at)) : start;
+  return end === start ? start : `${start} – ${end}`;
+}
+
+/** Retreats open for enrollment, soonest first, whatever the date window
+ * or region of the rest of the bulletin: a retreat fills months ahead and
+ * draws from every region. Read as anon, like the public retreat tiles
+ * (components/public-retreat-tiles.tsx), so nothing shows here that the
+ * public pages don't. Where: the lodging's town, else the water's, else
+ * the event's own location. */
+async function loadOpenRetreats(now: Date): Promise<BulletinRetreat[]> {
+  const retreats = (await loadUpcomingPublicEvents(now)).filter((e) => e.kind === "retreat");
+  const anon = createAnonClient();
+  const infos = await Promise.all(retreats.map((e) => loadRetreatPublicInfo(anon, e.id)));
+  return retreats.map((event, i) => {
+    const info = infos[i];
+    return {
+      name: event.name,
+      dates: retreatDates(event),
+      where:
+        (info && (townLabel(info.lodging_city, info.lodging_state) ?? townLabel(info.fishing_city, info.fishing_state))) ??
+        publicLocationSummary(event),
+      enrolled: event.spots_taken ?? 0,
+      capacity: event.capacity,
+      path: publicEventPath(event.slug),
+    };
+  });
 }
 
 /** Open volunteer roles at these events (not cancelled, not yet full), by
@@ -187,7 +216,7 @@ async function loadEventsByRegion(now: Date, days: number) {
 export async function loadBulletin(now: Date, region?: string | null): Promise<Bulletin> {
   const [{ regions: allRegions, regionNames }, retreats] = await Promise.all([
     loadEventsByRegion(now, BULLETIN_DAYS),
-    loadOpenRetreats(),
+    loadOpenRetreats(now),
   ]);
   // A region's bulletin keeps the online events: anyone can join those.
   const regions = region
