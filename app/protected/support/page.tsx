@@ -124,7 +124,7 @@ function RequestBody({ r, myName }: { r: OwnSupportRequest; myName: string }) {
         </p>
       )}
 
-      {r.canRenew && <SupportRenewalButton previousId={r.id} />}
+      {r.canRenew && <SupportRenewalButton previousId={r.id} scholarship={r.program === "scholarship"} />}
       {cancellable && <WithdrawRequestButton requestId={r.id} />}
     </div>
   );

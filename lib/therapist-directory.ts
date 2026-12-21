@@ -5,7 +5,8 @@
  * onboarding" entry in schema-changes.sql); every read goes through
  * lib/therapist-access.ts.
  */
-import type { PayType, SessionKind, SupportStatus, TherapistOnboardingStatus } from "@/lib/therapy-support";
+import type { InsuranceAnswer, PayType, SessionKind, SupportStatus, TherapistOnboardingStatus } from "@/lib/therapy-support";
+import { SCHOLARSHIP_TERMS_VERSION } from "@/lib/therapy-terms";
 
 export const FOCUS_AREAS = [
   ["anxiety", "Anxiety"],
@@ -101,6 +102,9 @@ export type TherapistProfileInput = {
   license_attested: boolean;
   accepts_scholarship: boolean;
   scholarship_agreed: boolean;
+  /** The version of the terms on their screen when they agreed
+   * (lib/therapy-terms.ts); the database requires the current one. */
+  scholarship_terms_version: string;
   payment_email: string;
   payment_method: "ach" | "check" | "";
   liability_insurance: boolean | null;
@@ -147,6 +151,8 @@ export type MyTherapistProfile = {
   license_attested_at: string | null;
   accepts_scholarship: boolean;
   scholarship_agreed_at: string | null;
+  /** The version of the terms they agreed to (lib/therapy-terms.ts). */
+  scholarship_terms_version: string | null;
   payment_email: string | null;
   payment_method: "ach" | "check" | null;
   liability_insurance: boolean | null;
@@ -204,6 +210,7 @@ export const EMPTY_PROFILE: TherapistProfileInput = {
   license_attested: false,
   accepts_scholarship: false,
   scholarship_agreed: false,
+  scholarship_terms_version: "",
   payment_email: "",
   payment_method: "",
   liability_insurance: null,
@@ -211,7 +218,8 @@ export const EMPTY_PROFILE: TherapistProfileInput = {
 };
 
 /** The form, filled in from a saved profile. Agreements already given stay
- * checked. */
+ * checked, except scholarship terms that have changed since: those they
+ * read and agree to again. */
 export function profileToInput(p: MyTherapistProfile): TherapistProfileInput {
   return {
     name: p.name,
@@ -252,7 +260,8 @@ export function profileToInput(p: MyTherapistProfile): TherapistProfileInput {
     directory_agreed: p.directory_agreed_at !== null,
     license_attested: false,
     accepts_scholarship: p.accepts_scholarship,
-    scholarship_agreed: p.scholarship_agreed_at !== null,
+    scholarship_agreed: p.scholarship_agreed_at !== null && p.scholarship_terms_version === SCHOLARSHIP_TERMS_VERSION,
+    scholarship_terms_version: p.scholarship_terms_version ?? "",
     payment_email: p.payment_email ?? "",
     payment_method: p.payment_method ?? "",
     liability_insurance: p.liability_insurance,
@@ -303,7 +312,7 @@ export type TherapistClient = {
   name: string;
   status: SupportStatus;
   is_renewal: boolean;
-  has_insurance: "yes" | "no" | "not_sure" | null;
+  has_insurance: InsuranceAnswer | null;
   contribution_cents: number | null;
   ftgf_cents: number | null;
   sessions_approved: number | null;

@@ -54,7 +54,7 @@ export default function TherapistDirectoryPage({ searchParams }: { searchParams:
           marked &ldquo;Takes FTGF scholarship&rdquo; can see you with FTGF&apos;s help paying.
         </p>
         <p className="text-xs text-muted-foreground">
-          FTGF checks each therapist&apos;s license, but doesn&apos;t screen, endorse or refer: you choose who&apos;s right
+          FTGF checks each therapist&apos;s license when they join, but doesn&apos;t screen, endorse or refer: you choose who&apos;s right
           for you. In a crisis, call or text 988, any time.
         </p>
       </div>

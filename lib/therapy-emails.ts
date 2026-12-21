@@ -349,7 +349,7 @@ export async function notifyTherapistDecision(therapistId: number): Promise<bool
 
 // ---- The daily reminders -----------------------------------------------------------------
 
-export type TherapistReminderSummary = { confirmCurrent: number; logSessions: number; failed: number };
+export type TherapistReminderSummary = { confirmCurrent: number; logSessions: number; terms: number; failed: number };
 
 /** Run from the daily reminders cron with the service role. The database
  * claims each reminder before returning it, so a rerun never repeats one. */
@@ -357,15 +357,17 @@ export async function runTherapistReminders(
   db: SupabaseClient,
   { today, dry }: { today: string; dry: boolean },
 ): Promise<TherapistReminderSummary> {
-  const summary: TherapistReminderSummary = { confirmCurrent: 0, logSessions: 0, failed: 0 };
+  const summary: TherapistReminderSummary = { confirmCurrent: 0, logSessions: 0, terms: 0, failed: 0 };
   if (dry) return summary;
   const { data, error } = await db.rpc("therapy_claim_therapist_reminders", { p_today: today });
   if (error) throw new Error(error.message);
-  const due = (data ?? { confirm_current: [], log_sessions: [] }) as {
-    confirm_current: TherapistTarget[];
-    log_sessions: TherapistTarget[];
+  const due = (data ?? {}) as {
+    confirm_current?: TherapistTarget[];
+    log_sessions?: TherapistTarget[];
+    /** Scholarship therapists who agreed to older terms: once per version. */
+    terms?: TherapistTarget[];
   };
-  for (const t of due.confirm_current) {
+  for (const t of due.confirm_current ?? []) {
     if (!t.email) continue;
     const ok = await send("confirm current", {
       to: t.email,
@@ -381,7 +383,24 @@ export async function runTherapistReminders(
     if (ok) summary.confirmCurrent++;
     else summary.failed++;
   }
-  for (const t of due.log_sessions) {
+  for (const t of due.terms ?? []) {
+    if (!t.email) continue;
+    const ok = await send("terms changed", {
+      to: t.email,
+      recipientName: t.first_name ?? t.name,
+      subject: "Please review FTGF's updated scholarship terms",
+      paragraphs: [
+        "We've updated the terms for seeing FTGF scholarship clients after a legal review. They make clearer what you may bill for sessions billed to insurance, and that FTGF can't help with what a client owes for sessions billed to Medicare or Medicaid. Professional liability insurance is now required to see scholarship clients.",
+        "Please read the terms and agree again in your profile. Until you do, you can't take on new FTGF scholarship clients. Clients you're already seeing, and logging their sessions, aren't affected.",
+        `Questions? Write to us at ${CONTACT_EMAIL}.`,
+      ],
+      buttonLabel: "Review the terms",
+      path: `${THERAPIST_HOME}/profile`,
+    });
+    if (ok) summary.terms++;
+    else summary.failed++;
+  }
+  for (const t of due.log_sessions ?? []) {
     if (!t.email) continue;
     const ok = await send("log sessions", {
       to: t.email,

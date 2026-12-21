@@ -10,6 +10,7 @@ import { addDays, dateInZone, formatDateInZone, todayInZone } from "@/lib/format
 import { withNext } from "@/lib/safe-next";
 import { CONTACT_EMAIL } from "@/lib/contact";
 import { ONBOARDING_STATUS_LABELS } from "@/lib/therapy-support";
+import { SCHOLARSHIP_TERMS_VERSION } from "@/lib/therapy-terms";
 import { TherapistProfileForm } from "@/components/therapist-profile-form";
 import { ReplaceW9Form, ViewMyW9Button } from "@/components/therapist-w9";
 import { TherapistClients } from "@/components/therapist-clients";
@@ -98,6 +99,9 @@ async function TherapistLoader({ searchParams }: { searchParams: Promise<SearchP
   const confirmedAt = profile.confirmed_current_at ?? profile.verified_at;
   // Five months on, a month before it drops out of the directory.
   const staleSoon = confirmedAt !== null && addDays(dateInZone(new Date(confirmedAt), ZONE), 150) <= todayInZone(ZONE);
+  // The scholarship terms changed since they agreed: no new clients until
+  // they agree to the current ones.
+  const termsOutdated = profile.accepts_scholarship && profile.scholarship_terms_version !== SCHOLARSHIP_TERMS_VERSION;
   const needConfirm = profile.listed && profile.onboarding_status === "verified" && (staleSoon || !profile.listed_now);
 
   return (
@@ -177,11 +181,30 @@ async function TherapistLoader({ searchParams }: { searchParams: Promise<SearchP
               </li>
               <li>
                 FTGF scholarship:{" "}
-                {profile.accepts_scholarship ? "you're set up to see FTGF scholarship clients." : "not taking scholarship clients."}
+                {!profile.accepts_scholarship
+                  ? "not taking scholarship clients."
+                  : termsOutdated
+                    ? "waiting for you to agree to the updated terms."
+                    : "you're set up to see FTGF scholarship clients."}
               </li>
             </ul>
           )}
           {needConfirm && <ConfirmCurrentButton />}
+          {termsOutdated && (
+            <div className="flex flex-col gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-amber-900 dark:text-amber-200">
+              <p className="font-medium">We&apos;ve updated the FTGF scholarship terms.</p>
+              <p>
+                Please read them and agree again in your profile. Until you do, you can&apos;t take on new FTGF
+                scholarship clients. Clients you&apos;re already seeing, and logging their sessions, aren&apos;t affected.
+                Professional liability insurance is now required to see scholarship clients.
+              </p>
+              <div>
+                <Button asChild size="sm">
+                  <Link href={`${THERAPIST_HOME}/profile`}>Review the terms</Link>
+                </Button>
+              </div>
+            </div>
+          )}
           {profile.accepts_scholarship && (
             <div className="flex flex-col gap-2 rounded-md border p-3">
               {profile.w9_received ? (

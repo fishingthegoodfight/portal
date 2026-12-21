@@ -19,15 +19,7 @@ import {
   type ContactFirst,
   type TherapistProfileInput,
 } from "@/lib/therapist-directory";
-import {
-  formatCents,
-  FTGF_MAX_CENTS,
-  PARTICIPANT_SHARE_DOLLARS,
-  PAYMENTS_PER_APPROVAL,
-  SESSION_FEE_CENTS,
-  SESSIONS_PER_APPROVAL,
-  SESSIONS_PER_PAYMENT,
-} from "@/lib/therapy-support";
+import { currentScholarshipTerms, SCHOLARSHIP_TERMS_VERSION } from "@/lib/therapy-terms";
 import { US_STATE_NAMES } from "@/lib/us-states";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -174,6 +166,10 @@ export function TherapistProfileForm({
       setError(`Unknown state code: ${unknown.join(", ")}. Use two letters, like WY.`);
       return;
     }
+    if (f.accepts_scholarship && f.liability_insurance !== true) {
+      setError("Professional liability insurance is required to see FTGF scholarship clients.");
+      return;
+    }
     // Scholarship clients need a W-9 on file: upload it first, then save.
     if (f.accepts_scholarship && !w9File && !w9OnFile) {
       setError("Upload your completed, signed W-9 to see FTGF scholarship clients.");
@@ -191,7 +187,8 @@ export function TherapistProfileForm({
       w9Path = up.path;
     }
     const result = await saveTherapistProfileAction(
-      { ...f, compact_states: [...new Set(compact)], w9_path: w9Path },
+      // The version of the terms they just read and agreed to.
+      { ...f, compact_states: [...new Set(compact)], w9_path: w9Path, scholarship_terms_version: SCHOLARSHIP_TERMS_VERSION },
       inviteToken,
     );
     setSaving(false);
@@ -274,6 +271,17 @@ export function TherapistProfileForm({
               <Input id="t_sup_license" maxLength={200} value={f.supervisor_license} onChange={(e) => set("supervisor_license", e.target.value)} />
             </Field>
           </div>
+        )}
+        <YesNo
+          name="liability"
+          label="Do you carry professional liability insurance?"
+          value={f.liability_insurance}
+          onChange={(v) => set("liability_insurance", v)}
+        />
+        {f.accepts_scholarship && f.liability_insurance === false && (
+          <p className="-mt-2 text-sm text-amber-700 dark:text-amber-400">
+            It&apos;s required to see FTGF scholarship clients (section 2). It isn&apos;t needed just to be listed.
+          </p>
         )}
       </Section>
 
@@ -477,37 +485,14 @@ export function TherapistProfileForm({
         {f.accepts_scholarship && (
           <div className="flex flex-col gap-4">
             <ol className="flex list-decimal flex-col gap-2 rounded-md border bg-muted/40 p-4 pl-8 text-sm">
-              <li>
-                The session fee is <strong>{formatCents(SESSION_FEE_CENTS)}</strong>, and you accept it as payment in
-                full. You don&apos;t bill the client for anything beyond it.
-              </li>
-              <li>
-                The client pays you his share directly each session: at least ${PARTICIPANT_SHARE_DOLLARS}, unless FTGF
-                approves less. You&apos;ll see his amount and FTGF&apos;s before you confirm him as your client.
-              </li>
-              <li>
-                FTGF pays you the rest, up to <strong>{formatCents(FTGF_MAX_CENTS)}</strong> a session. If he uses
-                insurance, FTGF helps with what he owes for the session (copay or deductible) the same way: what he
-                owed minus his share, up to {formatCents(FTGF_MAX_CENTS)}.
-              </li>
-              <li>
-                Each approval covers up to {SESSIONS_PER_APPROVAL} sessions, and he can apply to renew. Sessions before
-                his approval date, or beyond the approved number, aren&apos;t covered.
-              </li>
-              <li>
-                FTGF pays only for sessions that happen. You may charge him a no-show or late-cancel fee of no more
-                than his own share.
-              </li>
-              <li>
-                You log each session in this portal (date, and for insurance sessions what he owed), by the 5th of
-                the next month. No diagnosis or notes. FTGF pays you once every {SESSIONS_PER_PAYMENT} sessions: at
-                most {PAYMENTS_PER_APPROVAL} payments for an approval, and a last one for any left when it ends.
-              </li>
-              <li>
-                Before you share anything with FTGF, he signs FTGF&apos;s release (when he applies) allowing you to
-                confirm he&apos;s your client and his session dates. You may also use your own release form.
-              </li>
+              {currentScholarshipTerms().map((term, i) => (
+                <li key={i}>{term}</li>
+              ))}
             </ol>
+            <p className="text-sm text-muted-foreground">
+              Professional liability insurance is required to see FTGF scholarship clients (see &ldquo;Your
+              license&rdquo; above).
+            </p>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field id="t_pay_email" label="Where should payment notices go?">
                 <Input id="t_pay_email" type="email" maxLength={200} value={f.payment_email} onChange={(e) => set("payment_email", e.target.value)} />
@@ -523,12 +508,6 @@ export function TherapistProfileForm({
                 </Select>
               </Field>
             </div>
-            <YesNo
-              name="liability"
-              label="Do you carry professional liability insurance?"
-              value={f.liability_insurance}
-              onChange={(v) => set("liability_insurance", v)}
-            />
             <Check checked={f.scholarship_agreed} onChange={(v) => set("scholarship_agreed", v)}>
               I agree to these terms for every FTGF scholarship client I see.
             </Check>

@@ -12,10 +12,12 @@ import {
   loadTherapySettings,
 } from "@/lib/therapy-access";
 import { formatDateInZone, todayInZone } from "@/lib/format-date";
+import { releaseEndsOn } from "@/lib/therapy-terms";
 import {
   CONTACT_LABELS,
   formatCents,
   formatMonth,
+  formatPlainDate,
   INSURANCE_LABELS,
   ONBOARDING_STATUS_LABELS,
   PARTICIPANT_SHARE_DOLLARS,
@@ -164,7 +166,17 @@ async function RequestLoader({ params }: { params: Promise<{ id: string }> }) {
               />
               <Row label="Why less" value={q.contribution_note && <span className="whitespace-pre-line">{q.contribution_note}</span>} />
               <Row label="Insurance could help" value={q.has_insurance && INSURANCE_LABELS[q.has_insurance]} />
-              <Row label="Release signed" value={q.release_signed_at && `${date(q.release_signed_at)} by ${q.release_name ?? ""}`} />
+              <Row
+                label="Release signed"
+                value={
+                  q.release_signed_at &&
+                  `${date(q.release_signed_at)} by ${q.release_name ?? ""}${
+                    q.release_version
+                      ? `; ends ${formatPlainDate(releaseEndsOn(q.release_signed_at, q.release_version)!)} unless he renews`
+                      : " (the earlier release, with no end date)"
+                  }`
+                }
+              />
             </dl>
           </CardContent>
         </Card>

@@ -28810,3 +28810,675 @@ commit;
 --    where table_schema = 'public' and table_name = 'retreat_volunteer_survey_responses'
 --      and column_name in ('not_serving', 'not_serving_marked_by');
 --   select tgname from pg_trigger where tgname = 'retreat_survey_responses_not_serving_guard';
+
+-- =============================================================================
+-- 2026-12-21 — Therapist network: changes after legal review
+-- =============================================================================
+-- Legal reviewed the therapist agreement wording. The wording itself is in
+-- the app (lib/therapy-terms.ts); this is what the database does about it:
+--
+-- 1. Versioned scholarship terms. therapy_therapists.scholarship_terms_version
+--    is the version a therapist agreed to (therapy_scholarship_terms_version()
+--    is the current one; the text of each version is kept in
+--    lib/therapy-terms.ts). Agreeing to a new version is a new acceptance
+--    (scholarship_agreed_at moves). therapy_therapist_ready now needs the
+--    current version, and therapist_respond_to_client won't confirm a new
+--    client without it, so therapists who agreed to the old terms take no
+--    new clients until they agree again. Current clients and session
+--    logging carry on. The daily reminders email each of them once per
+--    version (terms_reminded_version).
+-- 2. Professional liability insurance is required to see scholarship
+--    clients (therapist_save_profile).
+-- 3. A new member release (end date, revocation, treatment not conditioned
+--    on signing, redisclosure). therapy_requests.release_version records
+--    which one he signed (therapy_release_version() is current). Renewals
+--    no longer carry the old release over: he signs the current one again
+--    (request_support_renewal goes to member_details; therapy_advance_requests
+--    needs the current release). Current approvals carry on unchanged.
+-- 4. Medicare/Medicaid: a new insurance answer, 'government'. FTGF doesn't
+--    help with copays or deductibles for sessions billed to them, so
+--    therapist_log_session refuses an insurance session for such a client.
+--
+-- Existing tables, new columns: covered by their table-level grants.
+-- New functions are internal (revoked below). RUN THIS BEFORE the code
+-- deploys.
+-- =============================================================================
+begin;
+
+alter table public.therapy_therapists
+  add column if not exists scholarship_terms_version text check (char_length(scholarship_terms_version) <= 20),
+  add column if not exists terms_reminded_version text check (char_length(terms_reminded_version) <= 20);
+
+alter table public.therapy_requests
+  add column if not exists release_version text check (char_length(release_version) <= 20);
+
+-- has_insurance gains 'government' (Medicare or Medicaid).
+do $$
+declare c text;
+begin
+  for c in
+    select conname from pg_constraint
+     where conrelid = 'public.therapy_requests'::regclass and contype = 'c'
+       and pg_get_constraintdef(oid) like '%has_insurance%' and pg_get_constraintdef(oid) like '%not_sure%'
+  loop
+    execute format('alter table public.therapy_requests drop constraint %I', c);
+  end loop;
+end $$;
+alter table public.therapy_requests
+  add constraint therapy_requests_has_insurance_check
+  check (has_insurance in ('yes', 'government', 'no', 'not_sure'));
+
+-- The current versions. Change these (and lib/therapy-terms.ts) together
+-- whenever the wording changes.
+create or replace function public.therapy_scholarship_terms_version()
+returns text language sql immutable as $function$ select '2026-12-21'::text $function$;
+
+create or replace function public.therapy_release_version()
+returns text language sql immutable as $function$ select '2026-12-21'::text $function$;
+
+create or replace function public.therapy_therapist_ready(p_therapist_id bigint)
+returns boolean
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select coalesce((
+    select t.onboarding_status = 'verified' and t.accepts_scholarship and t.scholarship_agreed_at is not null
+           and t.w9_received
+           and t.scholarship_terms_version = public.therapy_scholarship_terms_version()
+      from public.therapy_therapists t where t.id = p_therapist_id), false);
+$function$;
+
+create or replace function public.therapist_save_profile(p jsonb, p_invite_token text default null)
+returns jsonb
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_uid uuid := auth.uid();
+  v_tid bigint := public.therapy_my_therapist_id();
+  v_old public.therapy_therapists%rowtype;
+  v_inv public.therapy_invites%rowtype;
+  v_name text := nullif(btrim(p->>'name'), '');
+  v_licenses jsonb := coalesce(p->'licenses', '[]'::jsonb);
+  v_offices jsonb := coalesce(p->'offices', '[]'::jsonb);
+  v_listed boolean := coalesce((p->>'listed')::boolean, false);
+  v_sch boolean := coalesce((p->>'accepts_scholarship')::boolean, false);
+  v_in_person boolean := coalesce((p->>'in_person')::boolean, false);
+  v_tele boolean := coalesce((p->>'telehealth')::boolean, false);
+  v_focus text[] := array(select jsonb_array_elements_text(coalesce(p->'focus_areas', '[]'::jsonb)));
+  v_approaches text[] := array(select jsonb_array_elements_text(coalesce(p->'approaches', '[]'::jsonb)));
+  v_sees text[] := array(select jsonb_array_elements_text(coalesce(p->'sees', '[]'::jsonb)));
+  v_compact text[] := array(select upper(jsonb_array_elements_text(coalesce(p->'compact_states', '[]'::jsonb))));
+  v_contact_first text := nullif(p->>'contact_first', '');
+  v_email text := nullif(btrim(p->>'email'), '');
+  v_phone text := nullif(btrim(p->>'phone'), '');
+  v_booking text := nullif(btrim(p->>'booking_url'), '');
+  v_status text;
+  v_new boolean := false;
+  v_w9_path text := nullif(btrim(p->>'w9_path'), '');
+  v_advanced bigint[] := '{}';
+  l jsonb;
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated' using errcode = '42501';
+  end if;
+
+  -- Checks. The form checks the same; these are the rules.
+  if v_name is null then
+    raise exception 'Add your name' using errcode = '22023';
+  end if;
+  if jsonb_typeof(v_licenses) <> 'array' or jsonb_array_length(v_licenses) = 0 then
+    raise exception 'Add your license (state, type and number)' using errcode = '22023';
+  end if;
+  if jsonb_array_length(v_licenses) > 10 then
+    raise exception 'Up to 10 licenses' using errcode = '22023';
+  end if;
+  for l in select * from jsonb_array_elements(v_licenses) loop
+    if coalesce(l->>'state', '') !~ '^[A-Z]{2}$'
+       or nullif(btrim(l->>'type'), '') is null
+       or nullif(btrim(l->>'number'), '') is null then
+      raise exception 'Each license needs its state, type and number' using errcode = '22023';
+    end if;
+    if nullif(l->>'expires_on', '') is not null and (l->>'expires_on') !~ '^\d{4}-\d{2}-\d{2}$' then
+      raise exception 'A license expiry date isn''t a date' using errcode = '22023';
+    end if;
+  end loop;
+  if coalesce((p->>'pre_licensed')::boolean, false)
+     and (nullif(btrim(p->>'supervisor_name'), '') is null or nullif(btrim(p->>'supervisor_license'), '') is null) then
+    raise exception 'Add your supervisor''s name and license' using errcode = '22023';
+  end if;
+  if not v_in_person and not v_tele then
+    raise exception 'Choose in person, telehealth, or both' using errcode = '22023';
+  end if;
+  if v_in_person and (jsonb_typeof(v_offices) <> 'array' or jsonb_array_length(v_offices) = 0) then
+    raise exception 'Add your office''s city and state' using errcode = '22023';
+  end if;
+  if jsonb_array_length(v_offices) > 3 then
+    raise exception 'Up to 3 offices' using errcode = '22023';
+  end if;
+  for l in select * from jsonb_array_elements(v_offices) loop
+    if nullif(btrim(l->>'city'), '') is null or coalesce(l->>'state', '') !~ '^[A-Z]{2}$' then
+      raise exception 'Each office needs its city and state' using errcode = '22023';
+    end if;
+  end loop;
+  if exists (select 1 from unnest(v_compact) c where c !~ '^[A-Z]{2}$') then
+    raise exception 'Unknown state in the compact states' using errcode = '22023';
+  end if;
+  if coalesce(p->>'accepting', '') not in ('yes', 'waitlist', 'no') then
+    raise exception 'Say whether you''re accepting new clients' using errcode = '22023';
+  end if;
+  if cardinality(v_focus) = 0 or cardinality(v_focus) > 5 then
+    raise exception 'Choose 1 to 5 focus areas' using errcode = '22023';
+  end if;
+  if cardinality(v_approaches) > 20 or cardinality(v_sees) > 5
+     or exists (select 1 from unnest(v_focus || v_approaches || v_sees) x where char_length(x) > 60) then
+    raise exception 'Too many choices' using errcode = '22023';
+  end if;
+  if v_email is null and v_phone is null and v_booking is null then
+    raise exception 'Add at least one way to reach you: email, phone or a booking link' using errcode = '22023';
+  end if;
+  if v_contact_first is null
+     or (v_contact_first = 'email' and v_email is null)
+     or (v_contact_first = 'phone' and v_phone is null)
+     or (v_contact_first = 'booking' and v_booking is null) then
+    raise exception 'Choose how guys should reach you first (and fill it in)' using errcode = '22023';
+  end if;
+  if not coalesce((p->>'license_attested')::boolean, false) then
+    raise exception 'Confirm your license is active and in good standing' using errcode = '22023';
+  end if;
+  if not v_listed and not v_sch then
+    raise exception 'Choose to be listed in the directory, to see FTGF scholarship clients, or both' using errcode = '22023';
+  end if;
+  if v_listed then
+    if not coalesce((p->>'directory_agreed')::boolean, false) then
+      raise exception 'Check the directory agreements to be listed' using errcode = '22023';
+    end if;
+    if nullif(btrim(p->>'about'), '') is null then
+      raise exception 'Tell guys what they should know before reaching out' using errcode = '22023';
+    end if;
+  end if;
+  if v_sch then
+    if not coalesce((p->>'scholarship_agreed')::boolean, false) then
+      raise exception 'Check the scholarship terms to see FTGF scholarship clients' using errcode = '22023';
+    end if;
+    if nullif(btrim(p->>'payment_email'), '') is null then
+      raise exception 'Add where payment notices should go' using errcode = '22023';
+    end if;
+    if coalesce(p->>'payment_method', '') not in ('ach', 'check') then
+      raise exception 'Choose how you''d like to be paid' using errcode = '22023';
+    end if;
+    -- The terms on their screen must be the current ones.
+    if p->>'scholarship_terms_version' is distinct from public.therapy_scholarship_terms_version() then
+      raise exception 'The FTGF scholarship terms have changed. Reload the page, read them and agree again.' using errcode = '22023';
+    end if;
+    if not coalesce((p->>'liability_insurance')::boolean, false) then
+      raise exception 'Professional liability insurance is required to see FTGF scholarship clients' using errcode = '22023';
+    end if;
+  end if;
+  -- A new W-9 must be their own upload, in their own folder.
+  if v_w9_path is not null then
+    if v_w9_path !~ ('^' || v_uid::text || '/[A-Za-z0-9_-]{1,80}\.(pdf|jpg|png)$') then
+      raise exception 'That W-9 file isn''t yours' using errcode = '42501';
+    end if;
+    if not exists (select 1 from storage.objects where bucket_id = 'therapist-w9' and name = v_w9_path) then
+      raise exception 'Your W-9 didn''t upload. Try again.' using errcode = 'P0001';
+    end if;
+  end if;
+
+  -- A new profile with a renewal's invite takes over that admin-made record.
+  if v_tid is null and p_invite_token is not null then
+    select * into v_inv from public.therapy_invites
+     where token = p_invite_token and claimed_at is null and cancelled_at is null;
+    if found and v_inv.legacy_therapist_id is not null
+       and exists (select 1 from public.therapy_therapists where id = v_inv.legacy_therapist_id and user_id is null) then
+      v_tid := v_inv.legacy_therapist_id;
+      update public.therapy_therapists set user_id = v_uid where id = v_tid;
+    end if;
+  end if;
+
+  if v_tid is null then
+    insert into public.therapy_therapists (name, user_id, created_by, onboarding_status)
+    values (v_name, v_uid, v_uid, 'submitted')
+    returning id into v_tid;
+    v_new := true;
+  end if;
+  select * into v_old from public.therapy_therapists where id = v_tid for update;
+
+  v_status := case
+    when v_new then 'submitted'
+    when v_old.onboarding_status in ('legacy', 'needs_changes') then 'submitted'
+    when v_old.onboarding_status = 'verified'
+         and (v_old.name is distinct from v_name or v_old.licenses is distinct from v_licenses
+              or v_old.pre_licensed is distinct from coalesce((p->>'pre_licensed')::boolean, false)) then 'submitted'
+    else v_old.onboarding_status
+  end;
+  -- Scholarship clients need a W-9 on file: a new upload, or one already
+  -- received (and not marked as needing replacing).
+  if v_sch and v_w9_path is null and not coalesce(v_old.w9_received, false) then
+    raise exception 'Upload your completed, signed W-9 to see FTGF scholarship clients' using errcode = '22023';
+  end if;
+
+  update public.therapy_therapists set
+    name = v_name,
+    credentials = nullif(btrim(p->>'credentials'), ''),
+    practice = nullif(btrim(p->>'practice'), ''),
+    website = nullif(btrim(p->>'website'), ''),
+    email = v_email,
+    phone = v_phone,
+    booking_url = v_booking,
+    contact_first = v_contact_first,
+    licenses = (select jsonb_agg(jsonb_build_object(
+                  'state', l2->>'state', 'type', btrim(l2->>'type'), 'number', btrim(l2->>'number'),
+                  'expires_on', nullif(l2->>'expires_on', '')))
+                  from jsonb_array_elements(v_licenses) l2),
+    license_type = (select string_agg(distinct btrim(l2->>'type'), ', ') from jsonb_array_elements(v_licenses) l2),
+    license_state = (v_licenses->0->>'state'),
+    pre_licensed = coalesce((p->>'pre_licensed')::boolean, false),
+    supervisor_name = case when coalesce((p->>'pre_licensed')::boolean, false) then nullif(btrim(p->>'supervisor_name'), '') end,
+    supervisor_license = case when coalesce((p->>'pre_licensed')::boolean, false) then nullif(btrim(p->>'supervisor_license'), '') end,
+    in_person = v_in_person,
+    offices = case when v_in_person then (select jsonb_agg(jsonb_build_object(
+                'city', btrim(o->>'city'), 'state', o->>'state', 'zip', nullif(btrim(o->>'zip'), '')))
+                from jsonb_array_elements(v_offices) o) else '[]'::jsonb end,
+    telehealth = v_tele,
+    compact_states = case when v_tele then v_compact else '{}' end,
+    sees = v_sees,
+    languages = nullif(btrim(p->>'languages'), ''),
+    accepting = p->>'accepting',
+    free_consult = (p->>'free_consult')::boolean,
+    rate_min_cents = nullif(p->>'rate_min_cents', '')::integer,
+    rate_max_cents = nullif(p->>'rate_max_cents', '')::integer,
+    sliding_scale = (p->>'sliding_scale')::boolean,
+    insurance_plans = nullif(btrim(p->>'insurance_plans'), ''),
+    superbills = (p->>'superbills')::boolean,
+    focus_areas = v_focus,
+    approaches = v_approaches,
+    about = nullif(btrim(p->>'about'), ''),
+    first_session = nullif(btrim(p->>'first_session'), ''),
+    show_photo = coalesce((p->>'show_photo')::boolean, false),
+    listed = v_listed,
+    directory_agreed_at = case when v_listed then coalesce(v_old.directory_agreed_at, now()) end,
+    license_attested_at = now(),
+    accepts_scholarship = v_sch,
+    -- Accepting a new version of the terms is a new acceptance.
+    scholarship_agreed_at = case when v_sch then
+                              case when v_old.scholarship_terms_version = public.therapy_scholarship_terms_version()
+                                   then coalesce(v_old.scholarship_agreed_at, now()) else now() end end,
+    scholarship_terms_version = case when v_sch then public.therapy_scholarship_terms_version() end,
+    payment_email = case when v_sch then nullif(btrim(p->>'payment_email'), '') end,
+    payment_method = case when v_sch then p->>'payment_method' end,
+    liability_insurance = (p->>'liability_insurance')::boolean,
+    w9_path = coalesce(v_w9_path, v_old.w9_path),
+    w9_uploaded_at = case when v_w9_path is not null then now() else v_old.w9_uploaded_at end,
+    w9_received = case when v_w9_path is not null then true else v_old.w9_received end,
+    w9_received_at = case when v_w9_path is not null then now() else v_old.w9_received_at end,
+    onboarding_status = v_status,
+    submitted_at = case when v_status = 'submitted' and v_old.onboarding_status is distinct from 'submitted' then now()
+                        else coalesce(v_old.submitted_at, now()) end,
+    verification_note = case when v_status = 'submitted' then null else v_old.verification_note end,
+    confirmed_current_at = now(),
+    updated_at = now()
+  where id = v_tid;
+
+  if p_invite_token is not null then
+    v_advanced := public.therapy_claim_invite(p_invite_token, v_tid);
+  end if;
+  -- Already verified and just opted in: anyone waiting on them moves on.
+  v_advanced := v_advanced || public.therapy_advance_requests(v_tid);
+
+  return jsonb_build_object(
+    'id', v_tid,
+    'status', v_status,
+    'needs_verifying', v_status = 'submitted' and (v_new or v_old.onboarding_status is distinct from 'submitted'),
+    'w9_requested', false,
+    -- The W-9 this one replaced, for the app to delete.
+    'old_w9_path', case when v_w9_path is not null and v_old.w9_path is distinct from v_w9_path then v_old.w9_path end,
+    'advanced', to_jsonb(array(select distinct unnest(v_advanced))));
+end $function$;
+
+create or replace function public.therapist_respond_to_client(p_request_id bigint, p_accept boolean)
+returns jsonb
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_q public.therapy_requests%rowtype;
+begin
+  select * into v_q from public.therapy_requests where id = p_request_id for update;
+  if not found or v_q.therapist_id is null or v_q.therapist_id <> public.therapy_my_therapist_id() then
+    raise exception 'Not found' using errcode = '22023';
+  end if;
+  if v_q.status <> 'therapist_review' then
+    raise exception 'This has already been answered' using errcode = '22023';
+  end if;
+  -- Confirming a new client takes the current scholarship terms.
+  if p_accept and not exists (
+    select 1 from public.therapy_therapists t
+     where t.id = v_q.therapist_id and t.scholarship_terms_version = public.therapy_scholarship_terms_version()
+  ) then
+    raise exception 'The FTGF scholarship terms have changed. Please read and agree to them in your profile first.' using errcode = '22023';
+  end if;
+  if p_accept then
+    update public.therapy_requests
+       set status = 'submitted', therapist_confirmed_at = now(), status_changed_at = now()
+     where id = v_q.id;
+  else
+    update public.therapy_requests
+       set status = 'withdrawn', withdrawn_reason = 'therapist_declined', status_changed_at = now()
+     where id = v_q.id;
+  end if;
+  return jsonb_build_object('status', case when p_accept then 'submitted' else 'withdrawn' end);
+end $function$;
+
+create or replace function public.support_submit_details(
+  p_request_id bigint,
+  p_contribution_cents integer,
+  p_contribution_note text,
+  p_has_insurance text,
+  p_release_name text,
+  p_note text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_q public.therapy_requests%rowtype;
+begin
+  select * into v_q from public.therapy_requests where id = p_request_id and user_id = auth.uid() for update;
+  if not found then
+    raise exception 'Request not found' using errcode = '22023';
+  end if;
+  if v_q.status <> 'member_details' then
+    raise exception 'This request isn''t waiting on your details' using errcode = '22023';
+  end if;
+  if p_contribution_cents is null or p_contribution_cents < 100 or p_contribution_cents > 9900 then
+    raise exception 'Enter what you can pay per session, in dollars' using errcode = '22023';
+  end if;
+  if p_contribution_cents < 2000 and nullif(btrim(p_contribution_note), '') is null then
+    raise exception 'Less than $20 a session needs a few words on why, so we can approve it' using errcode = '22023';
+  end if;
+  if p_has_insurance is null or p_has_insurance not in ('yes', 'government', 'no', 'not_sure') then
+    raise exception 'Let us know whether you have insurance that could help' using errcode = '22023';
+  end if;
+  if nullif(btrim(p_release_name), '') is null then
+    raise exception 'Type your full name to sign the release' using errcode = '22023';
+  end if;
+  update public.therapy_requests
+     set contribution_cents = p_contribution_cents,
+         contribution_note = case when p_contribution_cents < 2000 then nullif(btrim(p_contribution_note), '') end,
+         has_insurance = p_has_insurance,
+         release_name = btrim(p_release_name),
+         release_signed_at = now(),
+         release_version = public.therapy_release_version(),
+         note = nullif(btrim(p_note), ''),
+         status = 'therapist_review',
+         submitted_at = now(),
+         status_changed_at = now()
+   where id = v_q.id;
+  return jsonb_build_object('status', 'therapist_review');
+end $function$;
+
+create or replace function public.therapy_advance_requests(p_therapist_id bigint)
+returns bigint[]
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_ids bigint[];
+begin
+  if not public.therapy_therapist_ready(p_therapist_id) then
+    return '{}';
+  end if;
+  with moved as (
+    update public.therapy_requests q
+       set status = case when q.contribution_cents is not null and q.release_signed_at is not null
+                              and q.release_version = public.therapy_release_version() and q.has_insurance is not null
+                         then 'therapist_review' else 'member_details' end,
+           status_changed_at = now()
+     where q.therapist_id = p_therapist_id and q.status = 'awaiting_therapist' and q.user_id is not null
+    returning q.id
+  )
+  select coalesce(array_agg(id), '{}') into v_ids from moved;
+  return v_ids;
+end $function$;
+
+-- A renewal: same program and details, linked. Scholarship: he gives his
+-- contribution and signs the current release again (member_details), then
+-- his therapist confirms; if they've never onboarded, it waits for him to
+-- invite them (awaiting_therapist). Intern sessions: Colorado only,
+-- straight to review.
+create or replace function public.request_support_renewal(p_previous_id bigint, p_note text default null)
+returns bigint
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_uid uuid := auth.uid();
+  v_prev public.therapy_requests%rowtype;
+  v_chapter text;
+  v_region text;
+  v_id bigint;
+  v_status text;
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated' using errcode = '42501';
+  end if;
+  select * into v_prev from public.therapy_requests where id = p_previous_id and user_id = v_uid for update;
+  if not found then
+    raise exception 'Request not found' using errcode = '22023';
+  end if;
+  if v_prev.sessions_approved is null
+     or public.therapy_sessions_used(v_prev.id) < v_prev.sessions_approved
+     or v_prev.status not in ('approved', 'complete') then
+    raise exception 'A renewal can be requested once all approved sessions are used' using errcode = '22023';
+  end if;
+  if exists (select 1 from public.therapy_requests where renewal_of = v_prev.id) then
+    raise exception 'A renewal has already been requested' using errcode = '22023';
+  end if;
+  if exists (
+    select 1 from public.therapy_requests
+     where user_id = v_uid and status = any(public.therapy_open_statuses()) and id <> v_prev.id
+  ) then
+    raise exception 'You already have a request open. We''ll be in touch about it.' using errcode = '22023';
+  end if;
+  if v_prev.program = 'partner'
+     and not exists (select 1 from public.profiles where id = v_uid and upper(btrim(coalesce(state, ''))) = 'CO') then
+    raise exception 'Free intern sessions are for Colorado residents (the mailing address on your profile)' using errcode = '22023';
+  end if;
+
+  update public.therapy_requests
+     set status = 'complete', status_changed_at = now(), status_changed_by = v_uid
+   where id = v_prev.id and status <> 'complete';
+
+  select p.chapter, rg.name into v_chapter, v_region
+    from public.profiles p
+    left join public.chapters c on c.name = p.chapter
+    left join public.regions rg on rg.id = c.region_id
+   where p.id = v_uid;
+
+  v_status := case
+    when v_prev.program = 'partner' then 'submitted'
+    when public.therapy_therapist_ready(v_prev.therapist_id) then 'member_details'
+    else 'awaiting_therapist'
+  end;
+
+  insert into public.therapy_requests (
+    user_id, program, renewal_of, status, chapter, region,
+    therapist_name, therapist_practice, therapist_email, therapist_phone,
+    therapist_license_type, therapist_license_state, has_insurance,
+    contact_preference, availability, note, therapist_id,
+    contribution_cents, contribution_note
+  ) values (
+    v_uid, v_prev.program, v_prev.id, v_status, v_chapter, v_region,
+    v_prev.therapist_name, v_prev.therapist_practice, v_prev.therapist_email, v_prev.therapist_phone,
+    v_prev.therapist_license_type, v_prev.therapist_license_state, v_prev.has_insurance,
+    v_prev.contact_preference, v_prev.availability, nullif(btrim(p_note), ''), v_prev.therapist_id,
+    v_prev.contribution_cents, v_prev.contribution_note
+  )
+  returning id into v_id;
+  return v_id;
+end $function$;
+
+create or replace function public.therapist_log_session(
+  p_request_id bigint,
+  p_date date,
+  p_kind text,
+  p_pay_type text default null,
+  p_cost_cents integer default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_q public.therapy_requests%rowtype;
+  v_used integer;
+  v_cost integer;
+  v_ftgf integer;
+  v_completed boolean := false;
+begin
+  select * into v_q from public.therapy_requests where id = p_request_id for update;
+  if not found or v_q.therapist_id is null or v_q.therapist_id <> public.therapy_my_therapist_id() then
+    raise exception 'Not found' using errcode = '22023';
+  end if;
+  if v_q.status <> 'approved' then
+    raise exception 'Sessions can be logged only while his approval is open' using errcode = '22023';
+  end if;
+  if p_date is null then
+    raise exception 'Add the session date' using errcode = '22023';
+  end if;
+  if p_date > public.therapy_today() then
+    raise exception 'A session date can''t be in the future' using errcode = '22023';
+  end if;
+  if p_date < (v_q.approved_at at time zone 'America/Denver')::date then
+    raise exception 'Sessions before his approval date aren''t covered' using errcode = '22023';
+  end if;
+  if exists (select 1 from public.therapy_sessions where request_id = v_q.id and session_date = p_date) then
+    raise exception 'There''s already a session logged on that date' using errcode = '22023';
+  end if;
+
+  if p_kind = 'no_show' then
+    insert into public.therapy_sessions (request_id, session_date, kind, ftgf_cents, recorded_by, logged_by_therapist)
+    values (v_q.id, p_date, 'no_show', 0, auth.uid(), true);
+    return jsonb_build_object('ftgf_cents', 0, 'completed', false);
+  elsif p_kind <> 'attended' then
+    raise exception 'Choose attended or no-show' using errcode = '22023';
+  end if;
+
+  v_used := public.therapy_sessions_used(v_q.id);
+  if v_used >= v_q.sessions_approved then
+    raise exception 'All % approved sessions are logged. More needs a renewal.', v_q.sessions_approved using errcode = '22023';
+  end if;
+  if p_pay_type = 'self_pay' then
+    v_cost := coalesce(p_cost_cents, 10000);
+    if v_cost <= 0 or v_cost > 10000 then
+      raise exception 'A self-pay session''s fee is at most $100' using errcode = '22023';
+    end if;
+  elsif p_pay_type = 'insurance' then
+    if v_q.has_insurance = 'government' then
+      raise exception 'FTGF can''t help with sessions billed to Medicare or Medicaid' using errcode = '22023';
+    end if;
+    if p_cost_cents is null or p_cost_cents < 0 or p_cost_cents > 100000 then
+      raise exception 'Add what he owed for the session (copay or deductible)' using errcode = '22023';
+    end if;
+    v_cost := p_cost_cents;
+  else
+    raise exception 'Choose self-pay or insurance' using errcode = '22023';
+  end if;
+  v_ftgf := public.therapy_ftgf_share(v_cost, coalesce(v_q.contribution_cents, 0));
+
+  insert into public.therapy_sessions (request_id, session_date, kind, pay_type, client_cost_cents, ftgf_cents, recorded_by, logged_by_therapist)
+  values (v_q.id, p_date, 'attended', p_pay_type, v_cost, v_ftgf, auth.uid(), true);
+
+  if v_used + 1 >= v_q.sessions_approved then
+    update public.therapy_requests set status = 'complete', status_changed_at = now() where id = v_q.id;
+    v_completed := true;
+  end if;
+  return jsonb_build_object('ftgf_cents', v_ftgf, 'completed', v_completed, 'request_id', v_q.id);
+end $function$;
+
+create or replace function public.therapy_claim_therapist_reminders(p_today date)
+returns jsonb
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_month date := date_trunc('month', p_today)::date;
+  v_current jsonb;
+  v_logs jsonb;
+  v_terms jsonb;
+begin
+  with c as (
+    update public.therapy_therapists t
+       set current_reminded_at = now()
+     where t.onboarding_status = 'verified' and t.listed and t.user_id is not null
+       and coalesce(t.confirmed_current_at, t.verified_at) < now() - interval '166 days'
+       and (t.current_reminded_at is null or t.current_reminded_at < coalesce(t.confirmed_current_at, t.verified_at))
+    returning t.id
+  )
+  select coalesce(jsonb_agg(public.therapy_therapist_notice_target(c.id)), '[]'::jsonb) into v_current from c;
+
+  with l as (
+    update public.therapy_therapists t
+       set log_reminded_month = v_month
+     where t.user_id is not null
+       and extract(day from p_today) <= 5
+       and (t.log_reminded_month is null or t.log_reminded_month < v_month)
+       and exists (select 1 from public.therapy_requests q
+                    where q.therapist_id = t.id and q.status = 'approved' and q.approved_at < v_month)
+    returning t.id
+  )
+  select coalesce(jsonb_agg(public.therapy_therapist_notice_target(l.id)), '[]'::jsonb) into v_logs from l;
+
+  -- Once per version: scholarship therapists who haven't agreed to the
+  -- current terms (they can't confirm new clients until they do).
+  with r as (
+    update public.therapy_therapists t
+       set terms_reminded_version = public.therapy_scholarship_terms_version()
+     where t.user_id is not null and t.accepts_scholarship
+       and t.onboarding_status in ('submitted', 'verified', 'needs_changes')
+       and t.scholarship_terms_version is distinct from public.therapy_scholarship_terms_version()
+       and t.terms_reminded_version is distinct from public.therapy_scholarship_terms_version()
+    returning t.id
+  )
+  select coalesce(jsonb_agg(public.therapy_therapist_notice_target(r.id)), '[]'::jsonb) into v_terms from r;
+
+  return jsonb_build_object('confirm_current', v_current, 'log_sessions', v_logs, 'terms', v_terms);
+end $function$;
+
+create or replace function public.my_therapist_profile()
+returns jsonb
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select to_jsonb(t) - 'created_by' - 'verified_by' - 'current_reminded_at' - 'log_reminded_month' - 'terms_reminded_version'
+         || jsonb_build_object('listed_now', public.therapy_therapist_listed(t),
+                               'ready', public.therapy_therapist_ready(t.id))
+    from public.therapy_therapists t
+   where t.id = public.therapy_my_therapist_id();
+$function$;
+
+revoke all on function public.therapy_scholarship_terms_version() from public, anon, authenticated;
+revoke all on function public.therapy_release_version() from public, anon, authenticated;
+
+commit;
+
+-- Check (read-only). Expect 3 rows (the columns), then the new constraint:
+--   select table_name, column_name from information_schema.columns
+--    where table_schema = 'public'
+--      and column_name in ('scholarship_terms_version', 'terms_reminded_version', 'release_version');
+--   select pg_get_constraintdef(oid) from pg_constraint where conname = 'therapy_requests_has_insurance_check';
+-- Scholarship therapists who'll be asked to agree again:
+--   select id, name from public.therapy_therapists where accepts_scholarship;

@@ -160,8 +160,9 @@ export async function withdrawRequestAction(requestId: number): Promise<SupportA
 }
 
 /** A renewal of an approval whose sessions are all used: linked to it.
- * Scholarship: his details carry over and his therapist confirms again (or,
- * if they never onboarded, he invites them first). */
+ * Scholarship: he gives his contribution and signs the current release
+ * again, then his therapist confirms (or, if they never onboarded, he
+ * invites them first). */
 export async function requestSupportRenewalAction(previousId: number, note: string): Promise<SupportActionResult> {
   const s = await signedIn();
   if ("error" in s) return { ok: false, error: s.error };
@@ -169,8 +170,8 @@ export async function requestSupportRenewalAction(previousId: number, note: stri
   const { data, error } = await s.supabase.rpc("request_support_renewal", { p_previous_id: previousId, p_note: note });
   if (error) return { ok: false, error: error.message };
 
-  // Intern sessions go straight to review; a scholarship renewal whose
-  // therapist is ready goes to them to confirm (the email checks which).
+  // Intern sessions go straight to review. A scholarship renewal waits for
+  // his details first, so this sends nothing for it (the email checks).
   await notifyTherapistToConfirm(data as number);
   await emailSubmitted(s.supabase, s.userId);
   return { ok: true };

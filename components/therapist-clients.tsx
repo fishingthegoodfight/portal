@@ -47,7 +47,9 @@ function Confirm({ client }: { client: TherapistClient }) {
         {contribution + (client.ftgf_cents ?? 0) < SESSION_FEE_CENTS &&
           ` (together ${formatCents(contribution + (client.ftgf_cents ?? 0))}: FTGF's share is capped)`}
         .
-        {client.has_insurance && ` Insurance that could help: ${INSURANCE_LABELS[client.has_insurance].toLowerCase()}.`}
+        {client.has_insurance === "government"
+          ? " He has Medicare or Medicaid: FTGF can't help with what he owes for sessions billed to them."
+          : client.has_insurance && ` Insurance that could help: ${INSURANCE_LABELS[client.has_insurance].toLowerCase()}.`}
       </p>
       {error && <p className="text-red-500">{error}</p>}
       {declining ? (
@@ -87,6 +89,8 @@ function LogSession({ client, today }: { client: TherapistClient; today: string 
   const [notice, setNotice] = useState<string | null>(null);
 
   const contribution = client.contribution_cents ?? 0;
+  // Medicare/Medicaid: FTGF can't help with sessions billed to them.
+  const government = client.has_insurance === "government";
   const costCents = payType === "self_pay" ? (cost.trim() ? parseDollarsToCents(cost) : SESSION_FEE_CENTS) : parseDollarsToCents(cost);
   const preview = kind === "attended" && payType && costCents !== null ? ftgfShareCents(costCents, contribution) : null;
 
@@ -126,7 +130,7 @@ function LogSession({ client, today }: { client: TherapistClient; today: string 
       {kind === "attended" && (
         <div className="flex flex-wrap items-end gap-3">
           <div className="flex gap-2">
-            {(["self_pay", "insurance"] as const).map((p) => (
+            {(government ? (["self_pay"] as const) : (["self_pay", "insurance"] as const)).map((p) => (
               <label key={p} className={cn("flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5", payType === p && "border-foreground bg-accent")}>
                 <input type="radio" name={`pay_${client.request_id}`} checked={payType === p} onChange={() => setPayType(p)} />
                 {PAY_TYPE_LABELS[p]}
@@ -153,6 +157,12 @@ function LogSession({ client, today }: { client: TherapistClient; today: string 
             </div>
           )}
         </div>
+      )}
+      {kind === "attended" && government && (
+        <p className="text-muted-foreground">
+          He has Medicare or Medicaid, and FTGF can&apos;t help with sessions billed to them, so only self-pay sessions
+          can be logged.
+        </p>
       )}
       {preview !== null && (
         <p className="text-muted-foreground">

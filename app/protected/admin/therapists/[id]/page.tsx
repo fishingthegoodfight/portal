@@ -17,6 +17,7 @@ import {
   SEES,
 } from "@/lib/therapist-directory";
 import { formatPlainDate, ONBOARDING_STATUS_LABELS } from "@/lib/therapy-support";
+import { SCHOLARSHIP_TERMS_VERSION } from "@/lib/therapy-terms";
 import { US_STATE_NAMES } from "@/lib/us-states";
 import { VerifyDecisionPanel } from "@/components/admin/therapist-verify";
 import { Badge } from "@/components/ui/badge";
@@ -147,7 +148,14 @@ async function TherapistLoader({ params }: { params: Promise<{ id: string }> }) 
         <CardContent>
           {t.accepts_scholarship ? (
             <dl className="flex flex-col gap-2 text-sm">
-              <Row label="Agreed to the terms" value={t.scholarship_agreed_at && date(t.scholarship_agreed_at)} />
+              <Row
+                label="Agreed to the terms"
+                value={
+                  t.scholarship_terms_version === SCHOLARSHIP_TERMS_VERSION
+                    ? t.scholarship_agreed_at && `${date(t.scholarship_agreed_at)} (current terms, ${SCHOLARSHIP_TERMS_VERSION})`
+                    : "Not to the current terms yet: no new clients until they do"
+                }
+              />
               <Row label="Payment notices to" value={t.payment_email} />
               <Row label="Paid by" value={t.payment_method && PAYMENT_METHOD_CHOICES[t.payment_method]} />
               <Row label="Liability insurance" value={yesNo(t.liability_insurance)} />

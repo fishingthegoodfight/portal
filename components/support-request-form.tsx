@@ -27,6 +27,7 @@ import {
   type PartnerRequestInput,
   type ScholarshipDetailsInput,
 } from "@/lib/therapy-support";
+import { currentRelease } from "@/lib/therapy-terms";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -310,17 +311,14 @@ export function ScholarshipDetailsForm({ requestId, therapistName }: { requestId
           ))}
         </div>
         <p className="text-xs text-muted-foreground">
-          If you have insurance, please use it where you can. We can help with your copay or deductible the same way.
+          If you have insurance, please use it where you can. We can help with your copay or deductible the same way,
+          except for sessions billed to Medicare or Medicaid.
         </p>
       </fieldset>
 
       <div className="flex flex-col gap-2 rounded-md border p-3">
         <span className="text-sm font-medium">Release</span>
-        <p className="text-sm">
-          I allow {therapistName} to confirm to Fishing the Good Fight that I&apos;m their client, and the dates of my
-          sessions (and anything I owed for them), so FTGF can pay them. Nothing about what we talk about is shared.
-          This lasts while FTGF is helping with my sessions, and I can withdraw it by writing to FTGF.
-        </p>
+        <p className="text-sm">{currentRelease(therapistName)}</p>
         <label className="flex items-start gap-2 text-sm">
           <Checkbox className="mt-0.5" checked={released} onCheckedChange={(c) => setReleased(c === true)} />
           <span>I agree</span>
@@ -395,7 +393,7 @@ export function WithdrawRequestButton({ requestId }: { requestId: number }) {
 }
 
 /** "Request more sessions" on an approval that has used all of its own. */
-export function SupportRenewalButton({ previousId }: { previousId: number }) {
+export function SupportRenewalButton({ previousId, scholarship }: { previousId: number; scholarship: boolean }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState("");
@@ -427,8 +425,10 @@ export function SupportRenewalButton({ previousId }: { previousId: number }) {
   return (
     <div className="flex flex-col gap-3 rounded-md border p-3">
       <p className="text-sm">
-        We&apos;ll review it the same way as your first request, depending on what&apos;s available right now. Your
-        details carry over.
+        We&apos;ll review it the same way as your first request, depending on what&apos;s available right now.
+        {scholarship
+          ? " You'll confirm what you can pay and sign the release again, then your therapist confirms."
+          : " Your details carry over."}
       </p>
       <div className="grid gap-2">
         <Label htmlFor={`renewal_note_${previousId}`}>{NOTE_LABEL}</Label>

@@ -76,9 +76,13 @@ export const isSupportProgram = (v: unknown): v is SupportProgram =>
 export const isSupportStatus = (v: unknown): v is SupportStatus =>
   typeof v === "string" && (SUPPORT_STATUSES as readonly string[]).includes(v);
 
-export type InsuranceAnswer = "yes" | "no" | "not_sure";
+/** "government": Medicare or Medicaid. FTGF doesn't help with copays or
+ * deductibles for sessions billed to them (therapist_log_session refuses
+ * an insurance session for such a client). */
+export type InsuranceAnswer = "yes" | "government" | "no" | "not_sure";
 export const INSURANCE_LABELS: Record<InsuranceAnswer, string> = {
   yes: "Yes",
+  government: "Medicare or Medicaid",
   no: "No",
   not_sure: "Not sure",
 };
@@ -203,6 +207,9 @@ export type AdminSupportRequest = {
   contribution_exception_ok: boolean;
   release_name: string | null;
   release_signed_at: string | null;
+  /** Which release he signed (lib/therapy-terms.ts); null = the old one,
+   * with no end date. */
+  release_version: string | null;
   therapist_confirmed_at: string | null;
   withdrawn_reason: "member" | "therapist_declined" | null;
   sessions_used: number;
