@@ -31132,3 +31132,154 @@ commit;
 --      and not exists (select 1 from public.retreat_volunteer_survey_responses r
 --                       where r.survey_id = s.id and r.user_id = sp.user_id)
 --    group by 1, 2, 3 order by 1, 2;
+
+-- =============================================================================
+-- 2026-12-22 — Thank-yous for retreat gifts
+-- =============================================================================
+-- Anyone who pays a retreat price above the one marked "true cost", or adds
+-- a donation when registering, gets a personal thank-you from the executive
+-- director. Admin → Thank-yous lists them, and a daily email
+-- (lib/retreat-gift-email.ts, run by /api/cron/admin-digest) sends him the
+-- new ones and whoever is still to thank.
+--
+-- 1. retreat_gift_thanks: one row per registration and payment round (so
+--    someone who cancels and registers again is thanked for the new gift
+--    too), made when the gift is first emailed or thanked. emailed_at: when
+--    it was first in the daily email. thanked_at/by/method/note: the
+--    thank-you (method 'not_needed' = settled without one).
+-- 2. retreat_gifts (view): the gifts themselves, worked out live from
+--    registrations and their successful payments, so nothing is added to
+--    the payment path and gifts from before today are in it. A gift counts
+--    from the first successful payment, whatever the payment plan. It
+--    leaves the list if the registration is cancelled or refunded and what
+--    was kept is no more than the retreat's cost (unless already thanked).
+--    No true cost marked when they registered = only the extra donation
+--    counts. security_invoker: the underlying tables' RLS applies.
+-- 3. admin_set_gift_thanks(registration, round, method, note): marks one
+--    thanked; a null method undoes it. Admins only.
+-- 4. retreat_settings.gift_thanks_recipient_id: who gets the daily email
+--    (null = nobody, nothing is sent). Chosen on the Thank-yous page.
+--
+-- One new table and one view, with their own grants. The new settings column
+-- is covered by its table's existing grants. Safe to re-run. One transaction.
+-- RUN THIS BEFORE the code deploys.
+-- =============================================================================
+begin;
+
+-- ---- 1. Thank-yous ----------------------------------------------------------------------
+create table if not exists public.retreat_gift_thanks (
+  registration_id bigint not null references public.retreat_registrations(id) on delete cascade,
+  payment_round integer not null,
+  emailed_at timestamptz,
+  thanked_at timestamptz,
+  thanked_by uuid references public.profiles(id) on delete set null,
+  method text check (method in ('call', 'email', 'text', 'card', 'in_person', 'not_needed')),
+  note text check (char_length(note) <= 1000),
+  primary key (registration_id, payment_round),
+  constraint retreat_gift_thanks_method check ((thanked_at is null) = (method is null))
+);
+
+alter table public.retreat_gift_thanks enable row level security;
+drop policy if exists retreat_gift_thanks_select on public.retreat_gift_thanks;
+create policy retreat_gift_thanks_select on public.retreat_gift_thanks
+  for select to authenticated using (public.is_admin());
+
+-- Signed-in admins only read it; changes go through admin_set_gift_thanks.
+revoke all on public.retreat_gift_thanks from anon;
+revoke all on public.retreat_gift_thanks from authenticated;
+grant select on public.retreat_gift_thanks to authenticated;
+grant all on public.retreat_gift_thanks to service_role;
+
+-- ---- 2. The gifts -------------------------------------------------------------------------
+create or replace view public.retreat_gifts with (security_invoker = true) as
+select r.id as registration_id,
+       r.payment_round,
+       r.event_id,
+       r.user_id,
+       r.status,
+       r.price_label,
+       r.price_cents,
+       r.true_cost_cents,
+       greatest(r.price_cents - coalesce(r.true_cost_cents, r.price_cents), 0) as above_true_cost_cents,
+       r.donation_cents as extra_donation_cents,
+       p.first_paid_at,
+       p.paid_cents,
+       p.refunded_cents,
+       t.emailed_at,
+       t.thanked_at,
+       t.thanked_by,
+       t.method,
+       t.note
+  from public.retreat_registrations r
+  join (
+    select registration_id, payment_round,
+           min(coalesce(paid_at, created_at)) as first_paid_at,
+           sum(amount_cents)::bigint as paid_cents,
+           sum(refunded_cents)::bigint as refunded_cents
+      from public.retreat_payments
+     where status = 'succeeded'
+     group by registration_id, payment_round
+  ) p on p.registration_id = r.id and p.payment_round = r.payment_round
+  left join public.retreat_gift_thanks t
+    on t.registration_id = r.id and t.payment_round = r.payment_round
+ where (r.donation_cents > 0 or r.price_cents > r.true_cost_cents)
+   and (
+     t.thanked_at is not null
+     or (r.status <> 'cancelled' and p.refunded_cents = 0)
+     or p.paid_cents - p.refunded_cents > least(r.price_cents, coalesce(r.true_cost_cents, r.price_cents))
+   );
+
+revoke all on public.retreat_gifts from anon;
+revoke all on public.retreat_gifts from authenticated;
+grant select on public.retreat_gifts to authenticated;
+grant select on public.retreat_gifts to service_role;
+
+-- ---- 3. Marking one thanked -----------------------------------------------------------------
+create or replace function public.admin_set_gift_thanks(
+  p_registration_id bigint,
+  p_payment_round integer,
+  p_method text,
+  p_note text default null
+)
+returns void
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+begin
+  if not public.is_admin() then
+    raise exception 'Only an admin can record a thank-you' using errcode = '42501';
+  end if;
+  if p_method is null then
+    update public.retreat_gift_thanks
+       set thanked_at = null, thanked_by = null, method = null, note = null
+     where registration_id = p_registration_id and payment_round = p_payment_round;
+    return;
+  end if;
+  if not exists (select 1 from public.retreat_gifts
+                  where registration_id = p_registration_id and payment_round = p_payment_round) then
+    raise exception 'That gift isn''t on the list any more. Reload the page.' using errcode = 'P0002';
+  end if;
+  insert into public.retreat_gift_thanks as t (registration_id, payment_round, thanked_at, thanked_by, method, note)
+  values (p_registration_id, p_payment_round, now(), auth.uid(), p_method, nullif(btrim(coalesce(p_note, '')), ''))
+  on conflict (registration_id, payment_round) do update
+    set thanked_at = excluded.thanked_at, thanked_by = excluded.thanked_by,
+        method = excluded.method, note = excluded.note;
+end $function$;
+
+revoke all on function public.admin_set_gift_thanks(bigint, integer, text, text) from public, anon;
+grant execute on function public.admin_set_gift_thanks(bigint, integer, text, text) to authenticated;
+
+-- ---- 4. Who gets the daily email --------------------------------------------------------------
+alter table public.retreat_settings
+  add column if not exists gift_thanks_recipient_id uuid references public.profiles(id) on delete set null;
+
+commit;
+
+-- Check (read-only). The gifts that will start on the list, still to thank:
+--   select g.first_paid_at::date as paid, p.first_name, p.last_name, e.name as retreat,
+--          g.above_true_cost_cents / 100.0 as above_true_cost, g.extra_donation_cents / 100.0 as extra_donation
+--     from public.retreat_gifts g
+--     join public.events e on e.id = g.event_id
+--     left join public.profiles p on p.id = g.user_id
+--    where g.thanked_at is null order by 1;

@@ -1760,6 +1760,72 @@ export type AdminDigestSection = {
   items: { label: string; detail?: string; url: string }[];
 };
 
+function digestSectionHtml(section: AdminDigestSection): string {
+  return [
+    `<p style="margin:20px 0 4px;font-weight:600;">${escapeHtml(section.title)} (${section.items.length})</p>`,
+    section.intro ? `<p style="margin:0 0 8px;font-size:13px;color:#57534e;">${escapeHtml(section.intro)}</p>` : "",
+    `<ul style="margin:0;padding-left:20px;">`,
+    ...section.items.map(
+      (item) =>
+        `<li style="margin:0 0 6px;"><a href="${escapeHtml(item.url)}">${escapeHtml(item.label)}</a>${
+          item.detail ? ` <span style="color:#57534e;">— ${escapeHtml(item.detail)}</span>` : ""
+        }</li>`,
+    ),
+    `</ul>`,
+  ].join("\n");
+}
+
+function digestSectionText(section: AdminDigestSection): string[] {
+  return [
+    "",
+    `${section.title} (${section.items.length})`,
+    ...(section.intro ? [section.intro] : []),
+    ...section.items.map((item) => `- ${item.label}${item.detail ? ` — ${item.detail}` : ""}: ${item.url}`),
+  ];
+}
+
+/**
+ * The daily thank-you email (lib/retreat-gift-email.ts): people whose
+ * retreat payment includes a gift, the new ones first, then whoever is
+ * still to thank from before.
+ */
+export function retreatGiftsEmail({
+  recipientName,
+  fresh,
+  waiting,
+  listUrl,
+}: {
+  recipientName: string | null;
+  fresh: AdminDigestSection["items"];
+  waiting: AdminDigestSection["items"];
+  listUrl: string;
+}): RenderedEmail {
+  const total = fresh.length + waiting.length;
+  const people = (n: number) => `${n} ${n === 1 ? "person" : "people"}`;
+  const subject =
+    fresh.length > 0
+      ? `${fresh.length} new retreat ${fresh.length === 1 ? "gift" : "gifts"} to say thank you for`
+      : `${people(total)} still to thank for a retreat gift`;
+  const greeting = recipientName ? `Hi ${recipientName},` : "Hi,";
+  const intro =
+    "These people paid more than the true cost of their retreat, or added a donation. Once you've thanked someone, open the list and tap how, and they'll drop off this email.";
+  const sections: AdminDigestSection[] = [
+    { title: "New", items: fresh },
+    { title: "Still to thank", items: waiting },
+  ].filter((s) => s.items.length > 0);
+  const buttonLabel = "Open the thank-you list";
+  const html = wrapHtml(
+    [
+      `<p style="margin:0 0 16px;">${escapeHtml(greeting)}</p>`,
+      `<p style="margin:0 0 16px;">${escapeHtml(intro)}</p>`,
+      ...sections.map(digestSectionHtml),
+      `<p style="margin:20px 0 8px;"><a href="${escapeHtml(listUrl)}" style="display:inline-block;background:#166534;color:#ffffff;text-decoration:none;padding:10px 16px;border-radius:6px;font-weight:600;">${buttonLabel}</a></p>`,
+    ].join("\n"),
+  );
+  const text = [greeting, "", intro, ...sections.flatMap(digestSectionText), "", `${buttonLabel}: ${listUrl}`].join("\n");
+  return { subject, html, text };
+}
+
 /**
  * The daily admin digest: everything needing an admin's attention, as
  * sections in priority order, then `notes` — numbers worth seeing that
@@ -1779,20 +1845,7 @@ export function adminDigestEmail({
   const html = wrapHtml(
     [
       `<p style="margin:0 0 16px;font-size:18px;font-weight:600;">Needs your attention</p>`,
-      ...sections.map((section) =>
-        [
-          `<p style="margin:20px 0 4px;font-weight:600;">${escapeHtml(section.title)} (${section.items.length})</p>`,
-          section.intro ? `<p style="margin:0 0 8px;font-size:13px;color:#57534e;">${escapeHtml(section.intro)}</p>` : "",
-          `<ul style="margin:0;padding-left:20px;">`,
-          ...section.items.map(
-            (item) =>
-              `<li style="margin:0 0 6px;"><a href="${escapeHtml(item.url)}">${escapeHtml(item.label)}</a>${
-                item.detail ? ` <span style="color:#57534e;">— ${escapeHtml(item.detail)}</span>` : ""
-              }</li>`,
-          ),
-          `</ul>`,
-        ].join("\n"),
-      ),
+      ...sections.map(digestSectionHtml),
       ...(notes.length > 0
         ? [
             `<p style="margin:24px 0 4px;font-weight:600;">For information</p>`,
@@ -1803,12 +1856,7 @@ export function adminDigestEmail({
   );
   const text = [
     "Needs your attention",
-    ...sections.flatMap((section) => [
-      "",
-      `${section.title} (${section.items.length})`,
-      ...(section.intro ? [section.intro] : []),
-      ...section.items.map((item) => `- ${item.label}${item.detail ? ` — ${item.detail}` : ""}: ${item.url}`),
-    ]),
+    ...sections.flatMap(digestSectionText),
     ...(notes.length > 0 ? ["", "For information", ...notes] : []),
   ].join("\n");
   return { subject, html, text };

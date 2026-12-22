@@ -28,6 +28,7 @@ import {
   mergedAccountsEmail,
   adminBulletinEmail,
   adminDigestEmail,
+  retreatGiftsEmail,
   adminMemberOutreachEmail,
   memberOutreachEmail,
   applicationAttendMoreEventsEmail,
@@ -1124,6 +1125,16 @@ export async function sendAdminDigestEmail(
   const { subject, html, text } = adminDigestEmail({ sections: nonEmpty, notes });
   await deliverEmail({ to: recipients, subject, html, text });
   return true;
+}
+
+/** The daily thank-you email for retreat gifts (lib/retreat-gift-email.ts
+ * decides who gets it and what's in it). */
+export async function sendRetreatGiftsEmail({
+  toEmail,
+  ...content
+}: { toEmail: string } & Parameters<typeof retreatGiftsEmail>[0]): Promise<void> {
+  const { subject, html, text } = retreatGiftsEmail(content);
+  await deliverEmail({ to: toEmail, subject, html, text });
 }
 
 /** The one-click unsubscribe headers (RFC 8058) — Gmail and Yahoo show an

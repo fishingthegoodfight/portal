@@ -8,6 +8,8 @@ import type { AdminDigestSection } from "@/lib/email/templates";
 import { getSiteUrl } from "@/lib/site-url";
 import { runReferenceReminders, type ReferenceReminderSummary } from "@/lib/reference-reminders";
 import { runBulletinEmail } from "@/lib/bulletin-email";
+import { runRetreatGiftsEmail } from "@/lib/retreat-gift-email";
+import { THANK_YOUS_PATH } from "@/lib/retreat-gifts";
 
 /**
  * The daily admin digest (Vercel Cron, see vercel.json — daily is Vercel
@@ -30,6 +32,9 @@ import { runBulletinEmail } from "@/lib/bulletin-email";
  * (lib/bulletin-email.ts): its own email, and its own try, so a failure is
  * logged and in the response without stopping the digest (and the other
  * way round). Dev only: ?bulletin=1 sends just the bulletin, any day.
+ * Then the executive director's thank-you email for retreat gifts
+ * (lib/retreat-gift-email.ts), also its own email and its own try; a
+ * failure heads the digest. Dev only: ?gifts=1 sends just that one.
  */
 /** The reference reminder job's failures as a digest section: the whole
  * run failing, or single reminders that did. Empty (so left out of the
@@ -60,6 +65,18 @@ function leadSweepFailureSection(leadSweep: { linked: number } | { error: string
   };
 }
 
+/** The thank-you email failing, as a digest section; empty when it ran. */
+function giftsFailureSection(gifts: { sent: boolean } | { error: string }): AdminDigestSection {
+  return {
+    title: "Thank-you email failed",
+    intro: "The daily email of retreat gifts to say thank you for had a problem today. It's tried again tomorrow.",
+    items:
+      "error" in gifts
+        ? [{ label: "Retreat gifts email", detail: gifts.error, url: `${getSiteUrl()}${THANK_YOUS_PATH}` }]
+        : [],
+  };
+}
+
 export async function GET(request: NextRequest) {
   if (!isCronAuthorized(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -72,6 +89,9 @@ export async function GET(request: NextRequest) {
   }
 
   const admin = createAdminClient();
+  if (process.env.NODE_ENV === "development" && new URL(request.url).searchParams.get("gifts") === "1") {
+    return NextResponse.json({ gifts: await runRetreatGiftsEmail(admin) });
+  }
   let references: ReferenceReminderSummary | { error: string };
   try {
     references = await runReferenceReminders(admin, { now: new Date() });
@@ -104,11 +124,19 @@ export async function GET(request: NextRequest) {
     console.error("[bulletin-email] failed:", err);
     bulletin = { error: err instanceof Error ? err.message : String(err) };
   }
+  let gifts: Awaited<ReturnType<typeof runRetreatGiftsEmail>> | { error: string };
+  try {
+    gifts = await runRetreatGiftsEmail(admin);
+    console.log("[retreat-gifts-email] done", gifts);
+  } catch (err) {
+    console.error("[retreat-gifts-email] failed:", err);
+    gifts = { error: err instanceof Error ? err.message : String(err) };
+  }
   try {
     const built = await Promise.all(DIGEST_SOURCES.map((source) => source(admin)));
     const notes = (await Promise.all(DIGEST_NOTES.map((note) => note(admin)))).filter((note) => note != null);
     const sent = await sendAdminDigestEmail(
-      [referenceFailureSection(references), leadSweepFailureSection(leadSweep), ...built.map((b) => b.section)],
+      [referenceFailureSection(references), leadSweepFailureSection(leadSweep), giftsFailureSection(gifts), ...built.map((b) => b.section)],
       notes,
     );
     if (sent) {
@@ -118,12 +146,13 @@ export async function GET(request: NextRequest) {
       bulletin,
       references,
       leadSweep,
+      gifts,
       sent,
       items: Object.fromEntries(built.map((b) => [b.section.title, b.section.items.length])),
       notes,
     });
   } catch (err) {
     console.error("[admin-digest] failed:", err);
-    return NextResponse.json({ bulletin, error: err instanceof Error ? err.message : String(err) }, { status: 500 });
+    return NextResponse.json({ bulletin, gifts, error: err instanceof Error ? err.message : String(err) }, { status: 500 });
   }
 }

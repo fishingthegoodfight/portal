@@ -20,7 +20,12 @@ async function AdminGate({ children }: { children: React.ReactNode }) {
     : [false, false];
   const items: AdminNavItem[] = [
     { href: "/protected/admin", label: "Events", also: ["/protected/admin/events"] },
-    ...(access.isAdmin ? [{ href: "/protected/admin/retreats", label: "Retreats" }] : []),
+    ...(access.isAdmin
+      ? [
+          { href: "/protected/admin/retreats", label: "Retreats" },
+          { href: "/protected/admin/thank-yous", label: "Thank-yous" },
+        ]
+      : []),
     ...(leads ? [{ href: "/protected/admin/applications", label: "Applications" }] : []),
     ...(access.isAdmin
       ? [
