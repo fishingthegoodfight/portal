@@ -5,18 +5,22 @@ import { loadMyHealthHistoryList } from "@/lib/health-access";
 import { healthFormCoversUntil } from "@/lib/health-requirements";
 import { volunteerProfileFields, volunteerProfileProblems } from "@/lib/volunteer-profile";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { US_TIMEZONES } from "@/lib/retreat-builder";
+import { zonedDateTimeToUtc } from "@/lib/timezone";
 import { requireAdmin } from "@/lib/admin/require-admin";
 import {
   sendAssignmentEmails,
   sendAssignmentRemovedEmail,
   sendDeclineNotice,
   sendSurveyEmails,
+  sendSurveyReminders,
   type SendSummary,
 } from "@/lib/retreat-volunteer-emails";
 import {
   COMMITMENT_GROUPS,
   DEFAULT_COMMITMENTS,
   DEFAULT_SURVEY_INTRO,
+  SURVEY_REMINDER_DAYS,
   type BriefingAnswers,
   type SurveyCommitment,
 } from "@/lib/retreat-volunteers";
@@ -158,6 +162,74 @@ export async function sendSurveyAction(surveyId: number): Promise<Result> {
   } catch (err) {
     return fail(err instanceof Error ? err.message : "Sending failed");
   }
+}
+
+/** How often people who haven't answered are reminded automatically (null = off). */
+export async function saveSurveyRemindersAction(surveyId: number, everyDays: number | null): Promise<Result> {
+  const g = await admin();
+  if ("error" in g) return fail(g.error);
+  if (everyDays != null && !(SURVEY_REMINDER_DAYS as readonly number[]).includes(everyDays)) return fail("Choose how often");
+  const { error } = await g.supabase
+    .from("retreat_volunteer_surveys")
+    .update({ remind_every_days: everyDays, updated_by: g.actor.userId, updated_at: new Date().toISOString() })
+    .eq("id", surveyId);
+  if (error) return fail(error.message);
+  return { ok: true, data: null, notice: everyDays == null ? "Automatic reminders are off." : "Saved." };
+}
+
+/** A reminder now: to everyone the survey went to who hasn't answered, or
+ * to one person ("new_dates": a therapist with dates still to confirm). */
+export async function remindSurveyAction(
+  surveyId: number,
+  userId?: string,
+  kind: "no_answer" | "new_dates" = "no_answer",
+): Promise<Result> {
+  const g = await admin();
+  if ("error" in g) return fail(g.error);
+  if (kind === "new_dates" && !userId) return fail("Choose who to remind");
+  try {
+    const summary = await sendSurveyReminders(
+      createAdminClient(),
+      surveyId,
+      kind === "new_dates" ? { kind, userIds: [userId!] } : { kind: "no_answer", userIds: userId ? [userId] : undefined },
+    );
+    if (summary.sent + summary.failed.length + summary.skipped.length === 0) {
+      return { ok: true, data: null, notice: "Nobody to remind: the list has changed since you opened this page." };
+    }
+    return { ok: true, data: null, notice: summaryNotice(summary, "reminder") };
+  } catch (err) {
+    return fail(err instanceof Error ? err.message : "Sending failed");
+  }
+}
+
+export type TherapistTrainingFields = { date: string; startTime: string; endTime: string; timezone: string };
+
+/** The year's retreat therapist training, shared by every region's survey.
+ * No date clears it. Moving it asks therapists who've answered again (the
+ * database clears their answers). */
+export async function saveTherapistTrainingAction(year: number, f: TherapistTrainingFields): Promise<Result> {
+  const g = await admin();
+  if ("error" in g) return fail(g.error);
+  if (!f.date) {
+    const { error } = await g.supabase.from("retreat_therapist_trainings").delete().eq("year", year);
+    if (error) return fail(error.message);
+    return { ok: true, data: null, notice: "No training date: the surveys won't ask about it." };
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date)) return fail("Choose the training's date");
+  if (!/^\d{2}:\d{2}$/.test(f.startTime)) return fail("Add the time it starts");
+  if (f.endTime && !/^\d{2}:\d{2}$/.test(f.endTime)) return fail("Check the time it ends");
+  if (f.endTime && f.endTime <= f.startTime) return fail("It has to end after it starts");
+  if (!US_TIMEZONES.some((z) => z.value === f.timezone)) return fail("Choose a time zone");
+  const { error } = await g.supabase.from("retreat_therapist_trainings").upsert({
+    year,
+    starts_at: zonedDateTimeToUtc(f.date, f.startTime, f.timezone).toISOString(),
+    ends_at: f.endTime ? zonedDateTimeToUtc(f.date, f.endTime, f.timezone).toISOString() : null,
+    timezone: f.timezone,
+    updated_by: g.actor.userId,
+    updated_at: new Date().toISOString(),
+  });
+  if (error) return fail(error.message);
+  return { ok: true, data: null, notice: "Saved." };
 }
 
 export async function setSurveyClosedAction(surveyId: number, closed: boolean): Promise<Result> {
@@ -330,6 +402,8 @@ export type SurveyAnswerInput = {
   notes: string;
   /** Can they make each briefing asked: event id → briefing → yes/no. */
   briefings: BriefingAnswers;
+  /** Retreat therapists: can they make the year's training? Null when not asked. */
+  therapistTraining: boolean | null;
 }
 
 export async function submitSurveyAction(input: SurveyAnswerInput): Promise<Result> {
@@ -356,6 +430,7 @@ export async function submitSurveyAction(input: SurveyAnswerInput): Promise<Resu
     p_commitments: input.commitments,
     p_briefings: input.briefings,
     p_notes: input.notes.slice(0, 2000),
+    p_therapist_training: input.therapistTraining,
   });
   if (error) return fail(error.message);
   return { ok: true, data: null };

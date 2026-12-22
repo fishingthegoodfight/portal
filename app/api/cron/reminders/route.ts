@@ -15,6 +15,7 @@ import { runMembersOutreachEmail, type MembersEmailRunSummary } from "@/lib/memb
 import { runRetreatPrecheckEmails, type PrecheckRunSummary } from "@/lib/retreat-precheck-emails";
 import { runRetreatCharges, type ChargeRunSummary } from "@/lib/retreat-charges";
 import { runTherapistReminders, type TherapistReminderSummary } from "@/lib/therapy-emails";
+import { runSurveyReminders, type SurveyRemindersRun } from "@/lib/retreat-volunteer-emails";
 import { dateInZone } from "@/lib/format-date";
 
 // The volunteer opportunities email runs here too and, on a send day, sends
@@ -368,6 +369,16 @@ export async function GET(request: NextRequest) {
     therapistReminders = { error: err instanceof Error ? err.message : String(err) };
   }
 
+  // Retreat volunteers who haven't answered their region's survey.
+  let surveyReminders: SurveyRemindersRun | { error: string };
+  try {
+    surveyReminders = await runSurveyReminders(supabase, { now, dry });
+    console.log("[survey-reminders] done", surveyReminders);
+  } catch (err) {
+    console.error("[survey-reminders] failed:", err);
+    surveyReminders = { error: err instanceof Error ? err.message : String(err) };
+  }
+
   // A handful of emails, so before the opportunities email, which can run
   // up to the time limit.
   let membersOutreach: MembersEmailRunSummary | { error: string };
@@ -416,6 +427,7 @@ export async function GET(request: NextRequest) {
     retreatCharges,
     membersOutreach,
     therapistReminders,
+    surveyReminders,
     opportunities,
   });
 }

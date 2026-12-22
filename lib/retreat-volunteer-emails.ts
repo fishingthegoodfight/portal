@@ -6,18 +6,20 @@ import {
   retreatAssignmentRemovedEmail,
   retreatAssignmentsEmail,
   retreatSurveyEmail,
+  retreatSurveyReminderEmail,
   type AssignmentLine,
 } from "@/lib/email/retreat-volunteer-templates";
 import { formatCertDate } from "@/lib/certifications";
 import { getSiteUrl } from "@/lib/site-url";
-import { FIRM_COMMITMENT_TEXT, retreatDateLabel, retreatYear } from "@/lib/retreat-volunteers";
+import { dateInZone } from "@/lib/format-date";
+import { FIRM_COMMITMENT_TEXT, retreatDateLabel, retreatYear, surveyReminderDue } from "@/lib/retreat-volunteers";
 
 /**
  * Sending the retreat volunteer emails. They go out like the retreat
  * communications: from the default sender (Retreats → Communications), so
- * replies reach a person. Called only from admin-gated actions, or (the
- * decline notice) right after the volunteer's own answer; reads with the
- * service role passed in.
+ * replies reach a person. Called only from admin-gated actions, the daily
+ * reminders cron (survey reminders), or (the decline notice) right after the
+ * volunteer's own answer; reads with the service role passed in.
  */
 
 export const VOLUNTEER_RETREATS_PATH = "/protected/volunteer/retreats";
@@ -120,6 +122,180 @@ export async function sendSurveyEmails(admin: SupabaseClient, surveyId: number):
     }
   }
   return summary;
+}
+
+const REMINDER_ZONE = "America/Denver";
+
+/** An RPC that returns a set of ids, as plain values. */
+const idList = (data: unknown): string[] =>
+  ((data ?? []) as unknown[]).map((r) => String(typeof r === "object" && r !== null ? Object.values(r)[0] : r));
+
+export type SurveyReminderMode =
+  /** The cron: everyone who hasn't answered and is due one today (surveyReminderDue). */
+  | { kind: "auto"; dry?: boolean }
+  /** An admin: everyone who hasn't answered, or just these people. */
+  | { kind: "no_answer"; userIds?: string[] }
+  /** An admin: a retreat therapist who has answered, but not for dates set since. */
+  | { kind: "new_dates"; userIds: string[] };
+
+/** Reminds people a survey was sent to. Only while it's open, and only
+ * people still on its list. Each one is claimed (last_reminded_at) before
+ * it's sent, so two runs at once can't both send it. */
+export async function sendSurveyReminders(
+  admin: SupabaseClient,
+  surveyId: number,
+  mode: SurveyReminderMode,
+  now: Date = new Date(),
+): Promise<SendSummary> {
+  const summary: SendSummary = { sent: 0, failed: [], skipped: [] };
+  const { data: survey, error: surveyError } = await admin
+    .from("retreat_volunteer_surveys")
+    .select("id, year, answer_by, opened_at, closed_at, remind_every_days, region:regions(name)")
+    .eq("id", surveyId)
+    .maybeSingle();
+  if (surveyError) throw new Error(surveyError.message);
+  if (!survey) throw new Error("Survey not found");
+  if (!survey.opened_at || survey.closed_at) throw new Error("This survey isn't open");
+
+  const [recipients, peopleRes, responsesRes, eventIdsRes] = await Promise.all([
+    admin.rpc("retreat_survey_recipient_ids", { p_survey_id: surveyId }),
+    admin
+      .from("retreat_volunteer_survey_people")
+      .select("user_id, invited_at, last_reminded_at, auto_reminders")
+      .eq("survey_id", surveyId)
+      .not("invited_at", "is", null),
+    admin.from("retreat_volunteer_survey_responses").select("user_id").eq("survey_id", surveyId),
+    admin.rpc("retreat_survey_event_ids", { p_survey_id: surveyId }),
+  ]);
+  // Never guess who has answered: any failed read stops here.
+  const readError = recipients.error ?? peopleRes.error ?? responsesRes.error ?? eventIdsRes.error;
+  if (readError) throw new Error(readError.message);
+
+  const eventIds = idList(eventIdsRes.data).map(Number);
+  const { data: events, error: eventsError } = eventIds.length
+    ? await admin
+        .from("events")
+        .select("name, starts_at, ends_at, timezone")
+        .in("id", eventIds)
+        .gt("starts_at", now.toISOString())
+        .order("starts_at")
+    : { data: [], error: null };
+  if (eventsError) throw new Error(eventsError.message);
+  const retreats = ((events ?? []) as { name: string; starts_at: string; ends_at: string | null; timezone: string }[]).map(
+    (e) => `${e.name}, ${retreatDateLabel(e.starts_at, e.ends_at, e.timezone)}`,
+  );
+  // A survey left open after its last retreat: nothing to remind anyone about.
+  if (retreats.length === 0) {
+    if (mode.kind === "auto") return summary;
+    throw new Error("None of this survey's retreats are still to come");
+  }
+
+  const today = dateInZone(now, REMINDER_ZONE);
+  const answerBy = (survey.answer_by as string | null) ?? null;
+  const onList = new Set(idList(recipients.data));
+  const answered = new Set(((responsesRes.data ?? []) as { user_id: string }[]).map((r) => r.user_id));
+  const rows = (
+    (peopleRes.data ?? []) as { user_id: string; invited_at: string; last_reminded_at: string | null; auto_reminders: number }[]
+  ).filter((r) => {
+    if (!onList.has(r.user_id)) return false;
+    if (answered.has(r.user_id) !== (mode.kind === "new_dates")) return false;
+    if (mode.kind !== "auto") return !mode.userIds || mode.userIds.includes(r.user_id);
+    return surveyReminderDue({
+      today,
+      everyDays: survey.remind_every_days as number | null,
+      answerBy,
+      lastEmailed: dateInZone(new Date(r.last_reminded_at ?? r.invited_at), REMINDER_ZONE),
+      autoReminders: r.auto_reminders,
+    });
+  });
+  if (rows.length === 0) return summary;
+
+  const region = (survey.region as unknown as { name: string } | null)?.name ?? "";
+  const sender = await defaultSender(admin);
+  const people = await loadPeople(admin, rows.map((r) => r.user_id));
+  const url = `${getSiteUrl()}${VOLUNTEER_RETREATS_PATH}`;
+  for (const r of rows) {
+    const p = people.get(r.user_id);
+    if (!p?.email) {
+      summary.skipped.push([p?.first_name, p?.last_name].filter(Boolean).join(" ") || r.user_id);
+      continue;
+    }
+    if (mode.kind === "auto" && mode.dry) {
+      console.log(`[retreat-volunteers] DRY survey ${surveyId}: would remind ${r.user_id}`);
+      continue;
+    }
+    const auto = mode.kind === "auto";
+    const claim = admin
+      .from("retreat_volunteer_survey_people")
+      .update({ last_reminded_at: now.toISOString(), auto_reminders: r.auto_reminders + (auto ? 1 : 0) })
+      .eq("survey_id", surveyId)
+      .eq("user_id", r.user_id);
+    const { data: claimed, error: claimError } = await (
+      r.last_reminded_at ? claim.eq("last_reminded_at", r.last_reminded_at) : claim.is("last_reminded_at", null)
+    ).select("user_id");
+    if (claimError) {
+      console.error(`[retreat-volunteers] survey ${surveyId}: claiming ${r.user_id}'s reminder failed:`, claimError.message);
+      summary.failed.push(p.email);
+      continue;
+    }
+    if (!claimed?.length) continue;
+    try {
+      const email = retreatSurveyReminderEmail({
+        kind: mode.kind === "new_dates" ? "new_dates" : "no_answer",
+        recipientName: p.first_name,
+        region,
+        year: survey.year as number,
+        answerBy: answerBy ? formatCertDate(answerBy) : null,
+        overdue: answerBy != null && answerBy < today,
+        retreats: mode.kind === "new_dates" ? [] : retreats,
+        url,
+        senderName: sender.name,
+      });
+      await sendRetreatCommEmail({ to: p.email, senderName: sender.name, senderEmail: sender.email, ...email });
+      summary.sent += 1;
+    } catch (err) {
+      console.error(`[retreat-volunteers] survey ${surveyId}: reminder to ${r.user_id} failed:`, err);
+      summary.failed.push(p.email);
+      // Not sent: put it back, so the next run tries again.
+      await admin
+        .from("retreat_volunteer_survey_people")
+        .update({ last_reminded_at: r.last_reminded_at, auto_reminders: r.auto_reminders })
+        .eq("survey_id", surveyId)
+        .eq("user_id", r.user_id);
+    }
+  }
+  return summary;
+}
+
+export type SurveyRemindersRun = { surveys: number; sent: number; skipped: number; failed: number };
+
+/** The daily run: every open survey with automatic reminders on. One
+ * survey's failure is logged and doesn't stop the others. */
+export async function runSurveyReminders(
+  admin: SupabaseClient,
+  { now, dry }: { now: Date; dry: boolean },
+): Promise<SurveyRemindersRun> {
+  const run: SurveyRemindersRun = { surveys: 0, sent: 0, skipped: 0, failed: 0 };
+  const { data, error } = await admin
+    .from("retreat_volunteer_surveys")
+    .select("id")
+    .not("opened_at", "is", null)
+    .is("closed_at", null)
+    .not("remind_every_days", "is", null);
+  if (error) throw new Error(error.message);
+  for (const s of (data ?? []) as { id: number }[]) {
+    run.surveys += 1;
+    try {
+      const summary = await sendSurveyReminders(admin, s.id, { kind: "auto", dry }, now);
+      run.sent += summary.sent;
+      run.skipped += summary.skipped.length;
+      run.failed += summary.failed.length;
+    } catch (err) {
+      run.failed += 1;
+      console.error(`[retreat-volunteers] survey ${s.id}: automatic reminders failed:`, err);
+    }
+  }
+  return run;
 }
 
 type AssignmentRow = {

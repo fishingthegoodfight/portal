@@ -44,6 +44,8 @@ export type BoardPerson = {
     rolesWanted: number[];
     wanted: number;
     saidNoTo: string[];
+    /** Retreat therapists: the training or post-retreat group they haven't answered. */
+    notConfirmed: string[];
     notes: string | null;
     /** Told us (or an admin marked) they're not serving on any retreat this year. */
     notServing: boolean;
@@ -328,6 +330,9 @@ function PersonRow({
           )}
           {p.response && p.response.saidNoTo.length > 0 && (
             <span className="text-amber-700 dark:text-amber-400">Said no to: {p.response.saidNoTo.join(", ")}</span>
+          )}
+          {p.response && p.response.notConfirmed.length > 0 && (
+            <span className="text-amber-700 dark:text-amber-400">Hasn&apos;t confirmed: {p.response.notConfirmed.join(", ")}</span>
           )}
           {p.response?.notServing ? (
             <span className="text-amber-700 dark:text-amber-400">Not serving on any retreat this year ({p.response.surveyRegion} survey)</span>

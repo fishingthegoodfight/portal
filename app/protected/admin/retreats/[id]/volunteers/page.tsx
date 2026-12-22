@@ -17,6 +17,9 @@ import {
   retreatDateLabel,
   retreatYear,
   SURVEY_EXCLUDED_ROLE_KEYS,
+  THERAPIST_ROLE_KEY,
+  THERAPIST_TRAINING_LABEL,
+  therapistUnconfirmed,
   type AssignmentStatus,
   type SurveyAnswers,
   type SurveyCommitment,
@@ -90,7 +93,7 @@ async function AssignLoader({ params }: { params: Promise<{ id: string }> }) {
   const surveyList = (surveys ?? []) as { id: number; region_id: number; commitments: SurveyCommitment[] }[];
   const surveyItems = new Map(surveyList.map((s) => [s.id, s.commitments ?? []]));
 
-  const [{ data: assignmentRows }, { data: responseRows }, { data: signupRows }] = await Promise.all([
+  const [{ data: assignmentRows }, { data: responseRows }, { data: signupRows }, { data: trainingRow }, { data: groupRows }] = await Promise.all([
     supabase
       .from("retreat_volunteer_assignments")
       .select("id, event_id, user_id, role_type_id, status, roster_problem, decline_reason")
@@ -104,7 +107,15 @@ async function AssignLoader({ params }: { params: Promise<{ id: string }> }) {
       .select("user_id, opportunity:volunteer_opportunities!inner(event_id)")
       .eq("status", "confirmed")
       .eq("opportunity.event_id", eventId),
+    supabase.from("retreat_therapist_trainings").select("year").eq("year", year).maybeSingle(),
+    supabase.from("retreat_sessions").select("id").eq("event_id", eventId).eq("standard_key", "post_retreat_group").limit(1),
   ]);
+  // What therapists are asked to confirm, as far as this retreat goes.
+  const therapistAsks = {
+    therapistRoleId: roles.find((x) => x.key === THERAPIST_ROLE_KEY)?.id ?? null,
+    training: trainingRow != null,
+    retreats: groupRows?.length ? [{ id: eventId, name: r.name }] : [],
+  };
   const assignments = (assignmentRows ?? []) as AssignmentRow[];
   const responses = (responseRows ?? []) as (SurveyAnswers & { survey_id: number; user_id: string })[];
   const onRoster = new Set(((signupRows ?? []) as { user_id: string }[]).map((s) => s.user_id));
@@ -186,8 +197,10 @@ async function AssignLoader({ params }: { params: Promise<{ id: string }> }) {
               wanted: response.retreats_wanted,
               saidNoTo: [
                 ...commitmentsDeclined(surveyItems.get(response.survey_id) ?? [], response.commitment_answers),
+                ...(response.therapist_training_ok === false ? [THERAPIST_TRAINING_LABEL] : []),
                 ...briefingsDeclined(response.briefings, eventId),
               ],
+              notConfirmed: therapistUnconfirmed(response, therapistAsks),
               notes: response.notes,
               notServing: Boolean(response.not_serving),
             }

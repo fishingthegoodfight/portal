@@ -68,6 +68,66 @@ export function retreatSurveyEmail(p: {
   return { subject, html, text };
 }
 
+/** To someone the survey went to who hasn't answered it ("no_answer"), or a
+ * retreat therapist who has, but not to the dates set since ("new_dates"). */
+export function retreatSurveyReminderEmail(p: {
+  kind: "no_answer" | "new_dates";
+  recipientName: string | null;
+  region: string;
+  year: number;
+  /** "Mar 4, 2027", or null. */
+  answerBy: string | null;
+  /** The answer-by date has passed. */
+  overdue: boolean;
+  /** Retreats still to come ("no_answer" only). */
+  retreats: string[];
+  url: string;
+  senderName: string;
+}): RenderedEmail {
+  const newDates = p.kind === "new_dates";
+  const overdue = p.overdue && p.answerBy != null;
+  const subject = newDates
+    ? `Please confirm your retreat therapist dates: ${p.year} ${p.region} retreats`
+    : `Reminder: ${p.year} ${p.region} retreats: when can you serve?`;
+  const lines = (
+    newDates
+      ? [
+          `Thank you for answering our ${p.year} ${p.region} retreat survey. There are dates for retreat therapists that you haven't confirmed yet: the annual therapist training, the post-retreat group for your retreats, or both.`,
+          "Please open the survey, say whether you can make each one, and send your answers again. Everything you've already told us is still there.",
+        ]
+      : [
+          overdue
+            ? `We haven't heard from you yet about our ${p.year} ${p.region} retreats. Answers were due ${p.answerBy}, but there's still time.`
+            : `We haven't heard from you yet about volunteering at our ${p.year} ${p.region} retreats. Please tell us when you can serve.`,
+          p.answerBy && !overdue ? `Please answer by ${p.answerBy}.` : null,
+          "Can't serve this year? Just click the button at the top of the survey.",
+        ]
+  ).filter((l): l is string => Boolean(l));
+  const label = newDates ? "Confirm your dates" : "Answer the survey";
+  const sign = signOff(p.senderName);
+  const html = wrapHtml(
+    [
+      para(greeting(p.recipientName)),
+      ...lines.map((l) => para(l)),
+      p.retreats.length
+        ? `<ul style="margin:0 0 16px;padding-left:20px;">${p.retreats.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul>`
+        : "",
+      button(label, p.url),
+      sign.html,
+    ].join("\n"),
+  );
+  const text = [
+    greeting(p.recipientName),
+    "",
+    ...lines.flatMap((l) => [l, ""]),
+    ...(p.retreats.length ? [...p.retreats.map((r) => `- ${r}`), ""] : []),
+    `${label}: ${p.url}`,
+    "",
+    sign.text,
+  ].join("\n");
+  return { subject, html, text };
+}
+
 export type AssignmentLine = {
   retreat: string;
   dates: string;

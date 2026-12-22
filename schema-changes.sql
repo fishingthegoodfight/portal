@@ -30783,3 +30783,352 @@ select cron.schedule(
 --   select status, count(*) from public.mailchimp_sync group by 1;
 --   select email, status, last_error, retry_after from public.mailchimp_sync where last_error is not null;
 -- To stop it: select cron.unschedule('mailchimp-every-15-min');
+
+-- =============================================================================
+-- 2026-12-22 — Retreat volunteer survey: therapist dates, and reminders
+-- =============================================================================
+-- 1. retreat_therapist_trainings: the annual retreat therapist training, one
+--    row per year (every region's survey that year shows the same one).
+--    Admins set it on a survey's page.
+-- 2. The survey asks people choosing Retreat Therapist two more things, each
+--    a required yes or no:
+--      - for each retreat they're available for, its post-retreat group
+--        (kept in responses.briefings as "post_retreat_group", beside the
+--        briefings; asked once the retreat has a date for it);
+--      - the year's training (responses.therapist_training_ok), once it has
+--        a date. Moving the training clears those answers, so it's confirmed
+--        again for the new time.
+--    my_retreat_volunteer_surveys() gives both only to people approved as
+--    Retreat Therapist.
+-- 3. Reminders to people who haven't answered: surveys.remind_every_days
+--    (null = off; 7 to start with, existing surveys included), and on
+--    survey_people when they were last reminded and how many of those were
+--    automatic. Sent by /api/cron/reminders (lib/retreat-volunteer-emails.ts,
+--    where the rules are) or by hand from the survey's page.
+--
+-- One new table, with its own grants. The new columns are covered by their
+-- tables' existing table-level grants. Safe to re-run. One transaction.
+-- RUN THIS BEFORE the code deploys.
+-- =============================================================================
+begin;
+
+-- ---- 1. The annual therapist training ---------------------------------------------------
+create table if not exists public.retreat_therapist_trainings (
+  year integer primary key check (year between 2020 and 2100),
+  starts_at timestamptz not null,
+  ends_at timestamptz,
+  timezone text not null,
+  updated_by uuid references public.profiles(id) on delete set null,
+  updated_at timestamptz not null default now(),
+  constraint retreat_therapist_trainings_ends_after check (ends_at is null or ends_at > starts_at)
+);
+
+alter table public.retreat_therapist_trainings enable row level security;
+
+drop policy if exists retreat_therapist_trainings_select on public.retreat_therapist_trainings;
+create policy retreat_therapist_trainings_select on public.retreat_therapist_trainings
+  for select to authenticated using (public.is_admin());
+drop policy if exists retreat_therapist_trainings_insert on public.retreat_therapist_trainings;
+create policy retreat_therapist_trainings_insert on public.retreat_therapist_trainings
+  for insert to authenticated with check (public.is_admin());
+drop policy if exists retreat_therapist_trainings_update on public.retreat_therapist_trainings;
+create policy retreat_therapist_trainings_update on public.retreat_therapist_trainings
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
+drop policy if exists retreat_therapist_trainings_delete on public.retreat_therapist_trainings;
+create policy retreat_therapist_trainings_delete on public.retreat_therapist_trainings
+  for delete to authenticated using (public.is_admin());
+
+revoke all on public.retreat_therapist_trainings from anon;
+revoke all on public.retreat_therapist_trainings from authenticated;
+grant select, insert, update, delete on public.retreat_therapist_trainings to authenticated;
+grant all on public.retreat_therapist_trainings to service_role;
+
+-- ---- 2. Their answers -------------------------------------------------------------------
+alter table public.retreat_volunteer_survey_responses
+  add column if not exists therapist_training_ok boolean;
+
+-- The training moved (or its date was taken away): answers for the old time
+-- no longer count. "Not serving" answers are left alone (writing to one
+-- would clear its flag).
+create or replace function public.retreat_therapist_training_moved()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+begin
+  if tg_op = 'UPDATE' and new.starts_at = old.starts_at and new.ends_at is not distinct from old.ends_at then
+    return null;
+  end if;
+  update public.retreat_volunteer_survey_responses r
+     set therapist_training_ok = null
+    from public.retreat_volunteer_surveys s
+   where s.id = r.survey_id and s.year = old.year
+     and r.therapist_training_ok is not null and not r.not_serving;
+  return null;
+end $function$;
+
+drop trigger if exists retreat_therapist_training_moved on public.retreat_therapist_trainings;
+create trigger retreat_therapist_training_moved
+  after update or delete on public.retreat_therapist_trainings
+  for each row execute function public.retreat_therapist_training_moved();
+
+create or replace function public.my_retreat_volunteer_surveys()
+returns jsonb
+language sql
+security definer
+set search_path to 'public'
+stable
+as $function$
+  select coalesce(jsonb_agg(jsonb_build_object(
+      'id', s.id,
+      'year', s.year,
+      'region', rg.name,
+      'intro', s.intro,
+      'commitments', s.commitments,
+      'answer_by', s.answer_by,
+      'retreats', coalesce((
+        select jsonb_agg(jsonb_build_object(
+                 'id', e.id, 'name', e.name, 'starts_at', e.starts_at,
+                 'ends_at', e.ends_at, 'timezone', e.timezone,
+                 'briefings', coalesce((
+                   select jsonb_agg(jsonb_build_object(
+                            'key', rs.standard_key, 'title', rs.title,
+                            'starts_at', rs.starts_at, 'ends_at', rs.ends_at) order by rs.starts_at)
+                     from public.retreat_sessions rs
+                    where rs.event_id = e.id and (rs.standard_key in ('leadership_briefing', 'team_briefing')
+                           -- The post-retreat group: only for approved retreat therapists.
+                           or (rs.standard_key = 'post_retreat_group' and me.therapist))
+                 ), '[]'::jsonb)) order by e.starts_at)
+          from public.events e
+         where e.id in (select public.retreat_survey_event_ids(s.id))
+      ), '[]'::jsonb),
+      'roles', coalesce((
+        select jsonb_agg(jsonb_build_object(
+                 'id', rt.id, 'key', rt.key, 'name', rt.name, 'leadership', rt.retreat_leadership) order by rt.sort_order)
+          from public.volunteer_role_types rt
+         where rt.id in (select public.retreat_survey_role_type_ids())
+           -- Retreat Therapist only for people approved for it.
+           and (rt.key <> 'retreat_therapist' or me.therapist)
+      ), '[]'::jsonb),
+      -- The year's therapist training: only for approved retreat therapists.
+      'therapist_training', case when me.therapist then (
+        select jsonb_build_object('starts_at', t.starts_at, 'ends_at', t.ends_at, 'timezone', t.timezone)
+          from public.retreat_therapist_trainings t
+         where t.year = s.year
+      ) end,
+      'response', (
+        select to_jsonb(x) - 'id' - 'survey_id' - 'user_id'
+          from public.retreat_volunteer_survey_responses x
+         where x.survey_id = s.id and x.user_id = auth.uid()
+      )
+    ) order by s.year, rg.sort_order), '[]'::jsonb)
+    from public.retreat_volunteer_surveys s
+    join public.regions rg on rg.id = s.region_id
+    cross join (
+      select exists (
+        select 1 from public.volunteer_role_approvals a
+          join public.volunteer_role_types art on art.id = a.role_type_id
+         where a.volunteer_id = auth.uid() and a.revoked_at is null and art.key = 'retreat_therapist'
+      ) as therapist
+    ) me
+   where auth.uid() is not null
+     and s.opened_at is not null and s.closed_at is null
+     and auth.uid() in (select public.retreat_survey_recipient_ids(s.id));
+$function$;
+
+-- One more argument (defaulted, so the old page keeps working until the deploy).
+drop function if exists public.submit_retreat_volunteer_survey(bigint, bigint[], bigint[], integer, jsonb, jsonb, text);
+
+create or replace function public.submit_retreat_volunteer_survey(
+  p_survey_id bigint,
+  p_event_ids bigint[],
+  p_role_type_ids bigint[],
+  p_retreats_wanted integer,
+  p_commitments jsonb,
+  p_briefings jsonb,
+  p_notes text,
+  p_therapist_training boolean default null
+)
+returns void
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_uid uuid := auth.uid();
+  s public.retreat_volunteer_surveys;
+  v_leader boolean;
+  v_instructor boolean;
+  v_therapist boolean;
+  v_training boolean;
+  v_role_keys text[];
+  v_events bigint[] := coalesce(p_event_ids, '{}');
+  v_roles bigint[] := coalesce(p_role_type_ids, '{}');
+  v_given_c jsonb := case when jsonb_typeof(p_commitments) = 'object' then p_commitments else '{}'::jsonb end;
+  v_given_b jsonb := case when jsonb_typeof(p_briefings) = 'object' then p_briefings else '{}'::jsonb end;
+  v_answers jsonb;
+  v_briefings jsonb;
+begin
+  if v_uid is null then
+    raise exception 'Not signed in' using errcode = '42501';
+  end if;
+  select * into s from public.retreat_volunteer_surveys where id = p_survey_id;
+  if not found or s.opened_at is null then
+    raise exception 'That survey isn''t open' using errcode = 'P0001';
+  end if;
+  if s.closed_at is not null then
+    raise exception 'This survey has closed. Contact us if your availability has changed.' using errcode = 'P0001';
+  end if;
+  if v_uid not in (select public.retreat_survey_recipient_ids(p_survey_id)) then
+    raise exception 'This survey isn''t one of yours' using errcode = '42501';
+  end if;
+  if not v_events <@ array(select public.retreat_survey_event_ids(p_survey_id)) then
+    raise exception 'Choose from this survey''s retreats' using errcode = 'P0001';
+  end if;
+  if not v_roles <@ array(select public.retreat_survey_role_type_ids()) then
+    raise exception 'Choose from the roles listed' using errcode = 'P0001';
+  end if;
+  if cardinality(v_events) > 0 and cardinality(v_roles) = 0 then
+    raise exception 'Choose at least one role you''d like' using errcode = 'P0001';
+  end if;
+  -- Retreat Therapist: only for people approved for it.
+  if exists (
+    select 1 from public.volunteer_role_types rt
+     where rt.id = any(v_roles) and rt.key = 'retreat_therapist'
+       and not exists (select 1 from public.volunteer_role_approvals a
+                        where a.volunteer_id = v_uid and a.role_type_id = rt.id and a.revoked_at is null)
+  ) then
+    raise exception 'Retreat Therapist is only for approved retreat therapists' using errcode = 'P0001';
+  end if;
+  -- Retreat Lead and Retreat Therapist introduce themselves to the
+  -- participants: a bio and a photo on file first (saved on their profile).
+  if cardinality(v_events) > 0 and exists (
+    select 1 from public.volunteer_role_types rt
+     where rt.id = any(v_roles) and rt.key in ('retreat_lead', 'retreat_therapist')
+  ) and exists (
+    select 1 from public.profiles p
+     where p.id = v_uid
+       and (char_length(btrim(coalesce(p.bio, ''))) < 40 or p.photo_path is null)
+  ) then
+    raise exception 'Retreat Lead and Retreat Therapist need a short bio (a few sentences) and a photo. Add them under "About you".' using errcode = 'P0001';
+  end if;
+  if p_retreats_wanted is null or p_retreats_wanted < 0 or p_retreats_wanted > 20 then
+    raise exception 'Say how many retreats you''d like to serve on' using errcode = 'P0001';
+  end if;
+
+  v_role_keys := array(select key from public.volunteer_role_types where id = any(v_roles));
+  v_leader := exists (
+    select 1 from public.volunteer_role_types where id = any(v_roles) and retreat_leadership
+  );
+  v_therapist := 'retreat_therapist' = any(v_role_keys);
+  v_instructor := v_role_keys && array['fishing_instructor', 'lead_fly_fishing_instructor'];
+
+  -- Commitments: the survey's items whose "who" matches the roles they
+  -- chose (everyone, leadership, instructors, or one role's key), each a
+  -- yes or no. Stored as {"<item id>": true|false}, only what was asked.
+  if exists (
+    select 1 from jsonb_array_elements(s.commitments) c
+     where coalesce(btrim(c ->> 'text'), '') <> ''
+       and (c ->> 'who' = 'everyone'
+            or (c ->> 'who' = 'leadership' and v_leader)
+            or (c ->> 'who' = 'instructors' and v_instructor)
+            or c ->> 'who' = any(v_role_keys))
+       and jsonb_typeof(v_given_c -> (c ->> 'id')) is distinct from 'boolean'
+  ) then
+    raise exception 'Answer yes or no to each commitment' using errcode = 'P0001';
+  end if;
+  select coalesce(jsonb_object_agg(c ->> 'id', v_given_c -> (c ->> 'id')), '{}'::jsonb) into v_answers
+    from jsonb_array_elements(s.commitments) c
+   where coalesce(btrim(c ->> 'text'), '') <> ''
+     and (c ->> 'who' = 'everyone'
+          or (c ->> 'who' = 'leadership' and v_leader)
+          or (c ->> 'who' = 'instructors' and v_instructor)
+          or c ->> 'who' = any(v_role_keys));
+
+  -- Briefings: for each retreat they're available for, the all-team
+  -- briefing, and the leadership team briefing if they chose a leadership
+  -- role, and the post-retreat group if they chose Retreat Therapist (only
+  -- the ones that retreat has a date for). Stored as
+  -- {"<event id>": {"team_briefing": true, ...}}, only what was asked.
+  if exists (
+    select 1 from public.retreat_sessions rs
+     where rs.event_id = any(v_events)
+       and (rs.standard_key = 'team_briefing' or (v_leader and rs.standard_key = 'leadership_briefing')
+            or (v_therapist and rs.standard_key = 'post_retreat_group'))
+       and jsonb_typeof(v_given_b -> (rs.event_id::text) -> rs.standard_key) is distinct from 'boolean'
+  ) then
+    raise exception 'Say whether you can make each briefing and post-retreat group' using errcode = 'P0001';
+  end if;
+  select coalesce(jsonb_object_agg(x.event_id::text, x.answers), '{}'::jsonb) into v_briefings
+    from (
+      select rs.event_id, jsonb_object_agg(rs.standard_key, v_given_b -> (rs.event_id::text) -> rs.standard_key) as answers
+        from public.retreat_sessions rs
+       where rs.event_id = any(v_events)
+         and (rs.standard_key = 'team_briefing' or (v_leader and rs.standard_key = 'leadership_briefing')
+            or (v_therapist and rs.standard_key = 'post_retreat_group'))
+       group by rs.event_id
+    ) x;
+
+  -- The year's therapist training, once it has a date: a yes or no from
+  -- everyone available for a retreat as its therapist.
+  if v_therapist and cardinality(v_events) > 0
+     and exists (select 1 from public.retreat_therapist_trainings t where t.year = s.year) then
+    if p_therapist_training is null then
+      raise exception 'Say whether you can make the retreat therapist training (reload the page if you don''t see it)' using errcode = 'P0001';
+    end if;
+    v_training := p_therapist_training;
+  end if;
+
+  insert into public.retreat_volunteer_survey_responses as r (
+    survey_id, user_id, available_event_ids, role_type_ids, retreats_wanted,
+    commitment_answers, briefings, notes, therapist_training_ok, submitted_at, updated_at
+  ) values (
+    p_survey_id, v_uid, v_events, v_roles, p_retreats_wanted,
+    v_answers, v_briefings,
+    nullif(btrim(coalesce(p_notes, '')), ''), v_training, now(), now()
+  )
+  on conflict (survey_id, user_id) do update set
+    available_event_ids = excluded.available_event_ids,
+    role_type_ids = excluded.role_type_ids,
+    retreats_wanted = excluded.retreats_wanted,
+    commitment_answers = excluded.commitment_answers,
+    briefings = excluded.briefings,
+    notes = excluded.notes,
+    therapist_training_ok = excluded.therapist_training_ok,
+    updated_at = now();
+end $function$;
+
+revoke all on function public.retreat_therapist_training_moved() from public, anon, authenticated;
+revoke all on function public.my_retreat_volunteer_surveys() from public, anon;
+grant execute on function public.my_retreat_volunteer_surveys() to authenticated;
+revoke all on function public.submit_retreat_volunteer_survey(bigint, bigint[], bigint[], integer, jsonb, jsonb, text, boolean) from public, anon;
+grant execute on function public.submit_retreat_volunteer_survey(bigint, bigint[], bigint[], integer, jsonb, jsonb, text, boolean) to authenticated;
+
+-- ---- 3. Reminders -----------------------------------------------------------------------
+alter table public.retreat_volunteer_surveys
+  add column if not exists remind_every_days integer default 7
+    check (remind_every_days between 1 and 60);
+alter table public.retreat_volunteer_survey_people
+  add column if not exists last_reminded_at timestamptz,
+  add column if not exists auto_reminders integer not null default 0;
+
+commit;
+
+-- Check (read-only). Expect 1 row ending "p_therapist_training boolean", then 4 rows:
+--   select pg_get_function_identity_arguments(p.oid) from pg_proc p
+--    where p.proname = 'submit_retreat_volunteer_survey';
+--   select table_name, column_name from information_schema.columns
+--    where table_schema = 'public' and column_name in
+--      ('therapist_training_ok', 'remind_every_days', 'last_reminded_at', 'auto_reminders')
+--      and table_name like 'retreat_volunteer_%';
+-- Who the first automatic run could email (sent the survey, no answer yet):
+--   select s.year, rg.name as region, s.answer_by, count(*)
+--     from public.retreat_volunteer_surveys s
+--     join public.regions rg on rg.id = s.region_id
+--     join public.retreat_volunteer_survey_people sp on sp.survey_id = s.id
+--    where s.opened_at is not null and s.closed_at is null
+--      and sp.invited_at is not null and sp.source <> 'removed'
+--      and not exists (select 1 from public.retreat_volunteer_survey_responses r
+--                       where r.survey_id = s.id and r.user_id = sp.user_id)
+--    group by 1, 2, 3 order by 1, 2;

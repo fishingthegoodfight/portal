@@ -6,7 +6,10 @@ import { useRouter } from "next/navigation";
 import {
   createSurveyAction,
   deleteSurveyAction,
+  remindSurveyAction,
   saveSurveyAction,
+  saveSurveyRemindersAction,
+  saveTherapistTrainingAction,
   saveVolunteerGapDaysAction,
   sendAssignmentEmailsAction,
   sendSurveyAction,
@@ -15,14 +18,18 @@ import {
   setSurveyPersonAction,
   type Result,
   type SurveyFields,
+  type TherapistTrainingFields,
 } from "@/lib/actions/retreat-volunteers";
 import { approveRoleAction } from "@/lib/actions/volunteer-admin";
 import {
   COMMITMENT_GROUPS,
   DEFAULT_COMMITMENTS,
+  SURVEY_REMINDER_DAYS,
+  SURVEY_REMINDER_MAX,
   type CommitmentWhen,
   type SurveyCommitment,
 } from "@/lib/retreat-volunteers";
+import { US_TIMEZONES } from "@/lib/retreat-builder";
 import { RetreatSurveyForm, type MySurvey } from "@/components/retreat-volunteer-forms";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -163,7 +170,7 @@ export function SendAssignmentsButton({ year, people }: { year: number; people: 
 }
 
 /** What the preview needs besides the wording: the survey as a volunteer gets it. */
-export type SurveyPreviewBase = Pick<MySurvey, "id" | "year" | "region" | "retreats" | "roles">;
+export type SurveyPreviewBase = Pick<MySurvey, "id" | "year" | "region" | "retreats" | "roles" | "therapist_training">;
 
 export function SurveyEditor({
   surveyId,
@@ -380,6 +387,132 @@ export function SurveySendControls({
   );
 }
 
+/** Automatic reminders on or off, and one to everyone now. */
+export function SurveyReminders({
+  surveyId,
+  everyDays,
+  open,
+  waiting,
+  answerBy,
+  answerByPassed,
+}: {
+  surveyId: number;
+  everyDays: number | null;
+  open: boolean;
+  /** Sent the survey, no answer yet. */
+  waiting: number;
+  answerBy: string | null;
+  answerByPassed: boolean;
+}) {
+  const { busy, error, notice, run } = useRun();
+  return (
+    <div className="flex flex-col gap-3 text-sm">
+      <div className="grid gap-1.5">
+        <Label htmlFor="remind_every">Automatic reminder emails</Label>
+        <Select
+          id="remind_every"
+          className="w-56"
+          disabled={busy}
+          value={everyDays == null ? "" : String(everyDays)}
+          onChange={(e) => {
+            const value = e.target.value;
+            run(() => saveSurveyRemindersAction(surveyId, value === "" ? null : Number(value)));
+          }}
+        >
+          <option value="">Off</option>
+          {SURVEY_REMINDER_DAYS.map((d) => (
+            <option key={d} value={d}>
+              Every {d} days
+            </option>
+          ))}
+        </Select>
+        <p className="text-xs text-muted-foreground">
+          {everyDays == null
+            ? "Nobody is reminded unless you do it here."
+            : `Sent in the morning, ${everyDays} days after someone's last email about this survey, until they answer or you close it. ${
+                  answerByPassed
+                    ? `The answer-by date (${answerBy}) has passed, so they now say, gently, that the answer is overdue.`
+                    : answerBy
+                    ? `One more goes just before ${answerBy}. After that they carry on, with a gentle note that the answer is overdue.`
+                    : `With no answer-by date, each person gets ${SURVEY_REMINDER_MAX} at most.`
+                }`}
+        </p>
+      </div>
+      {open && (
+        <div>
+          {waiting > 0 ? (
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={() => {
+                if (!window.confirm(`Email a reminder now to the ${waiting} ${waiting === 1 ? "person" : "people"} who ${waiting === 1 ? "hasn't" : "haven't"} answered?`)) return;
+                run(() => remindSurveyAction(surveyId));
+              }}
+            >
+              {busy ? "Working..." : `Remind everyone who hasn't answered (${waiting})`}
+            </Button>
+          ) : (
+            <p className="text-muted-foreground">Everyone it&apos;s gone to has answered.</p>
+          )}
+        </div>
+      )}
+      <Feedback error={error} notice={notice} />
+    </div>
+  );
+}
+
+/** The year's retreat therapist training: one date for every region's survey. */
+export function TherapistTrainingForm({ year, initial }: { year: number; initial: TherapistTrainingFields }) {
+  const { busy, error, notice, run } = useRun();
+  const [f, setF] = useState(initial);
+  const set = (key: keyof TherapistTrainingFields) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
+    setF((all) => ({ ...all, [key]: e.target.value }));
+  const unsaved = JSON.stringify(f) !== JSON.stringify(initial);
+  return (
+    <form
+      className="flex flex-col gap-2 text-sm"
+      onSubmit={(e) => {
+        e.preventDefault();
+        run(() => saveTherapistTrainingAction(year, f));
+      }}
+    >
+      <p className="font-medium">{year} retreat therapist training</p>
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="grid gap-1.5">
+          <Label htmlFor="training_date">Date</Label>
+          <Input id="training_date" type="date" className="w-44" value={f.date} onChange={set("date")} />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="training_start">Starts</Label>
+          <Input id="training_start" type="time" className="w-32" value={f.startTime} onChange={set("startTime")} />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="training_end">Ends (optional)</Label>
+          <Input id="training_end" type="time" className="w-32" value={f.endTime} onChange={set("endTime")} />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="training_zone">Time zone</Label>
+          <Select id="training_zone" className="w-48" value={f.timezone} onChange={set("timezone")}>
+            {US_TIMEZONES.map((z) => (
+              <option key={z.value} value={z.value}>
+                {z.label}
+              </option>
+            ))}
+          </Select>
+        </div>
+        <Button type="submit" variant={unsaved ? "default" : "outline"} disabled={busy || !unsaved}>
+          {busy ? "Saving..." : "Save"}
+        </Button>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        The same training shows on every region&apos;s {year} survey. If you move it, therapists who&apos;ve answered have to
+        confirm the new time. Clear the date to stop asking.
+      </p>
+      <Feedback error={error} notice={notice} />
+    </form>
+  );
+}
+
 export type SurveyPerson = {
   id: string;
   name: string;
@@ -392,6 +525,10 @@ export type SurveyPerson = {
   /** Not serving on any retreat this year: "self" (they said so), "admin"
    * (marked by hand), or null. */
   notServing: "self" | "admin" | null;
+  /** When they last got a reminder ("Dec 22, 2026"). */
+  lastReminded: string | null;
+  /** A retreat therapist's dates they've answered the survey without. */
+  unconfirmed: string[];
 };
 
 export type VolunteerOption = {
@@ -408,11 +545,14 @@ export type VolunteerOption = {
  * Fishing Instructor (or another retreat role) in the same step. */
 export function SurveyPeopleList({
   surveyId,
+  open,
   people,
   options,
   retreatRoles,
 }: {
   surveyId: number;
+  /** Sent and not closed: people can be reminded. */
+  open: boolean;
   people: SurveyPerson[];
   options: VolunteerOption[];
   retreatRoles: { id: number; name: string }[];
@@ -508,8 +648,29 @@ export function SurveyPeopleList({
                 ) : (
                   <Badge variant="outline">Not sent yet</Badge>
                 )}
+                {p.lastReminded && (!p.answered || p.unconfirmed.length > 0) && (
+                  <span className="text-xs text-muted-foreground">Reminded {p.lastReminded}</span>
+                )}
+                {p.unconfirmed.length > 0 && (
+                  <span className="text-xs text-amber-700 dark:text-amber-400">Therapist dates not confirmed</span>
+                )}
               </span>
               <span className="flex flex-wrap gap-1">
+                {open && p.invitedAt && (!p.answered || p.unconfirmed.length > 0) && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() =>
+                      run(async () => {
+                        const r = await remindSurveyAction(surveyId, p.id, p.answered ? "new_dates" : "no_answer");
+                        return r.ok && r.notice?.startsWith("Sent 1 ") ? { ...r, notice: `Reminder sent to ${p.name}.` } : r;
+                      })
+                    }
+                  >
+                    {p.answered ? "Ask to confirm" : "Remind"}
+                  </Button>
+                )}
                 {p.notServing ? (
                   <Button
                     size="sm"

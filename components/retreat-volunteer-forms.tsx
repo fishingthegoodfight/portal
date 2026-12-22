@@ -37,10 +37,14 @@ import {
   FIRM_COMMITMENT_TEXT,
   retreatDateLabel,
   rosterProblemText,
+  THERAPIST_ROLE_KEY,
+  THERAPIST_TRAINING_LABEL,
+  therapistUnconfirmed,
   type BriefingAnswers,
   type SurveyAnswers,
   type SurveyBriefingKey,
   type SurveyCommitment,
+  type TherapistTraining,
 } from "@/lib/retreat-volunteers";
 import { formatEventDateRange } from "@/lib/format-date";
 import { formatCertDate } from "@/lib/certifications";
@@ -64,14 +68,33 @@ export type MySurvey = {
     starts_at: string;
     ends_at: string | null;
     timezone: string;
-    /** The retreat's briefings that have a date. */
+    /** The retreat's briefings that have a date (and, for approved retreat
+     * therapists only, its post-retreat group). */
     briefings: { key: SurveyBriefingKey; title: string; starts_at: string; ends_at: string | null }[];
   }[];
   roles: { id: number; key: string; name: string; leadership: boolean }[];
+  /** The year's therapist training: approved retreat therapists only, once it has a date. */
+  therapist_training?: TherapistTraining | null;
   response: SurveyAnswers | null;
 };
 
 type YesNo = boolean | null;
+
+function CanMakeIt({ name, value, onChange }: { name: string; value: YesNo | undefined; onChange: (v: boolean) => void }) {
+  return (
+    <div className="flex gap-4">
+      {[
+        { v: true, label: "Yes, I can be there" },
+        { v: false, label: "No" },
+      ].map((o) => (
+        <label key={String(o.v)} className="flex items-center gap-2">
+          <input type="radio" name={name} checked={value === o.v} onChange={() => onChange(o.v)} />
+          {o.label}
+        </label>
+      ))}
+    </div>
+  );
+}
 
 /** The person answering, for "About you": their photo and saved bio. */
 export type SurveyAbout = { userId: string; name: string; initials: string; photoUrl: string | null; bio: string };
@@ -118,6 +141,7 @@ export function RetreatSurveyForm({
   const [answering, setAnswering] = useState(!r?.not_serving);
   const [answers, setAnswers] = useState<Record<string, YesNo>>(r?.commitment_answers ?? {});
   const [briefings, setBriefings] = useState<BriefingAnswers>(r?.briefings ?? {});
+  const [training, setTraining] = useState<YesNo>(r?.therapist_training_ok ?? null);
   const [notes, setNotes] = useState(r?.notes ?? "");
   const [share, setShare] = useState<YesNo>(shareContact);
   const [bio, setBio] = useState(about?.bio ?? "");
@@ -155,6 +179,7 @@ export function RetreatSurveyForm({
         wanted?: string;
         answers?: Record<string, YesNo>;
         briefings?: BriefingAnswers;
+        training?: YesNo;
         notes?: string;
         share?: YesNo;
       } | null;
@@ -165,6 +190,7 @@ export function RetreatSurveyForm({
       if (typeof d.wanted === "string") setWanted(d.wanted);
       if (d.answers) setAnswers(d.answers);
       if (d.briefings) setBriefings(d.briefings);
+      if (d.training !== undefined) setTraining(d.training);
       if (typeof d.notes === "string") setNotes(d.notes);
       if (d.share !== undefined) setShare(d.share);
       /* eslint-enable react-hooks/set-state-in-effect */
@@ -177,24 +203,38 @@ export function RetreatSurveyForm({
   useEffect(() => {
     if (preview || !touched) return;
     try {
-      window.localStorage.setItem(draftKey, JSON.stringify({ eventIds, roleIds, wanted, answers, briefings, notes, share }));
+      window.localStorage.setItem(draftKey, JSON.stringify({ eventIds, roleIds, wanted, answers, briefings, training, notes, share }));
     } catch {
       // Storage off (private browsing): nothing kept.
     }
-  }, [preview, touched, draftKey, eventIds, roleIds, wanted, answers, briefings, notes, share]);
+  }, [preview, touched, draftKey, eventIds, roleIds, wanted, answers, briefings, training, notes, share]);
 
   const leader = survey.roles.some((x) => x.leadership && roleIds.includes(x.id));
   const roleKeys = survey.roles.filter((x) => roleIds.includes(x.id)).map((x) => x.key);
   const asked = survey.commitments.filter((c) => commitmentAsked(c, { leader, roleKeys }));
-  const therapist = roleKeys.includes("retreat_therapist");
+  const therapist = roleKeys.includes(THERAPIST_ROLE_KEY);
   // Retreat Lead and Retreat Therapist introduce themselves to the participants.
   const aboutRequired =
     eventIds.length > 0 && roleKeys.some((k) => (BIO_REQUIRED_ROLE_KEYS as readonly string[]).includes(k));
-  // For each retreat they're available for, the briefings they're asked about.
+  // For each retreat they're available for, the briefings they're asked about
+  // (and, as its therapist, the post-retreat group, asked in its own section).
   const askedBriefings = survey.retreats
     .filter((x) => eventIds.includes(x.id))
-    .map((x) => ({ retreat: x, briefings: x.briefings.filter((b) => briefingAsked(b.key, leader)) }))
+    .map((x) => ({ retreat: x, briefings: x.briefings.filter((b) => briefingAsked(b.key, { leader, therapist })) }))
     .filter((x) => x.briefings.length > 0);
+  const teamBriefings = askedBriefings
+    .map((x) => ({ ...x, briefings: x.briefings.filter((b) => b.key !== "post_retreat_group") }))
+    .filter((x) => x.briefings.length > 0);
+  const asTherapist = therapist && eventIds.length > 0;
+  const trainingAsked = asTherapist && survey.therapist_training ? survey.therapist_training : null;
+  // They've answered, and these therapist dates were set (or moved) since.
+  const newDates = r
+    ? therapistUnconfirmed(r, {
+        therapistRoleId: survey.roles.find((x) => x.key === THERAPIST_ROLE_KEY)?.id ?? null,
+        training: Boolean(survey.therapist_training),
+        retreats: survey.retreats.filter((x) => x.briefings.some((b) => b.key === "post_retreat_group")),
+      })
+    : [];
   const briefingAnswer = (eventId: number, key: SurveyBriefingKey) => briefings[String(eventId)]?.[key];
   const setBriefing = (eventId: number, key: SurveyBriefingKey, v: boolean) =>
     setBriefings((all) => ({ ...all, [String(eventId)]: { ...all[String(eventId)], [key]: v } }));
@@ -214,7 +254,11 @@ export function RetreatSurveyForm({
       return;
     }
     if (askedBriefings.some((x) => x.briefings.some((b) => briefingAnswer(x.retreat.id, b.key) == null))) {
-      setError("Say whether you can make each briefing.");
+      setError(`Say whether you can make each briefing${asTherapist ? " and post-retreat group" : ""}.`);
+      return;
+    }
+    if (trainingAsked && training == null) {
+      setError("Say whether you can make the retreat therapist training.");
       return;
     }
     if (asked.some((c) => answers[c.id] == null)) {
@@ -306,6 +350,7 @@ export function RetreatSurveyForm({
           Object.fromEntries(x.briefings.map((b) => [b.key, briefingAnswer(x.retreat.id, b.key)])),
         ]),
       ),
+      therapistTraining: trainingAsked ? training : null,
     });
     if (result.ok && share != null && share !== shareContact) {
       const shared = await setSurveyContactSharingAction(survey.id, share);
@@ -369,6 +414,17 @@ export function RetreatSurveyForm({
 
   return (
     <form className="flex flex-col gap-5" onSubmit={submit} onChange={() => setTouched(true)} onClick={() => setTouched(true)}>
+      {newDates.length > 0 && (
+        <div className="rounded-md border border-amber-500/50 bg-amber-500/10 p-3 text-sm">
+          <p className="font-medium">There are therapist dates to confirm:</p>
+          <ul className="list-disc pl-5">
+            {newDates.map((d) => (
+              <li key={d}>{d}</li>
+            ))}
+          </ul>
+          <p>Answer them under For retreat therapists, then update your answers.</p>
+        </div>
+      )}
       <p className="whitespace-pre-line text-sm">{survey.intro?.trim() || DEFAULT_SURVEY_INTRO}</p>
       {survey.answer_by && <p className="text-sm text-muted-foreground">Please answer by {formatCertDate(survey.answer_by)}.</p>}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border p-3 text-sm">
@@ -428,7 +484,7 @@ export function RetreatSurveyForm({
         <Input id="wanted" inputMode="numeric" className="w-24" value={wanted} onChange={(e) => setWanted(e.target.value)} />
       </div>
 
-      {askedBriefings.length > 0 && (
+      {teamBriefings.length > 0 && (
         <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-1">
             <p className="text-sm font-medium">Can you make the briefings?</p>
@@ -437,7 +493,7 @@ export function RetreatSurveyForm({
               {leader ? " Leadership roles have a leadership team briefing as well." : ""}
             </p>
           </div>
-          {askedBriefings.map((x) => (
+          {teamBriefings.map((x) => (
             <fieldset key={x.retreat.id} className="flex flex-col gap-3 rounded-md border p-3">
               <legend className="px-1 text-sm font-medium">
                 {x.retreat.name}{" "}
@@ -450,27 +506,65 @@ export function RetreatSurveyForm({
                   <span>
                     {b.title}: {formatEventDateRange(b.starts_at, b.ends_at, x.retreat.timezone)}
                   </span>
-                  <div className="flex gap-4">
-                    {[
-                      { v: true, label: "Yes, I can be there" },
-                      { v: false, label: "No" },
-                    ].map((o) => (
-                      <label key={String(o.v)} className="flex items-center gap-2">
-                        <input
-                          type="radio"
-                          name={`briefing_${x.retreat.id}_${b.key}`}
-                          checked={briefingAnswer(x.retreat.id, b.key) === o.v}
-                          onChange={() => setBriefing(x.retreat.id, b.key, o.v)}
-                        />
-                        {o.label}
-                      </label>
-                    ))}
-                  </div>
+                  <CanMakeIt
+                    name={`briefing_${x.retreat.id}_${b.key}`}
+                    value={briefingAnswer(x.retreat.id, b.key)}
+                    onChange={(v) => setBriefing(x.retreat.id, b.key, v)}
+                  />
                 </div>
               ))}
             </fieldset>
           ))}
         </div>
+      )}
+
+      {asTherapist && (
+        <fieldset className="flex flex-col gap-4 rounded-md border p-3 text-sm">
+          <legend className="px-1 font-medium">For retreat therapists</legend>
+          <div className="flex flex-col gap-1.5">
+            <span className="font-medium">
+              {THERAPIST_TRAINING_LABEL}, {survey.year}
+            </span>
+            {trainingAsked ? (
+              <>
+                <span>{formatEventDateRange(trainingAsked.starts_at, trainingAsked.ends_at, trainingAsked.timezone)}</span>
+                <CanMakeIt name={`therapist_training_${survey.id}`} value={training} onChange={setTraining} />
+              </>
+            ) : (
+              <span className="text-muted-foreground">The date isn&apos;t set yet.</span>
+            )}
+          </div>
+          <div className="flex flex-col gap-3">
+            <p className="text-muted-foreground">
+              The retreat therapist leads an online group with the participants after the retreat. Can you make it for each
+              retreat you&apos;re available for?
+            </p>
+            {survey.retreats
+              .filter((x) => eventIds.includes(x.id))
+              .map((x) => {
+                const group = x.briefings.find((b) => b.key === "post_retreat_group");
+                return (
+                  <div key={x.id} className="flex flex-col gap-1.5">
+                    <span className="font-medium">{x.name}</span>
+                    {group ? (
+                      <>
+                        <span>
+                          {group.title}: {formatEventDateRange(group.starts_at, group.ends_at, x.timezone)}
+                        </span>
+                        <CanMakeIt
+                          name={`post_retreat_group_${x.id}`}
+                          value={briefingAnswer(x.id, "post_retreat_group")}
+                          onChange={(v) => setBriefing(x.id, "post_retreat_group", v)}
+                        />
+                      </>
+                    ) : (
+                      <span className="text-muted-foreground">The post-retreat group&apos;s date isn&apos;t set yet.</span>
+                    )}
+                  </div>
+                );
+              })}
+          </div>
+        </fieldset>
       )}
 
       {asked.length > 0 && (

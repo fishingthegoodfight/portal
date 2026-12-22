@@ -185,20 +185,25 @@ export function commitmentsDeclined(items: SurveyCommitment[], answers: Record<s
   return items.filter((c) => answers?.[c.id] === false).map((c) => c.label);
 }
 
-/** The briefings the survey asks about, per retreat: the all-team
+/** The meetings the survey asks about, per retreat: the all-team
  * briefing of everyone, the leadership team briefing of people choosing a
- * leadership role. Standard sessions (lib/retreats.ts STANDARD_SESSIONS),
- * asked only once the retreat has a date for them. */
-export type SurveyBriefingKey = "leadership_briefing" | "team_briefing";
+ * leadership role, the post-retreat group of people choosing Retreat
+ * Therapist. Standard sessions (lib/retreats.ts STANDARD_SESSIONS), asked
+ * only once the retreat has a date for them. Keep in step with
+ * submit_retreat_volunteer_survey(). */
+export const SURVEY_BRIEFING_KEYS = ["leadership_briefing", "team_briefing", "post_retreat_group"] as const;
+export type SurveyBriefingKey = (typeof SURVEY_BRIEFING_KEYS)[number];
 
 export const SURVEY_BRIEFING_LABELS: Record<SurveyBriefingKey, string> = {
   leadership_briefing: "Leadership team briefing",
   team_briefing: "All-team briefing",
+  post_retreat_group: "Post-retreat group",
 };
 
-/** Whether this briefing is asked of someone, by whether they chose a leadership role. */
-export function briefingAsked(key: SurveyBriefingKey, leader: boolean): boolean {
-  return key === "team_briefing" || leader;
+/** Whether this meeting is asked of someone, by the roles they chose. */
+export function briefingAsked(key: SurveyBriefingKey, chose: { leader: boolean; therapist: boolean }): boolean {
+  if (key === "post_retreat_group") return chose.therapist;
+  return key === "team_briefing" || chose.leader;
 }
 
 /** Briefing answers: event id → briefing → yes/no. */
@@ -207,7 +212,7 @@ export type BriefingAnswers = Record<string, Partial<Record<SurveyBriefingKey, b
 /** The briefings someone said they can't make at one retreat, by label. */
 export function briefingsDeclined(b: BriefingAnswers | null | undefined, eventId: number): string[] {
   const here = b?.[String(eventId)] ?? {};
-  return (["leadership_briefing", "team_briefing"] as const).filter((k) => here[k] === false).map((k) => SURVEY_BRIEFING_LABELS[k]);
+  return SURVEY_BRIEFING_KEYS.filter((k) => here[k] === false).map((k) => SURVEY_BRIEFING_LABELS[k]);
 }
 
 export type SurveyAnswers = {
@@ -218,6 +223,9 @@ export type SurveyAnswers = {
   commitment_answers: Record<string, boolean>;
   briefings: BriefingAnswers;
   notes: string | null;
+  /** Retreat therapists: can they make the year's training? Null when it
+   * wasn't asked, or the training has moved since they answered. */
+  therapist_training_ok?: boolean | null;
   submitted_at: string;
   updated_at: string;
   /** "Not serving on any retreat this year": no retreats, no roles. */
@@ -225,6 +233,64 @@ export type SurveyAnswers = {
   /** The admin who marked it; null when they said so themselves. */
   not_serving_marked_by?: string | null;
 };
+
+export const THERAPIST_ROLE_KEY = "retreat_therapist";
+export const THERAPIST_TRAINING_LABEL = "Retreat therapist training";
+
+/** The year's retreat therapist training (retreat_therapist_trainings). */
+export type TherapistTraining = { starts_at: string; ends_at: string | null; timezone: string };
+
+/** What someone available as a retreat therapist hasn't said yes or no to:
+ * the training, and the post-retreat groups of their retreats. These get
+ * their dates (or move) after some have already answered. `retreats`: the
+ * survey's retreats whose post-retreat group has a date. */
+export function therapistUnconfirmed(
+  a: SurveyAnswers,
+  asks: { therapistRoleId: number | null; training: boolean; retreats: { id: number; name: string }[] },
+): string[] {
+  const events = a.available_event_ids.map(Number);
+  if (a.not_serving || events.length === 0 || asks.therapistRoleId == null) return [];
+  if (!a.role_type_ids.map(Number).includes(asks.therapistRoleId)) return [];
+  return [
+    ...(asks.training && a.therapist_training_ok == null ? [THERAPIST_TRAINING_LABEL] : []),
+    ...asks.retreats
+      .filter((r) => events.includes(r.id) && a.briefings?.[String(r.id)]?.post_retreat_group == null)
+      .map((r) => `${SURVEY_BRIEFING_LABELS.post_retreat_group} (${r.name})`),
+  ];
+}
+
+// ---- Reminders to answer the survey ----------------------------------------------------------
+
+/** How often the automatic reminders can go (retreat_volunteer_surveys.remind_every_days). */
+export const SURVEY_REMINDER_DAYS = [3, 5, 7, 10, 14] as const;
+/** The most automatic reminders one person gets for a survey with no answer-by date. */
+export const SURVEY_REMINDER_MAX = 4;
+/** On the last day or two before the answer-by date, one more goes to
+ * anyone who hasn't had an email for this many days. */
+const LAST_CALL_GAP_DAYS = 3;
+
+/** Whether someone who hasn't answered is due an automatic reminder today.
+ * They carry on after the answer-by date (worded as overdue) until the
+ * person answers, the survey closes, or its last retreat has started.
+ * All dates "YYYY-MM-DD", Mountain time. */
+export function surveyReminderDue(p: {
+  today: string;
+  everyDays: number | null;
+  answerBy: string | null;
+  /** When they were last emailed: the survey itself, or any reminder. */
+  lastEmailed: string;
+  autoReminders: number;
+}): boolean {
+  if (p.everyDays == null) return false;
+  const since = daysBetween(p.lastEmailed, p.today);
+  if (p.answerBy) {
+    const left = daysBetween(p.today, p.answerBy);
+    if (left >= 0 && left <= 1 && since >= LAST_CALL_GAP_DAYS) return true;
+  } else if (p.autoReminders >= SURVEY_REMINDER_MAX) {
+    return false;
+  }
+  return since >= p.everyDays;
+}
 
 /** A retreat's year, in its own time zone. */
 export function retreatYear(startsAt: string, timeZone: string): number {
