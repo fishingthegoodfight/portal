@@ -1,11 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Barlow_Condensed } from "next/font/google";
 import { connection } from "next/server";
 import { Suspense } from "react";
 
 import { EmbedHeightReporter } from "@/components/embed-height-reporter";
-import { EVENTS_PAGE_SIZE, groupByMonth, MonthHeading, ShowMoreEvents, showLimit } from "@/components/event-months";
+import { ShowMoreEvents, showLimit } from "@/components/event-months";
 import { PublicRetreatTiles } from "@/components/public-retreat-tiles";
 import { loadPublicRegionsAndChapters, loadUpcomingPublicEvents } from "@/lib/public-events";
 import { getSiteUrl } from "@/lib/site-url";
@@ -16,8 +15,8 @@ export const metadata: Metadata = {
   robots: { index: false }, // the real list is /retreats
 };
 
-/** The month headings, as the events embed has them (app/embed/events). */
-const headingFont = Barlow_Condensed({ weight: "800", subsets: ["latin"], display: "swap" });
+/** Full rows whether the tiles go three or two across. */
+const RETREATS_PAGE_SIZE = 12;
 
 type EmbedSearchParams = { region?: string; filters?: string; show?: string };
 
@@ -47,7 +46,7 @@ async function EmbedList({ searchParams }: { searchParams: Promise<EmbedSearchPa
   // coming up (an empty list, not every region's retreats).
   const selected = region?.trim() || null;
   const matching = selected ? events.filter((e) => String(e.region_id) === selected) : events;
-  const limit = showLimit(show);
+  const limit = showLimit(show, RETREATS_PAGE_SIZE);
   const shown = matching.slice(0, limit);
 
   return (
@@ -78,19 +77,15 @@ async function EmbedList({ searchParams }: { searchParams: Promise<EmbedSearchPa
         <p className="text-sm text-muted-foreground">No upcoming retreats right now. Check back soon.</p>
       ) : (
         <div className="flex flex-col gap-6">
-          {groupByMonth(shown).map((month) => (
-            <section key={month.label} className="flex flex-col gap-3">
-              <MonthHeading
-                label={month.label}
-                className={cn(headingFont.className, "text-3xl font-extrabold tracking-wide text-[#39523f]")}
-              />
-              <PublicRetreatTiles events={month.events} regions={regions} siteUrl={siteUrl} />
-            </section>
-          ))}
+          {/* One grid in date order, not split by month: most months have a
+              single retreat, which would leave a row to itself. */}
+          <PublicRetreatTiles events={shown} regions={regions} siteUrl={siteUrl} />
           <ShowMoreEvents
-            href={embedHref(selected, filtersOff, limit + EVENTS_PAGE_SIZE)}
+            href={embedHref(selected, filtersOff, limit + RETREATS_PAGE_SIZE)}
             shown={shown.length}
             total={matching.length}
+            pageSize={RETREATS_PAGE_SIZE}
+            noun="retreats"
           />
         </div>
       )}

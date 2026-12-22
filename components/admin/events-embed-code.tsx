@@ -158,8 +158,8 @@ export function RetreatsEmbedCode({ siteUrl, regions }: { siteUrl: string; regio
           </Button>
         </div>
         <p className="text-xs text-muted-foreground">
-          The tiles go three across when the space on the page is about 1,000 pixels wide or more (two on a narrower
-          column, one on a phone), the same as the events list. Region buttons only show when there are retreats in
+          The tiles run in date order, three across when the space on the page is about 770 pixels wide or more (two on
+          a narrower column, one on a phone). Region buttons only show when there are retreats in
           more than one region.
         </p>
       </div>

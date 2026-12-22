@@ -11,6 +11,7 @@ import { formatEventDateRange } from "@/lib/format-date";
 import type { PublicEvent } from "@/lib/public-events";
 import { loadRetreatPublicInfo, publicPlaceLine, regionName } from "@/lib/retreats";
 import { createAnonClient } from "@/lib/supabase/anon";
+import { cn } from "@/lib/utils";
 import type { Region } from "@/lib/chapters";
 
 /** "NOV" / "30" in the retreat's own time zone, for a tile with no photo. */
@@ -44,7 +45,8 @@ export async function PublicRetreatTiles({
   const anon = createAnonClient();
   const infos = await Promise.all(events.map((e) => loadRetreatPublicInfo(anon, e.id)));
   return (
-    <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+    // The embed sits in the website's narrower column, so it goes three across sooner.
+    <ul className={cn("grid grid-cols-1 gap-4 sm:grid-cols-2", siteUrl ? "md:grid-cols-3" : "lg:grid-cols-3")}>
       {events.map((event, i) => {
         const info = infos[i];
         const spotsLeft = event.capacity == null ? null : (computeSpotsLeft(event.capacity, event.spots_taken) ?? 0);
