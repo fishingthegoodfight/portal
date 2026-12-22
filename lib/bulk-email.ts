@@ -14,8 +14,9 @@ import { applyMerge, eventDateLabel, signatureLines, type MergeValues } from "@/
  *  - every 5 minutes (/api/cron/bulk-email, a Supabase pg_cron job) for
  *    whatever is left.
  * claim_bulk_email_recipient hands out one recipient at a time, so two runs
- * never send the same one. Each sent email to someone it counts for is
- * logged as an "email" touch by the sender, so Members shows it at once.
+ * never send the same one. A Members email to exactly one person is logged
+ * as an "email" touch by the sender (count_touch, set by create_bulk_email);
+ * mass emails and roster emails never count as outreach.
  */
 
 type AdminClient = ReturnType<typeof createAdminClient>;

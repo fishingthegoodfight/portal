@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatEventInstant } from "@/lib/format-date";
 import { signatureLines } from "@/lib/bulk-email-text";
 
-type Recipient = { id: number; email: string; first_name: string | null; status: string; error: string | null };
+type Recipient = { id: number; email: string; first_name: string | null; status: string; error: string | null; count_touch: boolean };
 
 async function EmailResult({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -22,7 +22,7 @@ async function EmailResult({ params }: { params: Promise<{ id: string }> }) {
       .maybeSingle(),
     supabase
       .from("bulk_email_recipients")
-      .select("id, email, first_name, status, error")
+      .select("id, email, first_name, status, error, count_touch")
       .eq("bulk_email_id", Number(id))
       .order("id"),
   ]);
@@ -32,6 +32,8 @@ async function EmailResult({ params }: { params: Promise<{ id: string }> }) {
   const count = (status: string) => recipients.filter((r) => r.status === status).length;
   const sent = count("sent");
   const failed = recipients.filter((r) => r.status === "failed");
+  // Only a personal email to one person counts as outreach (create_bulk_email).
+  const isOutreach = recipients.some((r) => r.status === "sent" && r.count_touch);
   const pending = count("queued") + count("sending");
   const event = email.event as unknown as { name: string } | null;
   const signature = signatureLines(email.sender_name as string, email.chapter as string | null);
@@ -69,7 +71,7 @@ async function EmailResult({ params }: { params: Promise<{ id: string }> }) {
         </p>
       ) : (
         <p className="text-sm">
-          Done. {sent > 0 ? "Each person it reached shows this email as their latest outreach." : ""}
+          Done.{isOutreach ? " It's logged as outreach." : sent > 1 ? " Mass emails don't count as outreach." : ""}
         </p>
       )}
 

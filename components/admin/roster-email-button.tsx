@@ -15,8 +15,7 @@ type Audience = { key: string; label: string; userIds: string[]; note?: string }
  * together, everyone RSVP'd, checked in only, no-shows, or the event's
  * volunteers), then write the message
  * (components/email-composer.tsx). The database checks the sender can
- * manage this event and each person is on it. Counts as outreach only for
- * people whose home chapter is the event's.
+ * manage this event and each person is on it. Never counts as outreach.
  */
 export function RosterEmailButton({
   eventId,

@@ -31283,3 +31283,142 @@ commit;
 --     join public.events e on e.id = g.event_id
 --     left join public.profiles p on p.id = g.user_id
 --    where g.thanked_at is null order by 1;
+
+
+-- =============================================================================
+-- 2026-12-22 — Mass emails don't count as outreach
+-- =============================================================================
+-- Every copy of a Members email (and of a roster email, for people in the
+-- event's chapter) was logged as outreach by the sender, so one mass email
+-- emptied "Needs outreach". Only personal, one-to-one outreach counts.
+--
+-- 1. create_bulk_email(): a Members email counts as outreach only when it
+--    goes to exactly one person (the Email button on their row). Members
+--    emails to more people, and all roster emails, never do. Otherwise
+--    unchanged.
+-- 2. Removes the outreach that past mass emails logged, so those people are
+--    due again when they should be. Matched to the send itself (same person,
+--    same sender, logged within 2 minutes of that copy going out), so
+--    outreach logged by hand stays. The emails stay in "Emails sent".
+--    Anything still queued from a mass email won't log outreach either.
+--
+-- No new tables, so no new grants. Safe to re-run. One transaction.
+--
+-- TO LOOK FIRST (read-only): each mass email, and how much outreach step 2
+-- will remove for it.
+--   select b.id, b.created_at at time zone 'America/Denver' as sent, b.sender_name, b.source,
+--          b.subject, b.recipient_count, count(distinct t.id) as outreach_to_remove
+--     from public.bulk_emails b
+--     join public.bulk_email_recipients r on r.bulk_email_id = b.id and r.count_touch
+--     left join public.member_touches t
+--       on t.member_id = r.user_id and t.touch_type = 'email' and t.outcome is null
+--      and t.note like 'Email: %' and t.logged_by is not distinct from b.sender_id
+--      and t.created_at between r.sent_at - interval '2 minutes' and r.sent_at + interval '2 minutes'
+--    where b.source = 'roster' or b.recipient_count > 1
+--    group by b.id order by b.created_at desc;
+-- =============================================================================
+begin;
+
+-- ---- 1. Only one-to-one emails count ----------------------------------------------------------
+create or replace function public.create_bulk_email(
+  p_source text,
+  p_chapter text,
+  p_event_id bigint,
+  p_audience text,
+  p_subject text,
+  p_body text,
+  p_user_ids uuid[]
+)
+returns bigint
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_id bigint;
+  v_count integer;
+  v_headroom integer;
+  v_chapter text;
+  v_event_chapter text;
+  v_name text;
+  v_email text;
+begin
+  if nullif(btrim(p_subject), '') is null or char_length(p_subject) > 200 then
+    raise exception 'Add a subject (up to 200 characters)' using errcode = '22023';
+  end if;
+  if nullif(btrim(p_body), '') is null or char_length(p_body) > 10000 then
+    raise exception 'Write a message (up to 10,000 characters)' using errcode = '22023';
+  end if;
+
+  if p_source = 'members' then
+    v_chapter := nullif(btrim(p_chapter), '');
+    if v_chapter is not null and not (public.is_admin() or v_chapter = any(public.my_member_chapters())) then
+      raise exception 'You can''t email this chapter' using errcode = '42501';
+    end if;
+  else
+    select e.chapter into v_event_chapter from public.events e where e.id = p_event_id;
+    v_chapter := v_event_chapter;
+  end if;
+
+  select coalesce(nullif(btrim(concat_ws(' ', p.first_name, p.last_name)), ''), p.email), nullif(btrim(p.email), '')
+    into v_name, v_email
+    from public.profiles p where p.id = auth.uid();
+  if v_email is null then
+    raise exception 'Your profile has no email address to reply to' using errcode = '22023';
+  end if;
+
+  -- One send at a time checks and claims the headroom.
+  perform pg_advisory_xact_lock(hashtext('create_bulk_email'));
+
+  -- bulk_email_check also raises if the caller can't send this at all.
+  select count(*) into v_count
+    from public.bulk_email_check(p_source, p_event_id, p_user_ids) c
+   where c.excluded is null;
+  if v_count = 0 then
+    raise exception 'Nobody on the list can be emailed' using errcode = '22023';
+  end if;
+
+  v_headroom := public.email_headroom();
+  if v_count > v_headroom then
+    raise exception 'This would send % emails, but only % more can go out in the next 24 hours (the shared daily limit). Send to fewer people, or try again later.',
+      v_count, v_headroom using errcode = 'P0001';
+  end if;
+
+  insert into public.bulk_emails
+    (source, chapter, event_id, audience, subject, body, sender_id, sender_name, sender_email, recipient_count)
+  values
+    (p_source, v_chapter, case when p_source = 'roster' then p_event_id end, left(coalesce(p_audience, ''), 200),
+     btrim(p_subject), p_body, auth.uid(), coalesce(v_name, 'Unknown'), v_email, v_count)
+  returning id into v_id;
+
+  insert into public.bulk_email_recipients (bulk_email_id, user_id, email, first_name, chapter, count_touch)
+  select v_id, c.user_id, c.email, c.first_name, c.chapter,
+         -- Only a personal email to one person is outreach, never a mass email.
+         p_source = 'members' and v_count = 1
+    from public.bulk_email_check(p_source, p_event_id, p_user_ids) c
+   where c.excluded is null;
+
+  return v_id;
+end $function$;
+
+-- ---- 2. Take back the outreach mass emails logged ---------------------------------------------
+delete from public.member_touches t
+ using public.bulk_email_recipients r
+  join public.bulk_emails b on b.id = r.bulk_email_id
+ where (b.source = 'roster' or b.recipient_count > 1)
+   and r.count_touch
+   and t.member_id = r.user_id
+   and t.touch_type = 'email'
+   and t.outcome is null
+   and t.note like 'Email: %'
+   and t.logged_by is not distinct from b.sender_id
+   and t.created_at between r.sent_at - interval '2 minutes' and r.sent_at + interval '2 minutes';
+
+update public.bulk_email_recipients r
+   set count_touch = false
+  from public.bulk_emails b
+ where b.id = r.bulk_email_id
+   and (b.source = 'roster' or b.recipient_count > 1)
+   and r.count_touch;
+
+commit;

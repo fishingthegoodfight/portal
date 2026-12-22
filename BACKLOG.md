@@ -113,7 +113,7 @@ Two `schema-changes.sql` entries from 2026-10-12: "Email from Members and event 
 - **Who may send:** enforced in the database (`bulk_email_check`, `create_bulk_email`). Members: anyone who can see the person there. Rosters: anyone who can manage the event (`can_manage_event`).
 - **Sending:** queued (`bulk_emails`, `bulk_email_recipients`), then sent one by one in the background: in the request that queued it (`after()`), and every 5 minutes by a pg_cron job (`/api/cron/bulk-email`). From the portal, reply-to the sender.
 - **Daily limit:** every email the portal sends is counted (`email_send_log`). These sends may use the limit minus a reserve for automatic emails (`app_settings.email_daily_limit` 2,000 and `email_daily_reserve` 200; no Setup screen yet, so change them in SQL), and are refused up front if they'd go over.
-- **Outreach:** each sent copy is an "email" touch; from a roster, only for people whose home chapter is the event's.
+- **Outreach:** only a Members email to exactly one person is an "email" touch. Mass emails and roster emails never count (changed 2026-12-22).
 - **Opt-out:** `profiles.chapter_emails`, from the "Stop chapter emails" link (`/unsubscribe/<token>?list=chapter`) or the profile. Event logistics emails ignore it.
 - **History:** `/protected/emails` (per chapter or event) and `/protected/emails/[id]` (sent, failed and why).
 
@@ -167,6 +167,6 @@ Two `schema-changes.sql` entries from 2026-10-12: "Email from Members and event 
 
 **Known:**
 - **Build on item 7's groundwork:** send through `sendSms` in `lib/twilio.ts`, which refuses anyone without SMS consent and records every attempt in `sms_messages`; delivery statuses already arrive at `/api/twilio/status`.
-- **Reuse the email pieces:** the access rule (`bulk_email_check`), the queue and background sender pattern (`bulk_emails`, `/api/cron/bulk-email`), the recipient list with opt-outs greyed out, and logging a "text" touch per text sent.
+- **Reuse the email pieces:** the access rule (`bulk_email_check`), the queue and background sender pattern (`bulk_emails`, `/api/cron/bulk-email`), the recipient list with opt-outs greyed out, and the outreach rule (only a one-to-one message is a touch, never a mass text).
 - **Before it can go live:** the 10DLC campaign must be approved. It was rejected on 2026-10-12 (error 30896, opt-in information) and is being resubmitted with the wording now in `lib/sms-consent.ts`.
 - **To decide:** quiet hours, a per-day cap (10DLC campaigns have throughput limits), and whether merge fields carry over.
