@@ -30646,3 +30646,140 @@ commit;
 -- Verified therapists with no license expiry date yet (verifiers add them):
 --   select id, name from public.therapy_therapists t
 --    where onboarding_status = 'verified' and not public.therapy_licenses_dated(t.licenses);
+
+-- =============================================================================
+-- 2026-12-22 — Mailchimp: everyone with an account goes on the newsletter list
+-- =============================================================================
+-- The portal adds people to the Mailchimp audience by itself
+-- (lib/mailchimp.ts, /api/cron/mailchimp, every 15 minutes): name, email and
+-- home chapter (a "Chapter: <name>" tag). Nothing else is sent. Decided
+-- 2026-12-22: automatic, with a line saying so on the sign-up and check-in
+-- forms; every account however it was made (walk-ups, imports, invites),
+-- existing ones included. Someone who has unsubscribed in Mailchimp is never
+-- subscribed again.
+--
+-- mailchimp_sync: one row per person, what Mailchimp was last given and how
+-- it went. A change of name, email or chapter makes them due again.
+--   status: 'subscribed'; 'left_alone' (already unsubscribed, bounced or
+--   archived in Mailchimp); 'refused' (Mailchimp won't take the address:
+--   see last_error; tried again only if their details change). Null = not
+--   got through yet, tried again after retry_after.
+-- No foreign key on user_id, like email_preference_tokens: one would count
+-- as a reference in "Remove person" (person_other_references). A trigger
+-- removes the row when the profile goes (deleted or merged) instead.
+--
+-- mailchimp_sync_due(limit): who needs sending. Leaves out people whose
+-- access was removed, and sign-ups that never confirmed their email (anyone
+-- can type someone else's address there). Accounts we invited count without
+-- confirming.
+--
+-- RLS on, no policies; service role only. Safe to re-run.
+
+begin;
+
+create table if not exists public.mailchimp_sync (
+  user_id uuid primary key,
+  email text,
+  first_name text,
+  last_name text,
+  chapter text,
+  status text check (status in ('subscribed', 'left_alone', 'refused')),
+  synced_at timestamptz,
+  retry_after timestamptz,
+  last_error text
+);
+
+alter table public.mailchimp_sync enable row level security;
+
+revoke all on public.mailchimp_sync from anon;
+revoke all on public.mailchimp_sync from authenticated;
+grant all on public.mailchimp_sync to service_role;
+
+create or replace function public.mailchimp_sync_due(p_limit integer default 500)
+returns table (
+  user_id uuid,
+  email text,
+  first_name text,
+  last_name text,
+  chapter text,
+  synced_email text,
+  synced_chapter text
+)
+language sql
+stable
+security definer
+set search_path to 'public'
+as $function$
+  select p.id, lower(btrim(p.email)), p.first_name, p.last_name, p.chapter, s.email, s.chapter
+    from public.profiles p
+    join auth.users u on u.id = p.id
+    left join public.mailchimp_sync s on s.user_id = p.id
+   where nullif(btrim(p.email), '') is not null
+     and p.access_removed_at is null
+     and (u.email_confirmed_at is not null or u.invited_at is not null)
+     and (s.retry_after is null or s.retry_after <= now())
+     and (
+       s.status is null
+       or (s.email, s.first_name, s.last_name, s.chapter)
+          is distinct from (lower(btrim(p.email)), p.first_name, p.last_name, p.chapter)
+     )
+   order by s.retry_after nulls first, p.created_at desc
+   limit p_limit;
+$function$;
+
+revoke all on function public.mailchimp_sync_due(integer) from public, anon, authenticated;
+grant execute on function public.mailchimp_sync_due(integer) to service_role;
+
+create or replace function public.mailchimp_sync_forget()
+returns trigger
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+begin
+  delete from public.mailchimp_sync where user_id = old.id;
+  return old;
+end $function$;
+
+revoke all on function public.mailchimp_sync_forget() from public, anon, authenticated;
+
+drop trigger if exists profiles_mailchimp_sync_forget on public.profiles;
+create trigger profiles_mailchimp_sync_forget
+  after delete on public.profiles
+  for each row execute function public.mailchimp_sync_forget();
+
+commit;
+
+-- ---- Check STEP 1 (read-only) -------------------------------------------------
+-- How many people the first runs will add:
+--   select count(*) from public.mailchimp_sync_due(100000);
+
+-- =============================================================================
+-- STEP 2 — run separately, once the code is deployed, MAILCHIMP_API_KEY and
+-- MAILCHIMP_AUDIENCE_ID are set in Vercel, and any Mailchimp welcome
+-- automation is paused. This is what starts the sync, existing people first
+-- time round included.
+-- =============================================================================
+select cron.schedule(
+  'mailchimp-every-15-min',
+  '*/15 * * * *',
+  $$
+  select net.http_get(
+    url := 'https://portal-ftgf.vercel.app/api/cron/mailchimp',
+    headers := jsonb_build_object(
+      'Authorization',
+      'Bearer ' || (
+        select decrypted_secret
+          from vault.decrypted_secrets
+         where name = 'cron_secret'
+      )
+    ),
+    timeout_milliseconds := 30000
+  );
+  $$
+);
+
+-- Check it (after the next quarter hour):
+--   select status, count(*) from public.mailchimp_sync group by 1;
+--   select email, status, last_error, retry_after from public.mailchimp_sync where last_error is not null;
+-- To stop it: select cron.unschedule('mailchimp-every-15-min');

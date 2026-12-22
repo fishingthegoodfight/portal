@@ -14,6 +14,7 @@ import { HomeChapterField } from "@/components/chapter-select";
 import { RevealPanel } from "@/components/reveal-panel";
 import { EmailTypoHint } from "@/components/email-typo-hint";
 import { Button } from "@/components/ui/button";
+import { NEWSLETTER_NOTICE } from "@/lib/newsletter";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { isEmailAddress } from "@/lib/profile-email";
@@ -349,6 +350,7 @@ export function SelfCheckinForm({
           it&apos;s how you&apos;ll get into your account.
         </p>
       )}
+      {lookup && !lookup.known && <p className="text-xs text-muted-foreground">{NEWSLETTER_NOTICE}</p>}
 
       {error && (
         <RevealPanel role="alert" revealKey={error} className="text-sm text-red-500">

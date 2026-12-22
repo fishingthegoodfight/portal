@@ -19,6 +19,7 @@ import { RegistrationFieldInput } from "@/components/registration-fields";
 import { formatPhoneNumber } from "@/lib/phone";
 import { withNext } from "@/lib/safe-next";
 import { codePagePath } from "@/lib/code-page";
+import { NEWSLETTER_NOTICE } from "@/lib/newsletter";
 import { REGISTRATION_SECTIONS } from "@/lib/registration-sections";
 
 const DIRECTORY_FIELD = REGISTRATION_SECTIONS.find((s) => s.id === "directory")!
@@ -207,6 +208,7 @@ export function SignUpForm({
                 value={directoryOptIn}
                 onChange={(_key, value) => setDirectoryOptIn(value)}
               />
+              <p className="text-xs text-muted-foreground">{NEWSLETTER_NOTICE}</p>
               {error && <p className="text-sm text-red-500">{error}</p>}
               {existingAccount && (
                 <p className="rounded-md border bg-muted/50 p-3 text-sm">
