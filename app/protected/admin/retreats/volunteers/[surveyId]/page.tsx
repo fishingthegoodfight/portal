@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { Suspense } from "react";
+import { Fragment, Suspense } from "react";
 
 import { createClient } from "@/lib/supabase/server";
 import { requireAdmin } from "@/lib/admin/require-admin";
@@ -41,8 +41,10 @@ import {
   SurveySendControls,
   TherapistTrainingForm,
   type SurveyPerson,
+  type SurveyPreviewBase,
   type VolunteerOption,
 } from "@/components/admin/retreat-volunteer-surveys";
+import { SurveyAnswerEditRow } from "@/components/admin/retreat-survey-answer-editor";
 
 type SurveyRow = {
   id: number;
@@ -168,6 +170,23 @@ async function SurveyLoader({ params }: { params: Promise<{ surveyId: string }> 
     .sort((a, b) => a.localeCompare(b));
   const sortedAnswers = [...answers].filter((a) => !a.not_serving).sort((a, b) => personName(profiles.get(a.user_id)).localeCompare(personName(profiles.get(b.user_id))));
 
+  // The survey as a volunteer gets it: for the preview, and for editing answers.
+  const surveyBase: SurveyPreviewBase = {
+    id: s.id,
+    year: s.year,
+    region,
+    retreats: retreats.map((r) => ({
+      id: r.id,
+      name: r.name,
+      starts_at: r.starts_at,
+      ends_at: r.ends_at,
+      timezone: r.timezone,
+      briefings: briefingsFor(r.id),
+    })),
+    therapist_training: training,
+    roles: surveyRoles.map((r) => ({ id: r.id, key: r.key, name: r.name, leadership: r.retreat_leadership })),
+  };
+
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-2">
@@ -283,21 +302,7 @@ async function SurveyLoader({ params }: { params: Promise<{ surveyId: string }> 
               commitments: s.commitments ?? [],
               answerBy: s.answer_by ?? "",
             }}
-            previewBase={{
-              id: s.id,
-              year: s.year,
-              region,
-              retreats: retreats.map((r) => ({
-                id: r.id,
-                name: r.name,
-                starts_at: r.starts_at,
-                ends_at: r.ends_at,
-                timezone: r.timezone,
-                briefings: briefingsFor(r.id),
-              })),
-              therapist_training: training,
-              roles: surveyRoles.map((r) => ({ id: r.id, key: r.key, name: r.name, leadership: r.retreat_leadership })),
-            }}
+            previewBase={surveyBase}
           />
         </CardContent>
       </Card>
@@ -367,7 +372,8 @@ async function SurveyLoader({ params }: { params: Promise<{ surveyId: string }> 
                       ...retreats.flatMap((r) => briefingsDeclined(a.briefings, r.id).map((b) => `${b} (${r.name})`)),
                     ];
                     return (
-                      <tr key={a.user_id} className="border-t align-top">
+                      <Fragment key={a.user_id}>
+                      <tr className="border-t align-top">
                         <td className="py-2 pr-3">
                           <Link href={`/protected/admin/people/${a.user_id}`} className="font-medium underline-offset-4 hover:underline">
                             {personName(profiles.get(a.user_id))}
@@ -404,6 +410,25 @@ async function SurveyLoader({ params }: { params: Promise<{ surveyId: string }> 
                           )}
                         </td>
                       </tr>
+                      <SurveyAnswerEditRow
+                        key={a.updated_at}
+                        survey={{
+                          ...surveyBase,
+                          // Retreat Therapist only for people approved for it.
+                          roles: surveyBase.roles.filter(
+                            (r) =>
+                              r.key !== THERAPIST_ROLE_KEY ||
+                              approvals.get(a.user_id)?.has(r.id) ||
+                              a.role_type_ids.map(Number).includes(r.id),
+                          ),
+                        }}
+                        commitments={s.commitments ?? []}
+                        userId={a.user_id}
+                        name={personName(profiles.get(a.user_id))}
+                        answers={a}
+                        columns={5}
+                      />
+                      </Fragment>
                     );
                   })}
                 </tbody>

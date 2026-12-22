@@ -17,10 +17,15 @@ import {
   type SendSummary,
 } from "@/lib/retreat-volunteer-emails";
 import {
+  briefingAsked,
+  commitmentAsked,
   COMMITMENT_GROUPS,
   DEFAULT_COMMITMENTS,
   DEFAULT_SURVEY_INTRO,
+  SURVEY_BRIEFING_KEYS,
+  SURVEY_EXCLUDED_ROLE_KEYS,
   SURVEY_REMINDER_DAYS,
+  THERAPIST_ROLE_KEY,
   type BriefingAnswers,
   type SurveyCommitment,
 } from "@/lib/retreat-volunteers";
@@ -280,6 +285,110 @@ export async function setSurveyPersonAction(surveyId: number, userId: string, on
     { onConflict: "survey_id,user_id" },
   );
   if (error) return fail(error.message);
+  return { ok: true, data: null };
+}
+
+export type AdminSurveyAnswers = {
+  eventIds: number[];
+  roleTypeIds: number[];
+  retreatsWanted: string;
+  /** Null: not answered. */
+  commitments: Record<string, boolean | null>;
+  briefings: BriefingAnswers;
+  therapistTraining: boolean | null;
+  notes: string;
+};
+
+/** An admin's edit of answers someone has given, survey open or closed.
+ * Looser than the volunteer's own form: no bio, photo or profile needed,
+ * and questions can be left unanswered. Their contact-sharing answer isn't
+ * here: that consent is only theirs to give. Written with the service role
+ * (signed-in users can't write responses directly). `updatedAt` is the
+ * version being edited, so a newer answer of theirs is never overwritten. */
+export async function updateSurveyAnswersAction(
+  surveyId: number,
+  userId: string,
+  updatedAt: string,
+  f: AdminSurveyAnswers,
+): Promise<Result> {
+  const g = await admin();
+  if ("error" in g) return fail(g.error);
+  const wanted = Number(f.retreatsWanted.trim());
+  if (f.retreatsWanted.trim() === "" || !Number.isInteger(wanted) || wanted < 0 || wanted > 20) {
+    return fail("Retreats wanted is a whole number from 0 to 20");
+  }
+  if (f.eventIds.length > 0 && f.roleTypeIds.length === 0) return fail("Choose at least one role");
+
+  const db = createAdminClient();
+  const [surveyRes, currentRes, eventsRes, rolesRes, approvalsRes] = await Promise.all([
+    db.from("retreat_volunteer_surveys").select("commitments").eq("id", surveyId).maybeSingle(),
+    db
+      .from("retreat_volunteer_survey_responses")
+      .select("available_event_ids, role_type_ids")
+      .eq("survey_id", surveyId)
+      .eq("user_id", userId)
+      .maybeSingle(),
+    db.rpc("retreat_survey_event_ids", { p_survey_id: surveyId }),
+    db.from("volunteer_role_types").select("id, key, retreat_leadership").eq("for_retreats", true).eq("active", true),
+    db.from("volunteer_role_approvals").select("role_type_id").eq("volunteer_id", userId).is("revoked_at", null),
+  ]);
+  const readError = surveyRes.error ?? currentRes.error ?? eventsRes.error ?? rolesRes.error ?? approvalsRes.error;
+  if (readError) return fail(readError.message);
+  if (!surveyRes.data || !currentRes.data) return fail("Those answers weren't found: reload the page");
+
+  // What they already have stays allowed (a retreat cancelled since, say).
+  const events = new Set([
+    ...((eventsRes.data ?? []) as unknown[]).map((r) => Number(typeof r === "object" && r !== null ? Object.values(r)[0] : r)),
+    ...(currentRes.data.available_event_ids as number[]).map(Number),
+  ]);
+  if (!f.eventIds.every((id) => events.has(id))) return fail("Choose from this survey's retreats");
+  const roles = (rolesRes.data ?? []) as { id: number; key: string; retreat_leadership: boolean }[];
+  const approved = new Set(((approvalsRes.data ?? []) as { role_type_id: number }[]).map((a) => a.role_type_id));
+  const had = new Set((currentRes.data.role_type_ids as number[]).map(Number));
+  for (const id of f.roleTypeIds) {
+    if (had.has(id)) continue;
+    const role = roles.find((r) => r.id === id);
+    if (!role || (SURVEY_EXCLUDED_ROLE_KEYS as readonly string[]).includes(role.key)) return fail("Choose from the survey's roles");
+    if (role.key === THERAPIST_ROLE_KEY && !approved.has(id)) return fail("Retreat Therapist is only for approved retreat therapists");
+  }
+
+  // Only what's asked of the roles and retreats chosen, as the volunteer's own form keeps it.
+  const chosen = roles.filter((r) => f.roleTypeIds.includes(r.id));
+  const roleKeys = chosen.map((r) => r.key);
+  const leader = chosen.some((r) => r.retreat_leadership);
+  const therapist = roleKeys.includes(THERAPIST_ROLE_KEY);
+  const commitments = Object.fromEntries(
+    ((surveyRes.data.commitments ?? []) as SurveyCommitment[])
+      .filter((c) => commitmentAsked(c, { leader, roleKeys }) && typeof f.commitments[c.id] === "boolean")
+      .map((c) => [c.id, f.commitments[c.id]]),
+  );
+  const briefings = Object.fromEntries(
+    f.eventIds.flatMap((id) => {
+      const here = f.briefings[String(id)] ?? {};
+      const kept = SURVEY_BRIEFING_KEYS.filter((k) => briefingAsked(k, { leader, therapist }) && typeof here[k] === "boolean");
+      return kept.length ? [[String(id), Object.fromEntries(kept.map((k) => [k, here[k]]))]] : [];
+    }),
+  );
+
+  const { data, error } = await db
+    .from("retreat_volunteer_survey_responses")
+    .update({
+      available_event_ids: f.eventIds,
+      role_type_ids: f.roleTypeIds,
+      retreats_wanted: wanted,
+      commitment_answers: commitments,
+      briefings,
+      therapist_training_ok:
+        therapist && f.eventIds.length > 0 && typeof f.therapistTraining === "boolean" ? f.therapistTraining : null,
+      notes: f.notes.trim().slice(0, 2000) || null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("survey_id", surveyId)
+    .eq("user_id", userId)
+    .eq("updated_at", updatedAt)
+    .select("id");
+  if (error) return fail(error.message);
+  if (!data?.length) return fail("Their answers have changed since you opened this page. Reload it, then edit.");
   return { ok: true, data: null };
 }
 
